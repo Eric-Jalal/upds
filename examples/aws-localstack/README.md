@@ -20,7 +20,17 @@ permission level (observed methods mapped to IAM actions through `reference/iam-
   independently reviewed. These are the numbers reported in the paper.
 * `differential-after.json`  - after adding the one missing operation the check found
   (`kms:DescribeKey` for a CMK-encrypted DynamoDB table) and renaming the S3 operations to their
-  API names.
+  API names. Permission-level recall is then 100 % on the change and the destruction and 96 % on
+  creation, where the two remaining "misses" are tagging actions the SDK map attaches to every
+  create call although no tags were sent.
+
+Two kinds of declared permissions can never be observed in client traffic and therefore lower the
+measured precision without being wrong: permissions a service evaluates on the caller's behalf
+during another call (for example the `kms:CreateGrant` and `kms:Decrypt` a table or function with
+a customer-managed key needs), and operations whose condition depends on remote state the plan
+cannot see (emptying a bucket that holds objects, detaching network interfaces a security group
+has, removing a role from instance profiles it belongs to). The manifests declare the latter
+unconditionally on purpose.
 
 Reproduce:
 
