@@ -1,0 +1,194 @@
+upds: "1.0"
+resource: aws/ec2/security-group
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_security_group]
+  opentofu: [aws_security_group]
+  pulumi: ["aws:ec2/securityGroup:SecurityGroup"]
+  cloudformation: ["AWS::EC2::SecurityGroup"]
+  cdk: ["AWS::EC2::SecurityGroup"]
+  crossplane: ["ec2.aws.upbound.io/SecurityGroup"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 5.0, < 7.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, name_prefix, description, vpc_id, region]
+  data_loss_on_replace: false
+  notes: >-
+    Only the inline ingress and egress rule sets and the tags are updated in place. EC2 has no
+    API to rename a group, change its description or move it to another VPC, so changing
+    name, name_prefix, description or vpc_id (and region in provider 6.x, where the
+    provider-injected region argument also forces replacement) destroys the group and creates
+    a new one with a new sg- ID. The group holds no data, but the delete step of a replacement
+    fails with DependencyViolation for as long as any network interface, instance or rule in
+    another security group still references the old group, which is why the provider
+    documentation recommends create_before_destroy for groups that get recreated. On every
+    create the provider also revokes the allow-all IPv4 and IPv6 egress rules that EC2 adds by
+    default, so a group without an egress block allows no outbound traffic.
+actions:
+  create:
+    operations:
+      - call: ec2:CreateSecurityGroup
+        purpose: Create the security group in the target VPC (the account default VPC when vpc_id is omitted)
+        permissions: [ec2:CreateSecurityGroup]
+      - call: ec2:CreateSecurityGroup
+        purpose: Apply tags in the same request through TagSpecifications, which EC2 authorizes as a separate ec2:CreateTags action (there is no second API call)
+        permissions: [ec2:CreateTags]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+      - call: ec2:DescribeSecurityGroups
+        purpose: Poll by group ID until the new group is returned on three consecutive reads (create timeout, default 10 minutes)
+        permissions: [ec2:DescribeSecurityGroups]
+      - call: ec2:RevokeSecurityGroupEgress
+        purpose: Remove the default allow-all IPv4 egress rule (0.0.0.0/0, all protocols) that EC2 adds to every new group
+        permissions: [ec2:RevokeSecurityGroupEgress]
+      - call: ec2:RevokeSecurityGroupEgress
+        purpose: Remove the default allow-all IPv6 egress rule (::/0), the not-found error returned on IPv4-only VPCs is ignored
+        permissions: [ec2:RevokeSecurityGroupEgress]
+      - call: ec2:DescribeSecurityGroups
+        purpose: Re-read the group before the inline rules are applied (the create handler tail-calls the update handler)
+        permissions: [ec2:DescribeSecurityGroups]
+      - call: ec2:AuthorizeSecurityGroupIngress
+        purpose: Add the configured inline ingress rules in one request (only when the ingress set is non-empty)
+        permissions: [ec2:AuthorizeSecurityGroupIngress]
+        when: { attr: ingress, op: exists }
+      - call: ec2:AuthorizeSecurityGroupEgress
+        purpose: Add the configured inline egress rules in one request (only when the egress set is non-empty)
+        permissions: [ec2:AuthorizeSecurityGroupEgress]
+        when: { attr: egress, op: exists }
+      - call: ec2:DescribeSecurityGroups
+        purpose: Final read of the group, its rules and its tags to populate state
+        permissions: [ec2:DescribeSecurityGroups]
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed group, whether or not it changes.
+      One DescribeSecurityGroups call by group ID returns the name, description, VPC, owner,
+      every ingress and egress permission and the tags, so the provider makes no separate
+      DescribeTags or DescribeSecurityGroupRules call during refresh.
+    operations:
+      - call: ec2:DescribeSecurityGroups
+        purpose: Read the group, its inline rules and its tags by group ID
+        permissions: [ec2:DescribeSecurityGroups]
+  update:
+    operations:
+      - call: ec2:DeleteTags
+        purpose: Remove tags that were dropped from the configuration (the tag update runs before the resource update)
+        permissions: [ec2:DeleteTags]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: ec2:CreateTags
+        purpose: Add new tags and overwrite changed tag values
+        permissions: [ec2:CreateTags]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: ec2:DescribeSecurityGroups
+        purpose: Re-read the group before computing the rule differences
+        permissions: [ec2:DescribeSecurityGroups]
+      - call: ec2:RevokeSecurityGroupIngress
+        purpose: Remove inline ingress rules that are no longer configured (removals happen before additions)
+        permissions: [ec2:RevokeSecurityGroupIngress]
+        when: { attr: ingress, op: changed }
+      - call: ec2:AuthorizeSecurityGroupIngress
+        purpose: Add newly configured inline ingress rules
+        permissions: [ec2:AuthorizeSecurityGroupIngress]
+        when: { attr: ingress, op: changed }
+      - call: ec2:RevokeSecurityGroupEgress
+        purpose: Remove inline egress rules that are no longer configured (removals happen before additions)
+        permissions: [ec2:RevokeSecurityGroupEgress]
+        when: { attr: egress, op: changed }
+      - call: ec2:AuthorizeSecurityGroupEgress
+        purpose: Add newly configured inline egress rules
+        permissions: [ec2:AuthorizeSecurityGroupEgress]
+        when: { attr: egress, op: changed }
+      - call: ec2:DescribeSecurityGroups
+        purpose: Final read of the group, its rules and its tags to refresh state
+        permissions: [ec2:DescribeSecurityGroups]
+      - call: ec2:DescribeTags
+        purpose: Read the tags back after the update when tags_all was not fully known at plan time (for example a tag whose value is an empty string, or a tag value that is unknown until apply), in which case the provider re-applies the tags from the plan and lists them again
+        permissions: [ec2:DescribeTags]
+        when: { all: [ { attr: tags, op: exists }, { attr: tags_all, op: absent } ] }
+  delete:
+    notes: >-
+      Before deleting the group the provider looks for network interfaces that still reference
+      it and cleans up interfaces left behind by Lambda, Comprehend, DMS, RDS and QuickSight.
+      Whether those interfaces exist is a runtime condition that cannot be seen in the plan,
+      so the detach and delete calls are listed without a condition. The same call set exists
+      in provider 5.0.0 and in the current 6.x source.
+    operations:
+      - call: ec2:DescribeNetworkInterfaces
+        purpose: List network interfaces that reference the group (filter group-id) to find lingering service-managed interfaces, and poll interface and attachment status while they are detached
+        permissions: [ec2:DescribeNetworkInterfaces]
+      - call: ec2:DetachNetworkInterface
+        purpose: Force-detach lingering interfaces owned by Lambda, Comprehend, DMS, RDS or QuickSight, then poll DescribeNetworkInterfaces until each attachment is detached (Lambda interfaces attached by amazon-aws are first waited on, with a timeout of at least 45 minutes)
+        permissions: [ec2:DetachNetworkInterface]
+        destructive: true
+      - call: ec2:DeleteNetworkInterface
+        purpose: Delete those lingering interfaces so the group is no longer in use
+        permissions: [ec2:DeleteNetworkInterface]
+        destructive: true
+      - call: ec2:DescribeSecurityGroups
+        purpose: Read the group to collect the other groups referenced by its rules
+        permissions: [ec2:DescribeSecurityGroups]
+        when: { attr: revoke_rules_on_delete, op: truthy }
+      - call: ec2:DescribeSecurityGroupRules
+        purpose: List the rules of this group and of the groups it references (filter group-id), and after a DependencyViolation or InvalidGroup.InUse every security group rule in the account and region, to find rules that point at this group
+        permissions: [ec2:DescribeSecurityGroupRules]
+        when: { attr: revoke_rules_on_delete, op: truthy }
+      - call: ec2:RevokeSecurityGroupIngress
+        purpose: Revoke by rule ID every ingress rule of this group and every ingress rule in other groups that references this group
+        permissions: [ec2:RevokeSecurityGroupIngress]
+        destructive: true
+        when: { attr: revoke_rules_on_delete, op: truthy }
+      - call: ec2:RevokeSecurityGroupEgress
+        purpose: Revoke by rule ID every egress rule of this group and every egress rule in other groups that references this group
+        permissions: [ec2:RevokeSecurityGroupEgress]
+        destructive: true
+        when: { attr: revoke_rules_on_delete, op: truthy }
+      - call: ec2:DeleteSecurityGroup
+        purpose: Delete the group, retrying on DependencyViolation and InvalidGroup.InUse for one minute, then (after the optional account-wide rule revocation) for the rest of the delete timeout (default 15 minutes)
+        permissions: [ec2:DeleteSecurityGroup]
+        destructive: true
+      - call: ec2:DescribeSecurityGroups
+        purpose: Poll until the group is no longer returned
+        permissions: [ec2:DescribeSecurityGroups]
+  import:
+    operations:
+      - call: ec2:DescribeSecurityGroups
+        purpose: Read the group by its sg- ID (passthrough import, or resource identity in provider 6.7 and later) to populate state
+        permissions: [ec2:DescribeSecurityGroups]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [ec2:AuthorizeSecurityGroupIngress, ec2:AuthorizeSecurityGroupEgress, ec2:RevokeSecurityGroupIngress, ec2:RevokeSecurityGroupEgress, ec2:DetachNetworkInterface, ec2:DeleteNetworkInterface]
+  notes: >-
+    Authorize calls decide which traffic can reach every workload attached to the group, and a
+    single inline rule can expose a port to 0.0.0.0/0. With revoke_rules_on_delete the provider
+    also revokes rules that live in other security groups whenever they reference this group,
+    and after a DependencyViolation it lists every security group rule in the account and
+    region. The lingering interface cleanup force-detaches and deletes network interfaces that
+    belong to other AWS services. In the authorization reference, Delete, Authorize and Revoke
+    take the security-group resource and can be conditioned on ec2:Vpc, ec2:SecurityGroupID or
+    aws:ResourceTag, CreateSecurityGroup takes the security-group resource and optionally the
+    vpc resource, DetachNetworkInterface requires both the instance and the network-interface
+    resource, DeleteNetworkInterface takes the network-interface resource, and the Describe
+    calls take no resource type and so need a wildcard resource.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/security_group
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/website/docs/r/security_group.html.markdown
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_ec2.html
+    - https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/supported-iam-actions-tagging.html
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/vpc_security_group.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/v5.0.0/internal/service/ec2/vpc_security_group.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/vpc_network_interface.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/find.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/wait.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/status.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/tags.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/tags_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/tags_interceptor.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/website/docs/guides/enhanced-region-support.html.markdown
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/aws/resource/ec2/aws_security_group.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

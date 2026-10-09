@@ -1,0 +1,310 @@
+upds: "1.0"
+resource: azure/storage/account
+platform: azure
+permission_model: azure-rbac
+aliases:
+  terraform: [azurerm_storage_account]
+  opentofu: [azurerm_storage_account]
+  pulumi: ["azure-native:storage:StorageAccount"]
+  crossplane: ["storage.azure.upbound.io/Account"]
+provider:
+  name: hashicorp/azurerm
+  iac: terraform
+  source: registry.terraform.io/hashicorp/azurerm
+  versions: ">= 5.0, < 6.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers:
+    - name
+    - resource_group_name
+    - location
+    - edge_zone
+    - account_tier
+    - provisioned_billing_model_version
+    - is_hns_enabled
+    - nfsv3_enabled
+    - queue_encryption_key_type
+    - table_encryption_key_type
+    - infrastructure_encryption_enabled
+    - dns_endpoint_type
+    - immutability_policy
+    - immutability_policy.state
+    - account_kind
+    - account_replication_type
+    - large_file_share_enabled
+  data_loss_on_replace: true
+  notes: >-
+    A storage account cannot be renamed or moved between tiers in place, so those arguments
+    recreate it and every blob, file share, queue and table inside it is deleted with the old
+    account. Several triggers are conditional (CustomizeDiff). account_kind forces replacement
+    only when the old kind is not Storage and the new kind is not StorageV2, and in 5.x a change
+    from StorageV2 to Storage or BlobStorage is rejected at plan time because those kinds are
+    retired. account_replication_type forces replacement when switching between zonal and
+    non-zonal redundancy except for the pairs LRS/ZRS, GRS/GZRS and RAGRS/RAGZRS, which the
+    provider handles with a customer-initiated migration (startAccountMigration) instead of a
+    PUT. large_file_share_enabled forces replacement only when going from true to false.
+    immutability_policy forces replacement when the block is added or removed, or when its state
+    is changed away from Locked. All other arguments are updated in place with a full PUT of the
+    account (the provider re-sends the existing properties merged with the diff).
+actions:
+  create:
+    notes: >-
+      Create ends by running the full read chain (GetProperties, ListKeys, blob and file service
+      properties, migration status). Long-running PUTs are polled on the ARM operation status URL
+      returned by the service, which needs no extra RBAC action. When customer_managed_key points
+      at a Key Vault (not a Managed HSM) the provider resolves the vault URI to a resource ID
+      through a per-process cache that is filled once by listing every Key Vault in the
+      subscription twice, once via the Key Vault resource provider and once via the Resources API,
+      so the caller needs subscription-wide read on both.
+    operations:
+      - call: Microsoft.Storage/storageAccounts/read
+        purpose: GET the account before creating (StorageAccounts_GetProperties) to fail with an import error if it already exists, unless the provider feature flag resource_provider.skip_import_check_on_create is set
+        permissions: [Microsoft.Storage/storageAccounts/read]
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: List every Key Vault in the subscription (Vaults_ListBySubscription) to fill the provider's Key Vault cache so the key_vault_key_id vault URI can be resolved to a resource ID, skipped for Managed HSM key URIs and when the cache was already filled in this run
+        permissions: [Microsoft.KeyVault/vaults/read]
+        cross_service: true
+        when: { attr: customer_managed_key.key_vault_key_id, op: exists }
+      - call: Microsoft.Resources/subscriptions/resources/read
+        purpose: List subscription resources filtered to resourceType eq Microsoft.KeyVault/vaults (Resources_List) to catch vaults missing from the Key Vault list because of ARM caching, any vault found here but not already cached is then fetched with Vaults_Get, skipped for Managed HSM key URIs and when the cache was already filled in this run
+        permissions: [Microsoft.Resources/subscriptions/resources/read]
+        cross_service: true
+        when: { attr: customer_managed_key.key_vault_key_id, op: exists }
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: GET the Key Vault (Vaults_Get) to check that soft delete and purge protection are enabled before using its key, skipped for Managed HSM key URIs
+        permissions: [Microsoft.KeyVault/vaults/read]
+        cross_service: true
+        when: { attr: customer_managed_key.key_vault_key_id, op: exists }
+      - call: Microsoft.Storage/storageAccounts/write
+        purpose: PUT the account (StorageAccounts_Create) with SKU, kind, identity, network rules, encryption, SAS policy, custom domain, routing, Azure Files authentication, immutability and tags, then poll until provisioned
+        permissions: [Microsoft.Storage/storageAccounts/write]
+      - call: Microsoft.ManagedIdentity/userAssignedIdentities/assign/action
+        purpose: Resource Manager checks the caller may assign the user-assigned identities listed in identity.identity_ids while processing the PUT
+        permissions: [Microsoft.ManagedIdentity/userAssignedIdentities/assign/action]
+        cross_service: true
+        when: { attr: identity.identity_ids, op: exists }
+      - call: Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action
+        purpose: Resource Manager checks the caller may bind each subnet in network_rules.virtual_network_subnet_ids to the account's network rules while processing the PUT
+        permissions: [Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action]
+        cross_service: true
+        when: { attr: network_rules.virtual_network_subnet_ids, op: exists }
+      - call: Microsoft.Storage/storageAccounts/read
+        purpose: GET the created account (StorageAccounts_GetProperties) to populate the provider's account cache and validate blob_properties against the account level immutability setting
+        permissions: [Microsoft.Storage/storageAccounts/read]
+      - call: Microsoft.Storage/storageAccounts/blobServices/write
+        purpose: PUT blobServices/default (BlobServices_SetServiceProperties) with versioning, change feed, soft delete, restore policy, CORS, last access tracking and default service version
+        permissions: [Microsoft.Storage/storageAccounts/blobServices/write]
+        when: { attr: blob_properties, op: exists }
+      - call: Microsoft.Storage/storageAccounts/fileServices/write
+        purpose: PUT fileServices/default (FileServices_SetServiceProperties) with share soft delete, CORS and SMB protocol settings
+        permissions: [Microsoft.Storage/storageAccounts/fileServices/write]
+        when: { attr: share_properties, op: exists }
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed account, and again at the end of
+      create and update. ListKeys is always attempted with $expand=kerb. A 401, 403 or 409 (write
+      lock) response is tolerated and leaves the key and connection string attributes empty, any
+      other error fails the read. A successful ListKeys stores both account keys and connection
+      strings in plaintext in the Terraform state. The accountMigrations GET is unconditional and
+      a failure there fails the refresh.
+    operations:
+      - call: Microsoft.Storage/storageAccounts/read
+        purpose: GET the account (StorageAccounts_GetProperties) for SKU, kind, identity, network rules, encryption, endpoints and tags
+        permissions: [Microsoft.Storage/storageAccounts/read]
+      - call: Microsoft.Storage/storageAccounts/listkeys/action
+        purpose: POST listKeys with $expand=kerb (StorageAccounts_ListKeys) to populate primary/secondary access keys and connection strings
+        permissions: [Microsoft.Storage/storageAccounts/listkeys/action]
+      - call: Microsoft.Storage/storageAccounts/blobServices/read
+        purpose: GET blobServices/default (BlobServices_GetServiceProperties) to read blob_properties
+        permissions: [Microsoft.Storage/storageAccounts/blobServices/read]
+        when: { attr: account_kind, op: ne, value: FileStorage }
+      - call: Microsoft.Storage/storageAccounts/fileServices/read
+        purpose: GET fileServices/default (FileServices_GetServiceProperties) to read share_properties on accounts that expose a file endpoint
+        permissions: [Microsoft.Storage/storageAccounts/fileServices/read]
+        when:
+          any:
+            - { attr: account_kind, op: eq, value: FileStorage }
+            - all:
+                - { attr: account_tier, op: ne, value: Premium }
+                - any:
+                    - { attr: account_kind, op: eq, value: StorageV2 }
+                    - all:
+                        - { attr: account_kind, op: eq, value: Storage }
+                        - { attr: account_replication_type, op: in, value: [LRS, GRS, RAGRS] }
+      - call: Microsoft.Storage/storageAccounts/accountMigrations/read
+        purpose: GET accountMigrations/default (StorageAccounts_GetCustomerInitiatedMigration) to detect an in-progress redundancy migration and suppress matching account_replication_type diffs
+        permissions: [Microsoft.Storage/storageAccounts/accountMigrations/read]
+  update:
+    notes: >-
+      The provider first re-reads the account, then issues one PUT carrying the existing
+      properties merged with the diff whenever any argument other than account_replication_type
+      (migration pairs), azure_files_authentication, blob_properties or share_properties changed.
+      azure_files_authentication is applied through PATCH after the PUT. blob_properties and
+      share_properties go to their own service endpoints. A redundancy migration request is sent
+      last and the provider does not wait for it. Update ends with the full read chain.
+    operations:
+      - call: Microsoft.Storage/storageAccounts/read
+        purpose: GET the current account (StorageAccounts_GetProperties) to build the PUT payload from existing properties
+        permissions: [Microsoft.Storage/storageAccounts/read]
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: List every Key Vault in the subscription (Vaults_ListBySubscription) to fill the Key Vault cache and resolve the new key_vault_key_id vault URI, skipped for Managed HSM key URIs and when the cache was already filled in this run
+        permissions: [Microsoft.KeyVault/vaults/read]
+        cross_service: true
+        when: { all: [ { attr: customer_managed_key, op: changed }, { attr: customer_managed_key.key_vault_key_id, op: exists } ] }
+      - call: Microsoft.Resources/subscriptions/resources/read
+        purpose: List subscription resources filtered to resourceType eq Microsoft.KeyVault/vaults (Resources_List) to catch vaults missing from the Key Vault list, any vault found here but not already cached is then fetched with Vaults_Get, skipped for Managed HSM key URIs and when the cache was already filled in this run
+        permissions: [Microsoft.Resources/subscriptions/resources/read]
+        cross_service: true
+        when: { all: [ { attr: customer_managed_key, op: changed }, { attr: customer_managed_key.key_vault_key_id, op: exists } ] }
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: GET the Key Vault (Vaults_Get) to check soft delete and purge protection, skipped for Managed HSM key URIs
+        permissions: [Microsoft.KeyVault/vaults/read]
+        cross_service: true
+        when: { all: [ { attr: customer_managed_key, op: changed }, { attr: customer_managed_key.key_vault_key_id, op: exists } ] }
+      - call: Microsoft.Storage/storageAccounts/write
+        purpose: PUT the account (StorageAccounts_Create) with merged properties, SKU, kind, identity and tags, then poll until provisioned. For account_replication_type the PUT runs only when the change is not one of the LRS/ZRS, GRS/GZRS or RAGRS/RAGZRS migration pairs
+        permissions: [Microsoft.Storage/storageAccounts/write]
+        when:
+          any:
+            - { attr: account_kind, op: changed }
+            - { attr: account_replication_type, op: changed }
+            - { attr: access_tier, op: changed }
+            - { attr: allowed_copy_scope, op: changed }
+            - { attr: allow_nested_items_to_be_public, op: changed }
+            - { attr: cross_tenant_replication_enabled, op: changed }
+            - { attr: custom_domain, op: changed }
+            - { attr: customer_managed_key, op: changed }
+            - { attr: shared_access_key_enabled, op: changed }
+            - { attr: default_to_oauth_authentication, op: changed }
+            - { attr: https_traffic_only_enabled, op: changed }
+            - { attr: large_file_share_enabled, op: changed }
+            - { attr: local_user_enabled, op: changed }
+            - { attr: min_tls_version, op: changed }
+            - { attr: network_rules, op: changed }
+            - { attr: public_network_access, op: changed }
+            - { attr: public_network_access_enabled, op: changed }
+            - { attr: routing, op: changed }
+            - { attr: sas_policy, op: changed }
+            - { attr: sftp_enabled, op: changed }
+            - { attr: immutability_policy, op: changed }
+            - { attr: identity, op: changed }
+            - { attr: tags, op: changed }
+      - call: Microsoft.ManagedIdentity/userAssignedIdentities/assign/action
+        purpose: Resource Manager checks the caller may assign the user-assigned identities in identity.identity_ids while processing the PUT
+        permissions: [Microsoft.ManagedIdentity/userAssignedIdentities/assign/action]
+        cross_service: true
+        when: { all: [ { attr: identity, op: changed }, { attr: identity.identity_ids, op: exists } ] }
+      - call: Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action
+        purpose: Resource Manager checks the caller may bind the subnets in network_rules.virtual_network_subnet_ids while processing the PUT
+        permissions: [Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action]
+        cross_service: true
+        when: { all: [ { attr: network_rules, op: changed }, { attr: network_rules.virtual_network_subnet_ids, op: exists } ] }
+      - call: Microsoft.Storage/storageAccounts/write
+        purpose: PATCH the account (StorageAccounts_Update) to set directoryServiceOptions to None before switching to a different directory service
+        permissions: [Microsoft.Storage/storageAccounts/write]
+        when: { all: [ { attr: azure_files_authentication.directory_type, op: changed }, { attr: azure_files_authentication.directory_type, op: ne, value: None } ] }
+      - call: Microsoft.Storage/storageAccounts/write
+        purpose: PATCH the account (StorageAccounts_Update) with the new azure_files_authentication settings
+        permissions: [Microsoft.Storage/storageAccounts/write]
+        when: { attr: azure_files_authentication, op: changed }
+      - call: Microsoft.Storage/storageAccounts/blobServices/write
+        purpose: PUT blobServices/default (BlobServices_SetServiceProperties) to disable the restore policy first when the block is removed
+        permissions: [Microsoft.Storage/storageAccounts/blobServices/write]
+        when: { all: [ { attr: blob_properties.restore_policy, op: changed }, { attr: blob_properties.restore_policy, op: absent } ] }
+      - call: Microsoft.Storage/storageAccounts/blobServices/write
+        purpose: PUT blobServices/default (BlobServices_SetServiceProperties) with the new blob_properties
+        permissions: [Microsoft.Storage/storageAccounts/blobServices/write]
+        when: { attr: blob_properties, op: changed }
+      - call: Microsoft.Storage/storageAccounts/fileServices/write
+        purpose: PUT fileServices/default (FileServices_SetServiceProperties) with the new share_properties
+        permissions: [Microsoft.Storage/storageAccounts/fileServices/write]
+        when: { attr: share_properties, op: changed }
+      - call: Microsoft.Storage/storageAccounts/accountMigrations/write
+        purpose: POST startAccountMigration (StorageAccounts_CustomerInitiatedMigration) to convert between LRS/ZRS, GRS/GZRS or RAGRS/RAGZRS, the provider does not wait for the migration to finish
+        permissions: [Microsoft.Storage/storageAccounts/accountMigrations/write]
+        when: { attr: account_replication_type, op: changed }
+  delete:
+    notes: >-
+      Deleting the account deletes every blob, file share, queue and table it holds. There is no
+      force_destroy style guard, the provider deletes regardless of contents.
+    operations:
+      - call: Microsoft.Storage/storageAccounts/read
+        purpose: GET the account (StorageAccounts_GetProperties) to find virtual network rules so the provider can serialise changes per virtual network
+        permissions: [Microsoft.Storage/storageAccounts/read]
+      - call: Microsoft.Storage/storageAccounts/delete
+        purpose: DELETE the account (StorageAccounts_Delete) and all data in it
+        permissions: [Microsoft.Storage/storageAccounts/delete]
+        destructive: true
+  import:
+    notes: >-
+      Import validates the resource ID locally (ImporterValidatingIdentity) and then runs the
+      normal read chain, so it needs the same permissions as read, including listkeys.
+    operations:
+      - call: Microsoft.Storage/storageAccounts/read
+        purpose: GET the account (StorageAccounts_GetProperties) to populate state
+        permissions: [Microsoft.Storage/storageAccounts/read]
+      - call: Microsoft.Storage/storageAccounts/listkeys/action
+        purpose: POST listKeys (StorageAccounts_ListKeys) to populate access keys and connection strings
+        permissions: [Microsoft.Storage/storageAccounts/listkeys/action]
+      - call: Microsoft.Storage/storageAccounts/blobServices/read
+        purpose: GET blobServices/default to read blob_properties
+        permissions: [Microsoft.Storage/storageAccounts/blobServices/read]
+        when: { attr: account_kind, op: ne, value: FileStorage }
+      - call: Microsoft.Storage/storageAccounts/fileServices/read
+        purpose: GET fileServices/default to read share_properties on accounts that expose a file endpoint
+        permissions: [Microsoft.Storage/storageAccounts/fileServices/read]
+        when:
+          any:
+            - { attr: account_kind, op: eq, value: FileStorage }
+            - all:
+                - { attr: account_tier, op: ne, value: Premium }
+                - any:
+                    - { attr: account_kind, op: eq, value: StorageV2 }
+                    - all:
+                        - { attr: account_kind, op: eq, value: Storage }
+                        - { attr: account_replication_type, op: in, value: [LRS, GRS, RAGRS] }
+      - call: Microsoft.Storage/storageAccounts/accountMigrations/read
+        purpose: GET accountMigrations/default to read migration status
+        permissions: [Microsoft.Storage/storageAccounts/accountMigrations/read]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions:
+    - Microsoft.Storage/storageAccounts/listkeys/action
+    - Microsoft.Storage/storageAccounts/write
+    - Microsoft.Storage/storageAccounts/delete
+    - Microsoft.ManagedIdentity/userAssignedIdentities/assign/action
+    - Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action
+  notes: >-
+    listkeys/action returns the account keys, which grant full data plane access to every service
+    in the account, and the provider calls it on every refresh and writes the keys and connection
+    strings into state. storageAccounts/write controls public blob access, shared key
+    authorisation, network rules, public network access, TLS floor, customer managed keys and the
+    managed identity, so a single PUT can widen exposure of all data in the account. Assigning a
+    user-assigned identity lets the account act with that identity's permissions. Configuring a
+    customer managed key additionally requires subscription-wide read of Key Vaults and of the
+    resource inventory, which discloses the names and locations of every vault in the subscription.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/storage_account
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/website/docs/r/storage_account.html.markdown
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/storage/storage_account_resource.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/storage/storage_account_data_plane_helpers.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/keyvault/client/helpers.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/keyvault/client/populate_cache.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/CHANGELOG.md
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/identity
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/networking
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/security
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/management-and-governance
+    - https://learn.microsoft.com/en-us/azure/storage/common/storage-network-security-virtual-networks
+    - https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts
+    - https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts/list-keys
+    - https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts/customer-initiated-migration
+    - https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts/get-customer-initiated-migration
+    - https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults/list-by-subscription
+    - https://learn.microsoft.com/en-us/rest/api/resources/resources/list
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/azurerm/resource/storage/azurerm_storage_account.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

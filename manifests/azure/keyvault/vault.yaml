@@ -1,0 +1,163 @@
+upds: "1.0"
+resource: azure/keyvault/vault
+platform: azure
+permission_model: azure-rbac
+aliases:
+  terraform: [azurerm_key_vault]
+  opentofu: [azurerm_key_vault]
+  pulumi: ["azure-native:keyvault:Vault"]
+  crossplane: ["keyvault.azure.upbound.io/Vault"]
+provider:
+  name: hashicorp/azurerm
+  iac: terraform
+  source: registry.terraform.io/hashicorp/azurerm
+  versions: ">= 5.0, < 6.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, location, resource_group_name]
+  data_loss_on_replace: true
+  notes: >-
+    Changing name, location or resource_group_name destroys and recreates the vault. Keys,
+    secrets and certificates are not migrated. The old vault enters the soft-deleted state
+    and, with the default features.key_vault.purge_soft_delete_on_destroy = true, is purged
+    permanently unless purge_protection_enabled is true. Because the name is globally unique,
+    a soft-deleted vault with the same name blocks reuse of the name until it is purged or
+    recovered. The provider recovers such a vault automatically on create (createMode
+    recover) when features.key_vault.recover_soft_deleted_key_vaults is true, the default.
+    All other arguments update in place through a single PATCH. purge_protection_enabled
+    cannot be turned off once on and soft_delete_retention_days cannot be changed once set.
+    The resource has no CustomizeDiff for these, so the provider reads the vault during
+    Update and rejects both changes before sending the PATCH.
+actions:
+  create:
+    notes: >-
+      The PUT returns 200 or 201 synchronously and the SDK then polls provisioningState with
+      GETs of the vault until it is Succeeded. After that, when public_network_access_enabled
+      is true, the provider polls the vault URI over plain HTTPS until it answers. That poll
+      is unauthenticated and needs no Azure RBAC permission. The create then runs the full
+      read chain listed under read, including the data-plane certificate contacts call.
+    operations:
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: Check that no live vault with this name already exists in the resource group (skipped only when the provider feature flag skip_import_check_on_create_and_allow_overwriting_existing_resources is set)
+        permissions: [Microsoft.KeyVault/vaults/read]
+      - call: Microsoft.KeyVault/locations/deletedVaults/read
+        purpose: Look for a soft-deleted vault with the same name in the target location so it can be recovered instead of created (a 403 or 404 is tolerated and treated as not found)
+        permissions: [Microsoft.KeyVault/locations/deletedVaults/read]
+      - call: Microsoft.KeyVault/vaults/write
+        purpose: Create the vault (PUT) with SKU, tenant, permission model, access policies, network ACLs, public network access, soft delete and purge protection settings and tags, using createMode recover when a soft-deleted vault was found
+        permissions: [Microsoft.KeyVault/vaults/write]
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: Poll provisioningState after the PUT and then read the vault back to obtain the vault URI
+        permissions: [Microsoft.KeyVault/vaults/read]
+  read:
+    notes: >-
+      Performed on every refresh/plan for every managed vault, regardless of whether it changes.
+      The certificate-contacts call is a data-plane GET against the vault URI made by the
+      legacy Key Vault data-plane client. A 403 or 404 response is tolerated, and when
+      public_network_access_enabled is false any failure is tolerated, so the data-plane
+      permission is only needed for the call to succeed, not for the refresh to succeed. On
+      a vault using the legacy access-policy model the equivalent requirement is the
+      ManageContacts certificate permission in an access policy, which Azure RBAC cannot express.
+    operations:
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: Read the vault properties, SKU, tenant, access policies, network ACLs, permission model, soft delete and purge protection settings, public network access, vault URI and tags
+        permissions: [Microsoft.KeyVault/vaults/read]
+      - call: GET {vault_uri}/certificates/contacts (GetCertificateContacts)
+        purpose: Data-plane read of the certificate contacts, a leftover of the contact block removed in 5.0 (the REST reference states this operation requires the certificates/managecontacts permission, whose RBAC data action is certificatecontacts/write)
+        permissions: [Microsoft.KeyVault/vaults/certificatecontacts/write]
+  update:
+    notes: >-
+      Update is only invoked when at least one argument changes. A single PATCH carries every
+      changed argument (access_policy, enabled_for_deployment, enabled_for_disk_encryption,
+      enabled_for_template_deployment, rbac_authorization_enabled, network_acls,
+      purge_protection_enabled, public_network_access_enabled, sku_name,
+      soft_delete_retention_days, tenant_id, tags). The update then runs the full read chain.
+    operations:
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: Read the current vault to reject disabling purge protection or changing the soft delete retention period before any change is sent
+        permissions: [Microsoft.KeyVault/vaults/read]
+      - call: Microsoft.KeyVault/vaults/write
+        purpose: Apply the changed properties and tags to the vault (PATCH)
+        permissions: [Microsoft.KeyVault/vaults/write]
+      - call: Microsoft.KeyVault/vaults/write
+        purpose: The same PATCH, when it flips enableRbacAuthorization, is additionally authorized by Azure against unrestricted roleAssignments/write (Owner or User Access Administrator) according to the provider documentation and the Key Vault RBAC guide. The provider makes no Microsoft.Authorization call itself
+        permissions: [Microsoft.Authorization/roleAssignments/write]
+        cross_service: true
+        when: { attr: rbac_authorization_enabled, op: changed }
+  delete:
+    notes: >-
+      Deleting a vault is a soft delete. The steps after the DELETE run only when the provider
+      feature flag features.key_vault.purge_soft_delete_on_destroy is true (the default) and
+      the vault reports soft delete enabled, which every current vault does. The built-in
+      Key Vault Contributor role excludes locations/deletedVaults/purge/action through its
+      NotActions, so purging needs an extra role such as Key Vault Purge Operator.
+    operations:
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: Read the location, purge protection, soft delete state and subnet rules before deleting (a 404 ends the delete successfully)
+        permissions: [Microsoft.KeyVault/vaults/read]
+      - call: Microsoft.KeyVault/vaults/delete
+        purpose: Soft-delete the vault
+        permissions: [Microsoft.KeyVault/vaults/delete]
+        destructive: true
+      - call: Microsoft.KeyVault/locations/deletedVaults/read
+        purpose: Read the deletion and scheduled purge dates of the soft-deleted vault for logging, because purge protection prevents purging
+        permissions: [Microsoft.KeyVault/locations/deletedVaults/read]
+        when: { attr: purge_protection_enabled, op: truthy }
+      - call: Microsoft.KeyVault/locations/deletedVaults/purge/action
+        purpose: Permanently purge the soft-deleted vault (POST) and poll the 202 Location URL until the long-running purge completes
+        permissions: [Microsoft.KeyVault/locations/deletedVaults/purge/action, Microsoft.KeyVault/locations/operationResults/read]
+        destructive: true
+        when: { attr: purge_protection_enabled, op: falsy }
+  import:
+    notes: >-
+      The importer validates the resource ID (and resource identity) locally and then runs
+      the shared read function, so import performs exactly the read chain.
+    operations:
+      - call: Microsoft.KeyVault/vaults/read
+        purpose: Read the vault into state
+        permissions: [Microsoft.KeyVault/vaults/read]
+      - call: GET {vault_uri}/certificates/contacts (GetCertificateContacts)
+        purpose: Data-plane read of the certificate contacts performed by the shared read function (403 and 404 are tolerated)
+        permissions: [Microsoft.KeyVault/vaults/certificatecontacts/write]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions:
+    - Microsoft.KeyVault/vaults/write
+    - Microsoft.Authorization/roleAssignments/write
+    - Microsoft.KeyVault/locations/deletedVaults/purge/action
+    - Microsoft.KeyVault/vaults/delete
+    - Microsoft.KeyVault/vaults/certificatecontacts/write
+  notes: >-
+    Microsoft.KeyVault/vaults/write lets the holder write access policies that grant data-plane
+    access to keys, secrets and certificates (including to themselves) on vaults using the
+    legacy permission model, switch the permission model, open the network ACLs or public
+    network access, and change the tenant. Purging a soft-deleted vault destroys its contents
+    irreversibly. Microsoft.Authorization/roleAssignments/write is only demanded when
+    rbac_authorization_enabled changes but is itself a privilege escalation path.
+    The certificate-contacts data action is a write-level action used here for a read.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/key_vault
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/website/docs/r/key_vault.html.markdown
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/keyvault/key_vault_resource.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/website/docs/guides/5.0-upgrade-guide.html.markdown
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/website/docs/guides/features-block.html.markdown
+    - https://github.com/hashicorp/go-azure-helpers/blob/main/resourcemanager/commonschema/location.go
+    - https://github.com/hashicorp/go-azure-helpers/blob/main/resourcemanager/commonschema/resource_group_name.go
+    - https://github.com/hashicorp/go-azure-sdk/blob/main/sdk/client/resourcemanager/poller.go
+    - https://github.com/hashicorp/go-azure-sdk/blob/main/resource-manager/keyvault/2026-02-01/deletedvaults/method_vaultspurgedeleted.go
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/security
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/management-and-governance
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/security
+    - https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults
+    - https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults/create-or-update
+    - https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults/update
+    - https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults/get-deleted
+    - https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults/purge-deleted
+    - https://learn.microsoft.com/en-us/rest/api/keyvault/certificates/get-certificate-contacts/get-certificate-contacts
+    - https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide
+    - https://learn.microsoft.com/en-us/azure/key-vault/general/access-control-default
+    - https://raw.githubusercontent.com/JamesWoolfenden/pike/master/src/mapping/azurerm/resource/keyvault/azurerm_key_vault.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

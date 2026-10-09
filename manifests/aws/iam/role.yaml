@@ -1,0 +1,240 @@
+upds: "1.0"
+resource: aws/iam/role
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_iam_role]
+  opentofu: [aws_iam_role]
+  pulumi: ["aws:iam/role:Role"]
+  cloudformation: ["AWS::IAM::Role"]
+  cdk: ["AWS::IAM::Role"]
+  crossplane: ["iam.aws.upbound.io/Role"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 5.0, < 7.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, name_prefix, path]
+  data_loss_on_replace: false
+  notes: >-
+    A role cannot be renamed or moved to another path in IAM, so changing name, name_prefix or path
+    destroys the role and creates a new one. The provider schema marks all three arguments ForceNew,
+    although the registry documentation only labels name and name_prefix as forcing a new resource.
+    The new role receives a new unique_id (RoleId) and, when the name changes, a new ARN. Resource
+    policies in other accounts that named the old role were pinned by AWS to its unique id and stop
+    matching after replacement. Because the provider always removes the role from its instance
+    profiles and, in practice, detaches and deletes whatever policies the last refresh recorded in
+    state, replacement also strips attachments and inline policies that were managed outside this
+    resource. All other arguments update in place.
+actions:
+  create:
+    notes: >-
+      The create handler tail-calls the read chain, so every read operation also runs during create.
+      GetRole is retried for up to two minutes until the new role is visible and until its ARN field
+      stops returning the unique id. If an inline policy write fails after the role exists, the
+      provider rolls back by deleting the role with force detach (ListInstanceProfilesForRole,
+      ListAttachedRolePolicies, DetachRolePolicy, ListRolePolicies, DeleteRolePolicy, DeleteRole),
+      so those permissions may be exercised on a failed create.
+    operations:
+      - call: iam:CreateRole
+        purpose: Create the role with its trust policy, path, description, max session duration, permissions boundary and tags in one call
+        permissions: [iam:CreateRole]
+      - call: iam:CreateRole
+        purpose: Tag-on-create requires iam:TagRole in addition to iam:CreateRole (the Service Authorization Reference lists iam:TagRole as a second IAM action of the CreateRole operation), covering configured tags and provider default_tags
+        permissions: [iam:TagRole]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+      - call: iam:PutRolePolicy
+        purpose: Add each configured inline policy document (deprecated inline_policy block), one call per policy
+        permissions: [iam:PutRolePolicy]
+        when: { attr: inline_policy, op: exists }
+      - call: iam:AttachRolePolicy
+        purpose: Attach each configured managed policy (deprecated managed_policy_arns argument), one call per ARN
+        permissions: [iam:AttachRolePolicy]
+        when: { attr: managed_policy_arns, op: exists }
+      - call: iam:TagRole
+        purpose: Apply tags after creation, only in partitions where CreateRole rejects tags (for example ISO partitions) and the provider retried CreateRole without them
+        permissions: [iam:TagRole]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed role, regardless of whether inline_policy
+      or managed_policy_arns are configured, because both deprecated arguments are Computed and the
+      provider always reconciles them from the API. Tags are returned in the GetRole response, so
+      ListRoleTags is not called during a normal refresh.
+    operations:
+      - call: iam:GetRole
+        purpose: Read the role, including its trust policy, description, max session duration, permissions boundary, unique id and tags
+        permissions: [iam:GetRole]
+      - call: iam:ListRolePolicies
+        purpose: Enumerate the names of inline policies embedded in the role
+        permissions: [iam:ListRolePolicies]
+      - call: iam:GetRolePolicy
+        purpose: Read every inline policy document found on the role, one call per policy
+        permissions: [iam:GetRolePolicy]
+      - call: iam:ListAttachedRolePolicies
+        purpose: Enumerate managed policies attached to the role
+        permissions: [iam:ListAttachedRolePolicies]
+  update:
+    notes: >-
+      When all planned tag values are known, tag changes are applied by the provider's tagging
+      interceptor before the resource update handler runs. The update handler tail-calls the read
+      chain, so every read operation also runs during update. Inline and managed policy changes are
+      applied as a set difference (remove first, then add), so one apply can issue several calls of
+      each kind.
+    operations:
+      - call: iam:UntagRole
+        purpose: Remove tags that were dropped from the configuration or from provider default_tags
+        permissions: [iam:UntagRole]
+        when: { attr: tags_all, op: changed }
+      - call: iam:TagRole
+        purpose: Add new tags or change tag values
+        permissions: [iam:TagRole]
+        when: { attr: tags_all, op: changed }
+      - call: iam:UpdateAssumeRolePolicy
+        purpose: Replace the trust policy that controls who can assume the role
+        permissions: [iam:UpdateAssumeRolePolicy]
+        when: { attr: assume_role_policy, op: changed }
+      - call: iam:UpdateRoleDescription
+        purpose: Change the role description
+        permissions: [iam:UpdateRoleDescription]
+        when: { attr: description, op: changed }
+      - call: iam:UpdateRole
+        purpose: Change the maximum session duration
+        permissions: [iam:UpdateRole]
+        when: { attr: max_session_duration, op: changed }
+      - call: iam:PutRolePermissionsBoundary
+        purpose: Set or replace the permissions boundary policy
+        permissions: [iam:PutRolePermissionsBoundary]
+        when: { all: [ { attr: permissions_boundary, op: changed }, { attr: permissions_boundary, op: exists } ] }
+      - call: iam:DeleteRolePermissionsBoundary
+        purpose: Remove the permissions boundary when the argument is dropped, which widens the role's effective permissions
+        permissions: [iam:DeleteRolePermissionsBoundary]
+        when: { all: [ { attr: permissions_boundary, op: changed }, { attr: permissions_boundary, op: absent } ] }
+      - call: iam:DeleteRolePolicy
+        purpose: Delete inline policies that are no longer in the configuration, including any added out of band when inline_policy is configured
+        permissions: [iam:DeleteRolePolicy]
+        destructive: true
+        when: { attr: inline_policy, op: changed }
+      - call: iam:PutRolePolicy
+        purpose: Create or replace inline policies that were added or whose document changed
+        permissions: [iam:PutRolePolicy]
+        when: { attr: inline_policy, op: changed }
+      - call: iam:DetachRolePolicy
+        purpose: Detach managed policies that are no longer listed, including any attached out of band when managed_policy_arns is configured
+        permissions: [iam:DetachRolePolicy]
+        when: { attr: managed_policy_arns, op: changed }
+      - call: iam:AttachRolePolicy
+        purpose: Attach managed policies that were added to the list
+        permissions: [iam:AttachRolePolicy]
+        when: { attr: managed_policy_arns, op: changed }
+      - call: iam:ListRoleTags
+        purpose: Re-read tags after the update, only when tag values were not wholly known at plan time and the interceptor applies them after the update handler instead of before it
+        permissions: [iam:ListRoleTags]
+        when: { attr: tags_all, op: changed }
+  delete:
+    notes: >-
+      The provider always removes the role from any instance profiles first. Managed policy
+      attachments are detached when force_detach_policies is true or the prior state holds any
+      managed_policy_arns, and inline policies are deleted when force_detach_policies is true or
+      the prior state holds any inline_policy entries. Because both deprecated attributes are
+      Computed and refreshed from the API on every read, the state normally lists every attachment
+      and inline policy the role actually has, so in practice the provider strips all of them
+      before DeleteRole even when they were created by other resources. force_detach_policies
+      only matters when the state is stale (for example destroy with refresh disabled), in which
+      case DeleteRole fails with DeleteConflict. DeleteRole is retried on DeleteConflict for the
+      propagation timeout. The 'when' conditions below are expressed on the configuration
+      attributes, but the provider evaluates them against the prior state.
+    operations:
+      - call: iam:ListInstanceProfilesForRole
+        purpose: Find every instance profile the role belongs to
+        permissions: [iam:ListInstanceProfilesForRole]
+      - call: iam:RemoveRoleFromInstanceProfile
+        purpose: Remove the role from each instance profile that contains it (permission is evaluated on the instance profile resource, not the role)
+        permissions: [iam:RemoveRoleFromInstanceProfile]
+      - call: iam:ListAttachedRolePolicies
+        purpose: Enumerate managed policy attachments to detach before deletion
+        permissions: [iam:ListAttachedRolePolicies]
+        when: { any: [ { attr: force_detach_policies, op: truthy }, { attr: managed_policy_arns, op: exists } ] }
+      - call: iam:DetachRolePolicy
+        purpose: Detach every managed policy from the role, one call per attachment
+        permissions: [iam:DetachRolePolicy]
+        when: { any: [ { attr: force_detach_policies, op: truthy }, { attr: managed_policy_arns, op: exists } ] }
+      - call: iam:ListRolePolicies
+        purpose: Enumerate inline policies to delete before deletion
+        permissions: [iam:ListRolePolicies]
+        when: { any: [ { attr: force_detach_policies, op: truthy }, { attr: inline_policy, op: exists } ] }
+      - call: iam:DeleteRolePolicy
+        purpose: Delete every inline policy embedded in the role, one call per policy
+        permissions: [iam:DeleteRolePolicy]
+        destructive: true
+        when: { any: [ { attr: force_detach_policies, op: truthy }, { attr: inline_policy, op: exists } ] }
+      - call: iam:DeleteRole
+        purpose: Delete the role
+        permissions: [iam:DeleteRole]
+        destructive: true
+  import:
+    notes: >-
+      The import ID is the role name (also usable through the identity block with name and optional
+      account_id, which is checked against the provider's own account id without an IAM call). The
+      importer makes no IAM API call of its own and sets force_detach_policies to false, then the
+      full read chain runs to populate state.
+    operations:
+      - call: iam:GetRole
+        purpose: Verify the role named by the import ID exists and read its attributes into state
+        permissions: [iam:GetRole]
+      - call: iam:ListRolePolicies
+        purpose: Enumerate inline policy names so inline_policy can be populated
+        permissions: [iam:ListRolePolicies]
+      - call: iam:GetRolePolicy
+        purpose: Read each inline policy document found on the role
+        permissions: [iam:GetRolePolicy]
+      - call: iam:ListAttachedRolePolicies
+        purpose: Enumerate managed policy attachments so managed_policy_arns can be populated
+        permissions: [iam:ListAttachedRolePolicies]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions:
+    - iam:CreateRole
+    - iam:UpdateAssumeRolePolicy
+    - iam:PutRolePolicy
+    - iam:DeleteRolePolicy
+    - iam:AttachRolePolicy
+    - iam:DetachRolePolicy
+    - iam:PutRolePermissionsBoundary
+    - iam:DeleteRolePermissionsBoundary
+    - iam:DeleteRole
+    - iam:RemoveRoleFromInstanceProfile
+    - iam:TagRole
+    - iam:UntagRole
+  notes: >-
+    The AWS Service Authorization Reference classifies UpdateAssumeRolePolicy, PutRolePolicy,
+    DeleteRolePolicy, AttachRolePolicy, DetachRolePolicy, PutRolePermissionsBoundary and
+    DeleteRolePermissionsBoundary as Permissions management, CreateRole, DeleteRole, UpdateRole,
+    UpdateRoleDescription and RemoveRoleFromInstanceProfile as Write, and TagRole and UntagRole as
+    Tagging. The trust policy (assume_role_policy) decides which principals, including other
+    accounts, can assume the role, so CreateRole and UpdateAssumeRolePolicy are the main privilege
+    escalation paths. PutRolePolicy and AttachRolePolicy grant permissions, and removing a
+    permissions boundary widens them. Configuring managed_policy_arns or inline_policy makes the
+    provider delete or detach any policy it does not know about, so an empty list or empty block
+    strips access granted elsewhere, and destroy strips every attachment the last refresh saw. Role
+    tags feed attribute based access control, so TagRole and UntagRole can change authorization
+    outcomes. No iam:PassRole or other cross-service permission is required by this resource.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/website/docs/r/iam_role.html.markdown
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam.html
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/service/iam/role.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/service/iam/tags.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/service/iam/tags_gen.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/service/iam/instance_profiles_data_source.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/service/iam/service_package_gen.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/provider/sdkv2/tags_interceptor.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/provider/sdkv2/importer/import.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/provider/sdkv2/importer/parameterized.go
+    - https://raw.githubusercontent.com/JamesWoolfenden/pike/master/src/mapping/aws/resource/iam/aws_iam_role.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

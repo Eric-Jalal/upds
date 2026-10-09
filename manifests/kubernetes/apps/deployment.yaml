@@ -1,0 +1,121 @@
+upds: "1.0"
+resource: kubernetes/apps/deployment
+platform: kubernetes
+permission_model: kubernetes-rbac
+aliases:
+  terraform: [kubernetes_deployment_v1]
+  opentofu: [kubernetes_deployment_v1]
+  pulumi: ["kubernetes:apps/v1:Deployment"]
+provider:
+  name: hashicorp/kubernetes
+  iac: terraform
+  source: registry.terraform.io/hashicorp/kubernetes
+  versions: ">= 2.7, < 4.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [metadata.name, metadata.namespace, metadata.generate_name, spec.selector]
+  data_loss_on_replace: false
+  notes: >-
+    Name, namespace, generate_name and the whole spec.selector block (match_labels and
+    match_expressions with their key, operator and values) are ForceNew. Everything else, including
+    the pod template, replicas, strategy and metadata labels or annotations, is updated in place with
+    a single JSON Patch. A replacement deletes the Deployment with the API server default of
+    background cascading deletion, so the garbage collector removes its ReplicaSets and Pods. Running
+    Pods, their emptyDir contents and the rollout history are lost. PersistentVolumeClaims referenced
+    by the pod template are not deleted. The Deployment object itself holds no durable data.
+actions:
+  create:
+    operations:
+      - call: apps/deployments:create
+        purpose: Create the Deployment (POST /apis/apps/v1/namespaces/{namespace}/deployments)
+        permissions: [apps/deployments:create]
+      - call: apps/deployments:get
+        purpose: Poll the Deployment until observedGeneration, updatedReplicas, readyReplicas and availableReplicas show the rollout finished, failing early on a Progressing condition with reason ProgressDeadlineExceeded, repeated until the create timeout (default 10 minutes)
+        permissions: [apps/deployments:get]
+        when: { attr: wait_for_rollout, op: truthy }
+      - call: apps/deployments:get
+        purpose: Existence check performed by the Read function after creation
+        permissions: [apps/deployments:get]
+      - call: apps/deployments:get
+        purpose: Read metadata and spec back into state after creation
+        permissions: [apps/deployments:get]
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed Deployment. The provider runs an
+      existence check and then a full read, so each refresh issues two get requests for the same
+      object (GET /apis/apps/v1/namespaces/{namespace}/deployments/{name}). No list, watch or
+      discovery request is made and the status and scale subresources are not accessed. ReplicaSets
+      and Pods owned by the Deployment are never read. The flatten helpers that map the response into
+      state make no API calls.
+    operations:
+      - call: apps/deployments:get
+        purpose: Existence check, a 404 removes the resource from state without error
+        permissions: [apps/deployments:get]
+      - call: apps/deployments:get
+        purpose: Read metadata and spec to refresh state
+        permissions: [apps/deployments:get]
+  update:
+    operations:
+      - call: apps/deployments:patch
+        purpose: Apply a JSON Patch that replaces /spec when it changed, adds, replaces or removes individual /metadata/labels and /metadata/annotations keys, and removes /spec/strategy/rollingUpdate when the strategy type moves from RollingUpdate to Recreate (PATCH /apis/apps/v1/namespaces/{namespace}/deployments/{name}, sent even when the patch is empty)
+        permissions: [apps/deployments:patch]
+      - call: apps/deployments:get
+        purpose: Poll the Deployment until the new generation has rolled out, repeated until the update timeout (default 10 minutes)
+        permissions: [apps/deployments:get]
+        when: { attr: wait_for_rollout, op: truthy }
+      - call: apps/deployments:get
+        purpose: Existence check performed by the Read function after the update
+        permissions: [apps/deployments:get]
+      - call: apps/deployments:get
+        purpose: Read metadata and spec back into state after the update
+        permissions: [apps/deployments:get]
+  delete:
+    operations:
+      - call: apps/deployments:delete
+        purpose: Delete the Deployment (DELETE /apis/apps/v1/namespaces/{namespace}/deployments/{name}) with empty DeleteOptions, so the API server applies its default of background cascading deletion and the garbage collector removes the owned ReplicaSets and Pods under its own identity, meaning the caller needs no permission on replicasets or pods. A 404 is treated as success.
+        permissions: [apps/deployments:delete]
+        destructive: true
+      - call: apps/deployments:get
+        purpose: Poll until the object returns 404, repeated until the delete timeout (default 10 minutes)
+        permissions: [apps/deployments:get]
+  import:
+    operations:
+      - call: apps/deployments:get
+        purpose: Existence check after the importer sets the id from the namespace/name string or the resource identity (the importer itself makes no API call)
+        permissions: [apps/deployments:get]
+      - call: apps/deployments:get
+        purpose: Read metadata and spec into state
+        permissions: [apps/deployments:get]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [apps/deployments:create, apps/deployments:patch]
+  notes: >-
+    Creating or patching a Deployment is workload creation. The pod template can mount any Secret
+    or ConfigMap in the namespace, run under any ServiceAccount in the namespace and so act with
+    that account's API access, and request privileged containers or hostPath volumes unless an
+    admission policy blocks them. The Kubernetes RBAC good practices page treats workload creation
+    as an implicit grant of access to those resources. Reading a Deployment also reveals literal
+    environment variable values in the pod template, which sometimes contain credentials.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/deployment_v1
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/main/docs/resources/deployment_v1.md
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/main/kubernetes/resource_kubernetes_deployment_v1.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/main/kubernetes/schema_metadata.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/main/kubernetes/resourceidentity.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/main/kubernetes/structures.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/main/kubernetes/structures_deployment.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/main/kubernetes/provider.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/v2.38.0/kubernetes/resource_kubernetes_deployment_v1.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/v2.7.0/kubernetes/provider.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/v2.7.0/kubernetes/resource_kubernetes_deployment.go
+    - https://github.com/hashicorp/terraform-provider-kubernetes/blob/v2.6.1/kubernetes/provider.go
+    - https://registry.terraform.io/v1/providers/hashicorp/kubernetes
+    - https://kubernetes.io/docs/reference/access-authn-authz/rbac/
+    - https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/deployment-v1/
+    - https://kubernetes.io/docs/concepts/security/rbac-good-practices/
+    - https://kubernetes.io/docs/concepts/architecture/garbage-collection/
+    - https://kubernetes.io/docs/tasks/administer-cluster/use-cascading-deletion/
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

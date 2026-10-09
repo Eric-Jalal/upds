@@ -1,0 +1,539 @@
+upds: "1.0"
+resource: gcp/compute/instance
+platform: gcp
+permission_model: gcp-iam
+aliases:
+  terraform: [google_compute_instance]
+  opentofu: [google_compute_instance]
+  pulumi: ["gcp:compute/instance:Instance"]
+  crossplane: ["compute.gcp.upbound.io/Instance"]
+provider:
+  name: hashicorp/google
+  iac: terraform
+  source: registry.terraform.io/hashicorp/google
+  versions: ">= 7.22, < 9.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers:
+    - name
+    - zone
+    - project
+    - hostname
+    - boot_disk
+    - boot_disk.source
+    - boot_disk.device_name
+    - boot_disk.mode
+    - boot_disk.guest_os_features
+    - boot_disk.force_attach
+    - boot_disk.kms_key_self_link
+    - boot_disk.disk_encryption_key_raw
+    - boot_disk.disk_encryption_key_rsa
+    - boot_disk.disk_encryption_service_account
+    - boot_disk.initialize_params
+    - boot_disk.initialize_params.image
+    - boot_disk.initialize_params.snapshot
+    - boot_disk.initialize_params.type
+    - boot_disk.initialize_params.architecture
+    - boot_disk.initialize_params.storage_pool
+    - boot_disk.initialize_params.replica_zones
+    - boot_disk.initialize_params.provisioned_iops
+    - boot_disk.initialize_params.provisioned_throughput
+    - boot_disk.initialize_params.enable_confidential_compute
+    - boot_disk.initialize_params.resource_manager_tags
+    - boot_disk.initialize_params.resource_policies
+    - boot_disk.initialize_params.source_image_encryption_key.raw_key
+    - boot_disk.initialize_params.source_image_encryption_key.rsa_encrypted_key
+    - boot_disk.initialize_params.source_image_encryption_key.kms_key_self_link
+    - boot_disk.initialize_params.source_image_encryption_key.kms_key_service_account
+    - boot_disk.initialize_params.source_snapshot_encryption_key.raw_key
+    - boot_disk.initialize_params.source_snapshot_encryption_key.rsa_encrypted_key
+    - boot_disk.initialize_params.source_snapshot_encryption_key.kms_key_self_link
+    - boot_disk.initialize_params.source_snapshot_encryption_key.kms_key_service_account
+    - scratch_disk
+    - scratch_disk.size
+    - attached_disk.force_attach
+    - network_interface
+    - network_interface.network_ip
+    - network_interface.nic_type
+    - network_interface.queue_count
+    - network_interface.network_attachment
+    - network_interface.vlan
+    - network_interface.service_class_id
+    - network_interface.enable_vpc_scoped_dns
+    - network_interface.ipv6_access_config.external_ipv6
+    - network_interface.ipv6_access_config.external_ipv6_prefix_length
+    - network_interface.ipv6_access_config.name
+    - network_performance_config
+    - network_performance_config.total_egress_bandwidth_tier
+    - guest_accelerator
+    - guest_accelerator.count
+    - guest_accelerator.type
+    - params
+    - confidential_instance_config
+    - reservation_affinity
+    - reservation_affinity.type
+    - reservation_affinity.specific_reservation
+    - key_revocation_action_type
+    - instance_encryption_key
+    - instance_encryption_key.kms_key_self_link
+    - instance_encryption_key.kms_key_service_account
+    - workload_identity_config.identity
+    - workload_identity_config.identity_certificate_enabled
+    - scheduling.preemptible
+    - scheduling.provisioning_model
+    - scheduling.max_run_duration
+    - scheduling.termination_time
+    - scheduling.on_instance_stop_action
+    - scheduling.local_ssd_recovery_timeout
+    - advanced_machine_features.enable_uefi_networking
+    - metadata_startup_script
+  data_loss_on_replace: true
+  notes: >-
+    Replacement deletes the VM. The boot disk is deleted with it when boot_disk.auto_delete is
+    true (the default), and local SSD scratch disks are always lost. Disks referenced through
+    attached_disk.source or boot_disk.source are detached, not deleted. Two triggers are
+    conditional. metadata_startup_script forces replacement except for a graceful move of the same
+    script between metadata.startup-script and metadata_startup_script, which is applied with
+    setMetadata. network_interface.network_ip forces replacement only when it changes while
+    network, subnetwork and subnetwork_project stay the same, otherwise the new address travels
+    with the interface move. boot_disk.interface is not a replace trigger, it is plain Optional in
+    the schema. Changes to machine_type, min_cpu_platform, service_account, enable_display,
+    shielded_instance_config, advanced_machine_features, scheduling.node_affinities and
+    network_interface.network, subnetwork or subnetwork_project are applied in place but need the
+    VM stopped first. The provider refuses the update unless allow_stopping_for_update is true or
+    desired_status is TERMINATED, and restarts the VM afterwards when it was running. The
+    in-place resize and relabel of the boot disk arrived in provider 7.22.0 and 7.3.0
+    respectively, earlier 7.x releases replace the instance for those changes.
+actions:
+  create:
+    notes: >-
+      instances.insert is a single call whose authorization checks depend on the request body.
+      Google documents the method-level check as "one or more of" compute.instances.create,
+      compute.disks.create and compute.instances.pscInterfaceCreate, and annotates individual
+      request fields with the permission checked on the referenced resource. Every entry below with
+      the call compute.instances.insert is the same HTTP request listed once per conditional
+      permission. Every mutating call returns a zonal operation that the provider polls with
+      compute.zoneOperations.get. The create finishes with the read chain.
+    operations:
+      - call: compute.images.get
+        purpose: Resolve a short image name such as debian-12 or my-project/my-image to a full image URL before building the request (skipped when the image is already a full path or self link)
+        permissions: [compute.images.get]
+        when: { attr: boot_disk.initialize_params.image, op: exists }
+      - call: compute.images.getFromFamily
+        purpose: Resolve a short family name such as family/debian-12 or debian-cloud/debian-12 to a family URL (skipped when the image is already a full path or self link)
+        permissions: [compute.images.getFromFamily]
+        when: { attr: boot_disk.initialize_params.image, op: exists }
+      - call: compute.instances.insert
+        purpose: Create the VM with its disks, network interfaces, metadata, tags, labels, service account, scheduling and shielded or confidential settings in one request
+        permissions: [compute.instances.create]
+      - call: compute.instances.insert
+        purpose: Place the network interface in a VPC subnet (checked on the project or on the chosen subnet, also checked when only network is given and the API picks the subnet)
+        permissions: [compute.subnetworks.use]
+        when: { any: [ { attr: network_interface.subnetwork, op: exists }, { attr: network_interface.network, op: exists } ] }
+      - call: compute.instances.insert
+        purpose: Use the network named in network_interface.network (Google documents this check on the network resource, it matters for legacy networks)
+        permissions: [compute.networks.use]
+        when: { attr: network_interface.network, op: exists }
+      - call: compute.instances.insert
+        purpose: Create a Private Service Connect interface from a network attachment
+        permissions: [compute.instances.pscInterfaceCreate]
+        when: { attr: network_interface.network_attachment, op: exists }
+      - call: compute.instances.insert
+        purpose: Give the VM an external IPv4 or IPv6 address
+        permissions: [compute.subnetworks.useExternalIp]
+        when: { any: [ { attr: network_interface.access_config, op: exists }, { attr: network_interface.ipv6_access_config, op: exists } ] }
+      - call: compute.instances.insert
+        purpose: Assign a reserved static external address named in nat_ip (checked on the address)
+        permissions: [compute.addresses.use]
+        when: { attr: network_interface.access_config.nat_ip, op: exists }
+      - call: compute.instances.insert
+        purpose: Assign a reserved static internal address named in network_ip (Google's create docs list compute.addresses.use for any static address, the updateNetworkInterface reference lists compute.addresses.useInternal for internal ones)
+        permissions: [compute.addresses.useInternal]
+        when: { attr: network_interface.network_ip, op: exists }
+      - call: compute.instances.insert
+        purpose: Create a new boot disk from initialize_params and any local SSD scratch disks
+        permissions: [compute.disks.create]
+        when: { any: [ { attr: boot_disk.initialize_params, op: exists }, { attr: scratch_disk, op: exists } ] }
+      - call: compute.instances.insert
+        purpose: Build the boot disk from an image (checked on the image)
+        permissions: [compute.images.useReadOnly]
+        when: { attr: boot_disk.initialize_params.image, op: exists }
+      - call: compute.instances.insert
+        purpose: Build the boot disk from a snapshot (checked on the snapshot)
+        permissions: [compute.snapshots.useReadOnly]
+        when: { attr: boot_disk.initialize_params.snapshot, op: exists }
+      - call: compute.instances.insert
+        purpose: Label the new boot disk through initialize_params.labels (checked on the disk labels field)
+        permissions: [compute.disks.setLabels]
+        when: { attr: boot_disk.initialize_params.labels, op: exists }
+      - call: compute.instances.insert
+        purpose: Create the boot disk inside a Hyperdisk storage pool (checked on the storage pool)
+        permissions: [compute.storagePools.use]
+        when: { attr: boot_disk.initialize_params.storage_pool, op: exists }
+      - call: compute.instances.insert
+        purpose: Attach pre-existing disks given by boot_disk.source or attached_disk.source (checked on each disk, compute.disks.useReadOnly is enough for a READ_ONLY attachment)
+        permissions: [compute.disks.use]
+        when: { any: [ { attr: boot_disk.source, op: exists }, { attr: attached_disk, op: exists } ] }
+      - call: compute.instances.insert
+        purpose: Set instance metadata, including startup scripts and SSH keys
+        permissions: [compute.instances.setMetadata]
+        when: { any: [ { attr: metadata, op: exists }, { attr: metadata_startup_script, op: exists } ] }
+      - call: compute.instances.insert
+        purpose: Set network tags
+        permissions: [compute.instances.setTags]
+        when: { attr: tags, op: exists }
+      - call: compute.instances.insert
+        purpose: Set labels (including provider default_labels merged into effective_labels)
+        permissions: [compute.instances.setLabels]
+        when: { any: [ { attr: labels, op: exists }, { attr: effective_labels, op: exists } ] }
+      - call: compute.instances.insert
+        purpose: Run the VM as the configured service account
+        permissions: [compute.instances.setServiceAccount]
+        when: { attr: service_account, op: exists }
+      - call: compute.instances.insert
+        purpose: Act as the service account attached to the VM (checked on the service account, normally via roles/iam.serviceAccountUser)
+        permissions: [iam.serviceAccounts.actAs]
+        cross_service: true
+        when: { attr: service_account, op: exists }
+      - call: compute.instances.insert
+        purpose: Create the VM with deletion protection enabled (the provider always sends deletionProtection, Google documents the check on that field)
+        permissions: [compute.instances.setDeletionProtection]
+        when: { attr: deletion_protection, op: truthy }
+      - call: compute.instances.insert
+        purpose: Attach resource policies such as start and stop schedules or placement policies to the VM or its boot disk (checked on each policy)
+        permissions: [compute.resourcePolicies.use]
+        when: { any: [ { attr: resource_policies, op: exists }, { attr: boot_disk.initialize_params.resource_policies, op: exists } ] }
+      - call: compute.instances.insert
+        purpose: Bind resource manager tags to the new VM through params.resource_manager_tags (checked on the VM and on each tag value)
+        permissions: [compute.instances.createTagBinding, resourcemanager.tagValueBindings.create]
+        cross_service: true
+        when: { attr: params.resource_manager_tags, op: exists }
+      - call: compute.instances.insert
+        purpose: Bind resource manager tags to the new boot disk through initialize_params.resource_manager_tags (checked on the disk and on each tag value)
+        permissions: [compute.disks.createTagBinding, resourcemanager.tagValueBindings.create]
+        cross_service: true
+        when: { attr: boot_disk.initialize_params.resource_manager_tags, op: exists }
+      - call: compute.zoneOperations.get
+        purpose: Poll the zonal operation returned by insert (and by the stop or suspend below) until DONE
+        permissions: [compute.zoneOperations.get]
+      - call: compute.instances.get
+        purpose: Poll the instance until its status is RUNNING, then until it reaches desired_status
+        permissions: [compute.instances.get]
+      - call: compute.instances.stop
+        purpose: Stop the VM right after creation when desired_status is TERMINATED
+        permissions: [compute.instances.stop]
+        when: { attr: desired_status, op: eq, value: TERMINATED }
+      - call: compute.instances.suspend
+        purpose: Suspend the VM right after creation when desired_status is SUSPENDED
+        permissions: [compute.instances.suspend]
+        when: { attr: desired_status, op: eq, value: SUSPENDED }
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed instance, and again at the end of
+      create and update. No subnetwork, image, disk type or machine type lookups happen on read,
+      those values are parsed from the instance body.
+    operations:
+      - call: compute.instances.get
+        purpose: Read the instance body (disks, network interfaces, metadata, labels, scheduling, status, fingerprints)
+        permissions: [compute.instances.get]
+      - call: compute.disks.get
+        purpose: Read the boot disk to populate boot_disk.initialize_params (type, size, image, labels, storage pool, replica zones). A regional boot disk is read with compute.regionDisks.get, which Google authorizes with the same compute.disks.get permission. A failure is logged and the configured values are kept instead
+        permissions: [compute.disks.get]
+  update:
+    notes: >-
+      Operations are listed in the order the provider performs them. Every mutating call returns a
+      zonal operation polled with compute.zoneOperations.get. Attributes in
+      lifecycle.replace_triggers never reach this path. Interface edits other than a network or
+      subnetwork move run on the live VM. The entries after the second compute.instances.stop run
+      only while the VM is stopped.
+    operations:
+      - call: compute.instances.get
+        purpose: Read the live instance for fingerprints and the current status, re-read before every full-resource PUT, before setMetadata, and after interface edits that invalidate fingerprints
+        permissions: [compute.instances.get]
+      - call: compute.instances.update
+        purpose: Full-resource PUT carrying the new description
+        permissions: [compute.instances.update]
+        when: { attr: description, op: changed }
+      - call: compute.instances.setMetadata
+        purpose: Replace instance metadata, including startup scripts and SSH keys (the provider keys this on the metadata map, a graceful move of the startup script between metadata.startup-script and metadata_startup_script also changes that map)
+        permissions: [compute.instances.setMetadata]
+        when: { attr: metadata, op: changed }
+      - call: compute.instances.setTags
+        purpose: Replace network tags
+        permissions: [compute.instances.setTags]
+        when: { attr: tags, op: changed }
+      - call: compute.instances.setLabels
+        purpose: Replace labels (the provider keys this on effective_labels, which changes whenever labels or provider default_labels change)
+        permissions: [compute.instances.setLabels]
+        when: { any: [ { attr: labels, op: changed }, { attr: effective_labels, op: changed } ] }
+      - call: compute.instances.update
+        purpose: Full-resource PUT carrying new resource manager tags
+        permissions: [compute.instances.update]
+        when: { attr: params.resource_manager_tags, op: changed }
+      - call: compute.instances.update
+        purpose: Bind the new resource manager tags carried by the PUT (checked on the VM and on each tag value)
+        permissions: [compute.instances.createTagBinding, resourcemanager.tagValueBindings.create]
+        cross_service: true
+        when: { all: [ { attr: params.resource_manager_tags, op: changed }, { attr: params.resource_manager_tags, op: exists } ] }
+      - call: compute.instances.removeResourcePolicies
+        purpose: Detach every currently attached resource policy before attaching the new set (skipped when the VM has none)
+        permissions: [compute.instances.removeResourcePolicies]
+        when: { attr: resource_policies, op: changed }
+      - call: compute.instances.addResourcePolicies
+        purpose: Attach the configured resource policies (compute.resourcePolicies.use is checked on each policy)
+        permissions: [compute.instances.addResourcePolicies, compute.resourcePolicies.use]
+        when: { all: [ { attr: resource_policies, op: changed }, { attr: resource_policies, op: exists } ] }
+      - call: compute.instances.setScheduling
+        purpose: Apply scheduling changes that do not need a stop. The provider only reacts to automatic_restart, on_host_maintenance, instance_termination_action, availability_domain and host_error_timeout_seconds, a change to min_node_cpus alone triggers no call
+        permissions: [compute.instances.setScheduling]
+        when: { any: [ { attr: scheduling.automatic_restart, op: changed }, { attr: scheduling.on_host_maintenance, op: changed }, { attr: scheduling.instance_termination_action, op: changed }, { attr: scheduling.availability_domain, op: changed }, { attr: scheduling.host_error_timeout_seconds, op: changed } ] }
+      - call: compute.subnetworks.get
+        purpose: Read the new subnetwork to discover its network when subnetwork changes but network is not set explicitly
+        permissions: [compute.subnetworks.get]
+        when: { all: [ { attr: network_interface.subnetwork, op: changed }, { not: { attr: network_interface.network, op: changed } } ] }
+      - call: compute.instances.deleteAccessConfig
+        purpose: Remove each current external access config of a running VM before re-creating it (only when the interface is not also moving to another network or subnetwork)
+        permissions: [compute.instances.deleteAccessConfig]
+        when: { all: [ { attr: network_interface.access_config, op: changed }, { not: { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } } ] }
+      - call: compute.instances.addAccessConfig
+        purpose: Re-create the external access config with the new settings (external IP, PTR record, network tier) on the running VM
+        permissions: [compute.instances.addAccessConfig, compute.subnetworks.useExternalIp]
+        when: { all: [ { attr: network_interface.access_config, op: changed }, { attr: network_interface.access_config, op: exists }, { not: { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } } ] }
+      - call: compute.instances.addAccessConfig
+        purpose: Bind a reserved static external address named in nat_ip (checked on the address)
+        permissions: [compute.addresses.use]
+        when: { all: [ { attr: network_interface.access_config, op: changed }, { attr: network_interface.access_config.nat_ip, op: exists }, { not: { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } } ] }
+      - call: compute.instances.updateNetworkInterface
+        purpose: Patch a running VM's interface for alias IP ranges (removed then re-added), stack type, IGMP query, IPv6 address or prefix length (only when the interface is not also moving)
+        permissions: [compute.instances.updateNetworkInterface]
+        when: { all: [ { any: [ { attr: network_interface.alias_ip_range, op: changed }, { attr: network_interface.stack_type, op: changed }, { attr: network_interface.igmp_query, op: changed }, { attr: network_interface.ipv6_address, op: changed }, { attr: network_interface.internal_ipv6_prefix_length, op: changed } ] }, { not: { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } } ] }
+      - call: compute.disks.get
+        purpose: Read the boot disk to find its location and label fingerprint before resizing or relabeling it (a regional boot disk goes through compute.regionDisks.get under the same permission)
+        permissions: [compute.disks.get]
+        when: { attr: boot_disk, op: changed }
+      - call: compute.disks.resize
+        purpose: Grow the boot disk in place (compute.regionDisks.resize for a regional disk, same permission)
+        permissions: [compute.disks.resize]
+        when: { attr: boot_disk.initialize_params.size, op: changed }
+      - call: compute.disks.setLabels
+        purpose: Replace the boot disk labels (compute.regionDisks.setLabels for a regional disk, same permission)
+        permissions: [compute.disks.setLabels]
+        when: { attr: boot_disk.initialize_params.labels, op: changed }
+      - call: compute.instances.detachDisk
+        purpose: Detach disks that were removed from attached_disk or whose settings changed
+        permissions: [compute.instances.detachDisk]
+        when: { attr: attached_disk, op: changed }
+      - call: compute.instances.attachDisk
+        purpose: Attach disks that are new in attached_disk or whose settings changed (compute.disks.use is checked on each disk, compute.disks.useReadOnly is enough for READ_ONLY)
+        permissions: [compute.instances.attachDisk, compute.disks.use]
+        when: { all: [ { attr: attached_disk, op: changed }, { attr: attached_disk, op: exists } ] }
+      - call: compute.instances.setDiskAutoDelete
+        purpose: Change whether the boot disk is deleted with the VM
+        permissions: [compute.instances.setDiskAutoDelete]
+        when: { attr: boot_disk.auto_delete, op: changed }
+      - call: compute.instances.setDeletionProtection
+        purpose: Toggle deletion protection
+        permissions: [compute.instances.setDeletionProtection]
+        when: { attr: deletion_protection, op: changed }
+      - call: compute.instances.update
+        purpose: Full-resource PUT carrying the new canIpForward value
+        permissions: [compute.instances.update]
+        when: { attr: can_ip_forward, op: changed }
+      - call: compute.instances.start
+        purpose: Start a stopped VM when desired_status becomes RUNNING and no stop-requiring attribute changed in the same apply
+        permissions: [compute.instances.start]
+        when: { all: [ { attr: desired_status, op: changed }, { attr: desired_status, op: eq, value: RUNNING } ] }
+      - call: compute.instances.startWithEncryptionKey
+        purpose: Start the VM supplying the customer-supplied or customer-managed disk encryption keys from the configuration instead of a plain start
+        permissions: [compute.instances.startWithEncryptionKey]
+        when: { all: [ { attr: desired_status, op: changed }, { attr: desired_status, op: eq, value: RUNNING }, { any: [ { attr: boot_disk.disk_encryption_key_raw, op: exists }, { attr: boot_disk.disk_encryption_key_rsa, op: exists }, { attr: boot_disk.kms_key_self_link, op: exists }, { attr: attached_disk.disk_encryption_key_raw, op: exists }, { attr: attached_disk.disk_encryption_key_rsa, op: exists }, { attr: attached_disk.kms_key_self_link, op: exists } ] } ] }
+      - call: compute.instances.resume
+        purpose: Resume a suspended VM when desired_status moves from SUSPENDED to RUNNING
+        permissions: [compute.instances.resume]
+        when: { all: [ { attr: desired_status, op: changed }, { attr: desired_status, op: eq, value: RUNNING } ] }
+      - call: compute.instances.stop
+        purpose: Stop the VM when desired_status becomes TERMINATED
+        permissions: [compute.instances.stop]
+        when: { all: [ { attr: desired_status, op: changed }, { attr: desired_status, op: eq, value: TERMINATED } ] }
+      - call: compute.instances.suspend
+        purpose: Suspend the VM when desired_status becomes SUSPENDED
+        permissions: [compute.instances.suspend]
+        when: { all: [ { attr: desired_status, op: changed }, { attr: desired_status, op: eq, value: SUSPENDED } ] }
+      - call: compute.instances.stop
+        purpose: Stop a running VM before applying attributes that can only change while stopped (requires allow_stopping_for_update or desired_status TERMINATED, otherwise the apply fails before any call, skipped when the VM is already TERMINATED)
+        permissions: [compute.instances.stop]
+        when: { any: [ { attr: machine_type, op: changed }, { attr: min_cpu_platform, op: changed }, { attr: service_account, op: changed }, { attr: enable_display, op: changed }, { attr: shielded_instance_config, op: changed }, { attr: advanced_machine_features, op: changed }, { attr: scheduling.node_affinities, op: changed }, { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] }
+      - call: compute.instances.setMinCpuPlatform
+        purpose: Change the minimum CPU platform (VM stopped)
+        permissions: [compute.instances.setMinCpuPlatform]
+        when: { attr: min_cpu_platform, op: changed }
+      - call: compute.instances.setMachineType
+        purpose: Change the machine type (VM stopped)
+        permissions: [compute.instances.setMachineType]
+        when: { attr: machine_type, op: changed }
+      - call: compute.instances.setServiceAccount
+        purpose: Change the service account email or scopes, or remove the service account (VM stopped)
+        permissions: [compute.instances.setServiceAccount]
+        when: { attr: service_account, op: changed }
+      - call: compute.instances.setServiceAccount
+        purpose: Act as the service account being attached (checked on the service account)
+        permissions: [iam.serviceAccounts.actAs]
+        cross_service: true
+        when: { all: [ { attr: service_account, op: changed }, { attr: service_account, op: exists } ] }
+      - call: compute.instances.updateDisplayDevice
+        purpose: Enable or disable the virtual display (VM stopped)
+        permissions: [compute.instances.updateDisplayDevice]
+        when: { attr: enable_display, op: changed }
+      - call: compute.instances.updateShieldedInstanceConfig
+        purpose: Change Secure Boot, vTPM or integrity monitoring (VM stopped)
+        permissions: [compute.instances.updateShieldedInstanceConfig]
+        when: { attr: shielded_instance_config, op: changed }
+      - call: compute.instances.setScheduling
+        purpose: Apply sole-tenant node affinity changes (VM stopped)
+        permissions: [compute.instances.setScheduling]
+        when: { attr: scheduling.node_affinities, op: changed }
+      - call: compute.instances.update
+        purpose: Full-resource PUT carrying new advanced machine features such as nested virtualization or threads per core (VM stopped)
+        permissions: [compute.instances.update]
+        when: { attr: advanced_machine_features, op: changed }
+      - call: compute.instances.deleteAccessConfig
+        purpose: Remove the external access config before moving the interface, only when access_config also changed (VM stopped)
+        permissions: [compute.instances.deleteAccessConfig]
+        when: { all: [ { attr: network_interface.access_config, op: changed }, { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } ] }
+      - call: compute.instances.updateNetworkInterface
+        purpose: Move the interface to another network or subnetwork, carrying alias ranges and, when changed, the internal IP and IPv6 settings (VM stopped, compute.subnetworks.use is checked on the target subnet)
+        permissions: [compute.instances.updateNetworkInterface, compute.subnetworks.use]
+        when: { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] }
+      - call: compute.instances.updateNetworkInterface
+        purpose: Bind a reserved static internal address named in network_ip during the interface move
+        permissions: [compute.addresses.useInternal]
+        when: { all: [ { attr: network_interface.network_ip, op: changed }, { attr: network_interface.network_ip, op: exists }, { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } ] }
+      - call: compute.instances.addAccessConfig
+        purpose: Re-create the external access config after the interface move, only when access_config also changed (VM stopped)
+        permissions: [compute.instances.addAccessConfig, compute.subnetworks.useExternalIp]
+        when: { all: [ { attr: network_interface.access_config, op: changed }, { attr: network_interface.access_config, op: exists }, { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } ] }
+      - call: compute.instances.addAccessConfig
+        purpose: Bind a reserved static external address named in nat_ip after the interface move (checked on the address)
+        permissions: [compute.addresses.use]
+        when: { all: [ { attr: network_interface.access_config, op: changed }, { attr: network_interface.access_config.nat_ip, op: exists }, { any: [ { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } ] }
+      - call: compute.instances.start
+        purpose: Restart the VM after stop-requiring updates when it was running and desired_status is not TERMINATED, or when it was stopped and desired_status is RUNNING
+        permissions: [compute.instances.start]
+        when: { all: [ { attr: desired_status, op: ne, value: TERMINATED }, { any: [ { attr: machine_type, op: changed }, { attr: min_cpu_platform, op: changed }, { attr: service_account, op: changed }, { attr: enable_display, op: changed }, { attr: shielded_instance_config, op: changed }, { attr: advanced_machine_features, op: changed }, { attr: scheduling.node_affinities, op: changed }, { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } ] }
+      - call: compute.instances.startWithEncryptionKey
+        purpose: Restart with configured disk encryption keys instead of a plain start after stop-requiring updates
+        permissions: [compute.instances.startWithEncryptionKey]
+        when: { all: [ { attr: desired_status, op: ne, value: TERMINATED }, { any: [ { attr: boot_disk.disk_encryption_key_raw, op: exists }, { attr: boot_disk.disk_encryption_key_rsa, op: exists }, { attr: boot_disk.kms_key_self_link, op: exists }, { attr: attached_disk.disk_encryption_key_raw, op: exists }, { attr: attached_disk.disk_encryption_key_rsa, op: exists }, { attr: attached_disk.kms_key_self_link, op: exists } ] }, { any: [ { attr: machine_type, op: changed }, { attr: min_cpu_platform, op: changed }, { attr: service_account, op: changed }, { attr: enable_display, op: changed }, { attr: shielded_instance_config, op: changed }, { attr: advanced_machine_features, op: changed }, { attr: scheduling.node_affinities, op: changed }, { attr: network_interface.network, op: changed }, { attr: network_interface.subnetwork, op: changed }, { attr: network_interface.subnetwork_project, op: changed } ] } ] }
+      - call: compute.zoneOperations.get
+        purpose: Poll the zonal operation returned by every mutating call above until DONE
+        permissions: [compute.zoneOperations.get]
+  delete:
+    notes: >-
+      With deletion_protection true the provider fails before calling the API. With
+      deletion_policy ABANDON the instance is dropped from state and nothing is called. Compute
+      Engine deletes the boot disk together with the VM when boot_disk.auto_delete is true (the
+      default) and always discards local SSD scratch disks, no separate compute.disks.delete is
+      documented for the caller. Disks from attached_disk are detached and kept.
+    operations:
+      - call: compute.instances.delete
+        purpose: Delete the VM, its auto-delete boot disk and its scratch disks
+        permissions: [compute.instances.delete]
+        destructive: true
+        when: { all: [ { attr: deletion_protection, op: falsy }, { attr: deletion_policy, op: ne, value: ABANDON } ] }
+      - call: compute.zoneOperations.get
+        purpose: Poll the delete operation until DONE, and re-check it by self link if the wait times out
+        permissions: [compute.zoneOperations.get]
+        when: { all: [ { attr: deletion_protection, op: falsy }, { attr: deletion_policy, op: ne, value: ABANDON } ] }
+  import:
+    notes: >-
+      Accepted ids are projects/{{project}}/zones/{{zone}}/instances/{{name}},
+      {{project}}/{{zone}}/{{name}} and {{name}}. The importer only parses the id, Terraform then
+      runs the read chain. Customer-supplied disk encryption keys and desired_status are not
+      imported.
+    operations:
+      - call: compute.instances.get
+        purpose: Read the instance into state after the id is parsed
+        permissions: [compute.instances.get]
+      - call: compute.disks.get
+        purpose: Read the boot disk to fill boot_disk.initialize_params
+        permissions: [compute.disks.get]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions:
+    - iam.serviceAccounts.actAs
+    - compute.instances.setServiceAccount
+    - compute.instances.setMetadata
+    - compute.instances.update
+    - compute.instances.setDeletionProtection
+    - compute.subnetworks.useExternalIp
+    - compute.instances.addAccessConfig
+    - compute.instances.updateNetworkInterface
+    - compute.instances.delete
+  notes: >-
+    iam.serviceAccounts.actAs lets the caller run code as the attached service account, which is
+    a privilege escalation path when that account holds broad roles. setMetadata and the
+    full-resource update can inject startup scripts and SSH keys, giving code execution on the VM.
+    External IP permissions expose the VM to the internet. setDeletionProtection removes the
+    guardrail that blocks terraform destroy. Customer-managed disk encryption keys do not add
+    permissions for the caller, the Compute Engine service agent must hold
+    roles/cloudkms.cryptoKeyEncrypterDecrypter on the key instead.
+provenance:
+  method: documentation
+  sources:
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/website/docs/r/compute_instance.html.markdown
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/compute/resource_compute_instance.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/compute/compute_instance_helpers.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/compute/compute_instance_network_interface_helpers.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/compute/compute_operation.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/compute/image.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/compute/disk_type.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/compute/resource_compute_disk.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/CHANGELOG.md
+    - https://docs.cloud.google.com/compute/docs/access/iam
+    - https://docs.cloud.google.com/iam/docs/roles-permissions/compute
+    - https://docs.cloud.google.com/iam/docs/roles-permissions/iam
+    - https://docs.cloud.google.com/iam/docs/roles-permissions/resourcemanager
+    - https://docs.cloud.google.com/compute/docs/instances/create-start-instance
+    - https://docs.cloud.google.com/compute/docs/ip-addresses/reserve-static-internal-ip-address
+    - https://docs.cloud.google.com/compute/docs/tag-resources
+    - https://docs.cloud.google.com/compute/docs/disks/customer-managed-encryption
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/insert
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/get
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/update
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/delete
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/updateNetworkInterface
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/addAccessConfig
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/deleteAccessConfig
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/attachDisk
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/detachDisk
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setServiceAccount
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setMetadata
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setTags
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setLabels
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setScheduling
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setMachineType
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setMinCpuPlatform
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setDiskAutoDelete
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setDeletionProtection
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/updateDisplayDevice
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/updateShieldedInstanceConfig
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/addResourcePolicies
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/removeResourcePolicies
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/start
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/startWithEncryptionKey
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/stop
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/suspend
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/resume
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks/get
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks/resize
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks/setLabels
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/regionDisks/get
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/regionDisks/resize
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/regionDisks/setLabels
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/subnetworks/get
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/images/get
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/images/getFromFamily
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/zoneOperations/get
+    - https://raw.githubusercontent.com/JamesWoolfenden/pike/master/src/mapping/google/resource/compute/google_compute_instance.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

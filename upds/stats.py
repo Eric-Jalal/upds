@@ -4,12 +4,12 @@ from __future__ import annotations
 from statistics import median
 from typing import Any
 
-from .extract import service_of
+from .extract import own_service, service_of
 from .manifest import ACTIONS, Manifest, Registry
 
 
 def manifest_stats(m: Manifest) -> dict[str, Any]:
-    own_service = m.resource.split("/")[1] if m.resource.count("/") >= 2 else ""
+    own = own_service(m.resource)
     row: dict[str, Any] = {"resource": m.resource, "platform": m.platform,
                            "update_strategy": (m.data.get("lifecycle") or {}).get("update_strategy", "?")}
     all_perms: set[str] = set()
@@ -22,10 +22,11 @@ def manifest_stats(m: Manifest) -> dict[str, Any]:
         all_perms |= perms
         total_ops += len(ops)
         cond_ops += sum(1 for op in ops if op.get("when") is not None)
-        cross_ops += sum(1 for op in ops if op.get("cross_service") or any(service_of(p) != own_service for p in op["permissions"]))
+        cross_ops += sum(1 for op in ops if op.get("cross_service") or any(service_of(p) != own for p in op["permissions"]))
     row["total_ops"] = total_ops
     row["distinct_perms"] = len(all_perms)
     row["services"] = len({service_of(p) for p in all_perms})
+    row["cross_service_perms"] = sum(1 for p in all_perms if service_of(p) != own)
     row["conditional_share"] = round(cond_ops / total_ops, 2) if total_ops else 0
     row["cross_service_share"] = round(cross_ops / total_ops, 2) if total_ops else 0
     row["sensitive"] = len(m.sensitive_permissions())

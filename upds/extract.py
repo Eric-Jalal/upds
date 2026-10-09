@@ -77,16 +77,31 @@ class Report:
 
 
 def service_of(permission: str) -> str:
-    """Service prefix of a permission in any of the supported vocabularies."""
-    if ":" in permission:                      # aws: s3:GetObject
-        return permission.split(":", 1)[0]
-    if permission.startswith("Microsoft."):    # azure: Microsoft.Storage/storageAccounts/write
-        return permission.split("/", 1)[0]
-    if "." in permission:                      # gcp: storage.buckets.get
-        return permission.split(".", 1)[0]
-    if "/" in permission:                      # kubernetes: apps/deployments:create
-        return permission.split("/", 1)[0]
-    return permission
+    """Normalised, lower-case service token of a permission in any supported vocabulary.
+
+    aws  s3:GetObject                                  -> s3
+    gcp  storage.buckets.get                           -> storage
+    azure Microsoft.Storage/storageAccounts/write      -> storage
+    k8s  apps/deployments:create, core/secrets:get     -> apps, core
+    """
+    p = permission.strip()
+    if p.startswith("Microsoft."):
+        return p.split("/", 1)[0][len("Microsoft."):].lower()
+    if "/" in p and ":" in p and p.index("/") < p.index(":"):
+        return p.split("/", 1)[0].lower()
+    if ":" in p:
+        return p.split(":", 1)[0].lower()
+    if "." in p:
+        return p.split(".", 1)[0].lower()
+    if "/" in p:
+        return p.split("/", 1)[0].lower()
+    return p.lower()
+
+
+def own_service(resource: str) -> str:
+    """Service token of a canonical resource id, e.g. azure/keyvault/vault -> keyvault."""
+    parts = resource.split("/")
+    return parts[1].lower() if len(parts) >= 2 else ""
 
 
 def extract(changes: list[Change], registry: Registry) -> Report:
@@ -100,7 +115,7 @@ def extract(changes: list[Change], registry: Registry) -> Report:
         if ch.replace:
             report.replaced.append(ch.address)
         sensitive = m.sensitive_permissions()
-        resource_service = service_of(m.resource.split("/", 1)[1].split("/")[0]) if "/" in m.resource else ""
+        resource_service = own_service(m.resource)
         for action in ch.actions:
             for op in m.operations(action):
                 cfg = ch.after if action != "delete" else (ch.before if ch.before is not None else ch.after)

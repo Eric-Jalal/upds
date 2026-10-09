@@ -1,0 +1,229 @@
+upds: "1.0"
+resource: aws/kms/key
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_kms_key]
+  opentofu: [aws_kms_key]
+  pulumi: ["aws:kms/key:Key"]
+  cloudformation: ["AWS::KMS::Key"]
+  cdk: ["AWS::KMS::Key"]
+  crossplane: ["kms.aws.upbound.io/Key"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 5.0, < 7.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [custom_key_store_id, customer_master_key_spec, key_usage, multi_region, xks_key_id]
+  data_loss_on_replace: true
+  notes: >-
+    Key spec, key usage, multi-Region flag, custom key store and external key id are fixed
+    at creation, so changing any of them destroys and recreates the key. The old key is
+    not deleted immediately but scheduled for deletion after deletion_window_in_days
+    (7 to 30 days, AWS default 30). Once that window passes every ciphertext produced
+    under the old key is unrecoverable, and key material cannot be migrated to the new
+    key. Description, rotation, enabled state, key policy and tags are updated in place.
+    The provider enables a disabled key before applying other changes and disables it
+    last, because KMS rejects most changes on a disabled key. The key policy can also be
+    managed by the separate aws_kms_key_policy resource, and using both causes drift.
+actions:
+  create:
+    notes: >-
+      CreateKey carries the key policy and tags inline, so the dependent permissions
+      kms:PutKeyPolicy and kms:TagResource listed by the Service Authorization Reference
+      are needed on the same call when those arguments are set. The provider retries
+      CreateKey on MalformedPolicyDocumentException for up to the create timeout
+      (default 2m) while IAM principals named in the policy propagate. After the write
+      calls it polls KMS until each change is visible, then runs the full read chain.
+    operations:
+      - call: kms:CreateKey
+        purpose: Create the key with the requested spec, usage, origin, description and multi-Region setting
+        permissions: [kms:CreateKey]
+      - call: kms:CreateKey
+        purpose: Apply the key policy passed inline in the CreateKey request (dependent action)
+        permissions: [kms:PutKeyPolicy]
+        when: { attr: policy, op: exists }
+      - call: kms:CreateKey
+        purpose: Apply tags passed inline in the CreateKey request (dependent action)
+        permissions: [kms:TagResource]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+      - call: kms:EnableKeyRotation
+        purpose: Turn on automatic key rotation, with a custom period when rotation_period_in_days is set
+        permissions: [kms:EnableKeyRotation]
+        when: { attr: enable_key_rotation, op: truthy }
+      - call: kms:GetKeyRotationStatus
+        purpose: Poll until the rotation setting is visible
+        permissions: [kms:GetKeyRotationStatus]
+        when: { attr: enable_key_rotation, op: truthy }
+      - call: kms:DisableKey
+        purpose: Disable the key when is_enabled is false
+        permissions: [kms:DisableKey]
+        when: { attr: is_enabled, op: falsy }
+      - call: kms:DescribeKey
+        purpose: Poll until the key reports the Disabled state
+        permissions: [kms:DescribeKey]
+        when: { attr: is_enabled, op: falsy }
+      - call: kms:GetKeyPolicy
+        purpose: Poll until the stored key policy matches the configured one
+        permissions: [kms:GetKeyPolicy]
+        when: { attr: policy, op: exists }
+      - call: kms:ListResourceTags
+        purpose: Poll until the tags are visible
+        permissions: [kms:ListResourceTags]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed key, and again at the end
+      of create, update and import. During create the whole read chain is retried for
+      up to 3 minutes while the new key propagates. A key in the PendingDeletion or
+      PendingReplicaDeletion state, or one that no longer exists, is removed from state.
+      Rotation status is only requested when DescribeKey reports Origin AWS_KMS, which
+      for this resource means neither custom_key_store_id nor xks_key_id is set.
+    operations:
+      - call: kms:DescribeKey
+        purpose: Read key metadata, state, spec, usage, origin and multi-Region configuration
+        permissions: [kms:DescribeKey]
+      - call: kms:GetKeyPolicy
+        purpose: Read the default key policy document
+        permissions: [kms:GetKeyPolicy]
+      - call: kms:GetKeyRotationStatus
+        purpose: Read the automatic rotation flag and period (only for keys whose material lives in KMS)
+        permissions: [kms:GetKeyRotationStatus]
+        when: { all: [ { attr: custom_key_store_id, op: absent }, { attr: xks_key_id, op: absent } ] }
+      - call: kms:ListResourceTags
+        purpose: Read tags (paginated)
+        permissions: [kms:ListResourceTags]
+  update:
+    notes: >-
+      Tag changes are applied first by the provider's tagging layer, then the resource
+      update runs in the order below. Every write is followed by a poll of the matching
+      read call until KMS reflects the change. The policy argument is computed when
+      omitted, so dropping it from the configuration does not trigger PutKeyPolicy.
+      A rotation_period_in_days change only reaches KMS while enable_key_rotation is true.
+    operations:
+      - call: kms:UntagResource
+        purpose: Remove tags no longer in the configuration
+        permissions: [kms:UntagResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: kms:TagResource
+        purpose: Add or update tags
+        permissions: [kms:TagResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: kms:ListResourceTags
+        purpose: Poll until the tag set matches the configuration
+        permissions: [kms:ListResourceTags]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: kms:EnableKey
+        purpose: Re-enable the key before other changes when is_enabled flips to true
+        permissions: [kms:EnableKey]
+        when: { all: [ { attr: is_enabled, op: changed }, { attr: is_enabled, op: truthy } ] }
+      - call: kms:EnableKeyRotation
+        purpose: Turn on rotation or change the rotation period
+        permissions: [kms:EnableKeyRotation]
+        when:
+          all:
+            - { attr: enable_key_rotation, op: truthy }
+            - any:
+                - { attr: enable_key_rotation, op: changed }
+                - { attr: rotation_period_in_days, op: changed }
+      - call: kms:DisableKeyRotation
+        purpose: Turn off automatic rotation
+        permissions: [kms:DisableKeyRotation]
+        when: { all: [ { attr: enable_key_rotation, op: changed }, { attr: enable_key_rotation, op: falsy } ] }
+      - call: kms:GetKeyRotationStatus
+        purpose: Poll until the rotation setting is visible
+        permissions: [kms:GetKeyRotationStatus]
+        when:
+          any:
+            - { attr: enable_key_rotation, op: changed }
+            - all:
+                - { attr: enable_key_rotation, op: truthy }
+                - { attr: rotation_period_in_days, op: changed }
+      - call: kms:UpdateKeyDescription
+        purpose: Change the key description
+        permissions: [kms:UpdateKeyDescription]
+        when: { attr: description, op: changed }
+      - call: kms:PutKeyPolicy
+        purpose: Replace the default key policy, honouring bypass_policy_lockout_safety_check
+        permissions: [kms:PutKeyPolicy]
+        when: { attr: policy, op: changed }
+      - call: kms:GetKeyPolicy
+        purpose: Poll until the stored policy is equivalent to the configured one
+        permissions: [kms:GetKeyPolicy]
+        when: { attr: policy, op: changed }
+      - call: kms:DisableKey
+        purpose: Disable the key last when is_enabled flips to false
+        permissions: [kms:DisableKey]
+        when: { all: [ { attr: is_enabled, op: changed }, { attr: is_enabled, op: falsy } ] }
+      - call: kms:DescribeKey
+        purpose: Poll until the description or enabled state is visible
+        permissions: [kms:DescribeKey]
+        when: { any: [ { attr: description, op: changed }, { attr: is_enabled, op: changed } ] }
+  delete:
+    notes: >-
+      KMS keys cannot be deleted synchronously. The provider schedules deletion with the
+      configured waiting period (AWS default 30 days when deletion_window_in_days is
+      unset) and then considers the key destroyed as soon as it enters PendingDeletion.
+      A key that is already pending deletion or no longer exists is treated as deleted
+      without error. The key can still be recovered in AWS with CancelKeyDeletion during
+      the window, but not by Terraform.
+    operations:
+      - call: kms:ScheduleKeyDeletion
+        purpose: Schedule the key for deletion after deletion_window_in_days
+        permissions: [kms:ScheduleKeyDeletion]
+        destructive: true
+      - call: kms:DescribeKey
+        purpose: Poll until the key leaves the Enabled or Disabled state
+        permissions: [kms:DescribeKey]
+  import:
+    notes: >-
+      Import accepts the key id (or the resource identity with id, account_id and
+      region) and then runs the full read chain. Rotation status is only requested for
+      keys with AWS_KMS origin, which the provider learns from DescribeKey, so the
+      condition below over-approximates for CloudHSM and external key store keys whose
+      attributes are not yet in the configuration.
+    operations:
+      - call: kms:DescribeKey
+        purpose: Verify the key exists and read its metadata
+        permissions: [kms:DescribeKey]
+      - call: kms:GetKeyPolicy
+        purpose: Read the default key policy
+        permissions: [kms:GetKeyPolicy]
+      - call: kms:GetKeyRotationStatus
+        purpose: Read the rotation flag and period (keys with material in KMS only)
+        permissions: [kms:GetKeyRotationStatus]
+        when: { all: [ { attr: custom_key_store_id, op: absent }, { attr: xks_key_id, op: absent } ] }
+      - call: kms:ListResourceTags
+        purpose: Read tags
+        permissions: [kms:ListResourceTags]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [kms:PutKeyPolicy, kms:CreateKey, kms:ScheduleKeyDeletion, kms:DisableKey]
+  notes: >-
+    kms:PutKeyPolicy, and kms:CreateKey with an inline policy, set the resource policy
+    that decides who can use and administer the key, including principals in other
+    accounts. With bypass_policy_lockout_safety_check set to true the policy may omit
+    the caller and leave the key unmanageable. kms:ScheduleKeyDeletion makes all data
+    encrypted under the key unrecoverable after the waiting period, and kms:DisableKey
+    stops every dependent workload from decrypting until the key is re-enabled. Apart
+    from kms:CreateKey, which is granted only through IAM policies, every permission
+    here is a key policy permission, so the key policy must allow it directly or
+    delegate to IAM through the default root statement.
+provenance:
+  method: documentation
+  sources:
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/website/docs/r/kms_key.html.markdown
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/kms/key.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/kms/tags_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/kms/wait.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/kms/consts.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/kms/service_package_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/tags_interceptor.go
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html
+    - https://docs.aws.amazon.com/kms/latest/developerguide/kms-api-permissions-reference.html
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/aws/resource/kms/aws_kms_key.json
+    - https://api.github.com/repos/hashicorp/terraform-provider-aws/releases/latest
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

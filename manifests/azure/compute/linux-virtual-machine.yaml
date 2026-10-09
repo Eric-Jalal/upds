@@ -1,0 +1,325 @@
+upds: "1.0"
+resource: azure/compute/linux-virtual-machine
+platform: azure
+permission_model: azure-rbac
+aliases:
+  terraform: [azurerm_linux_virtual_machine]
+  opentofu: [azurerm_linux_virtual_machine]
+  pulumi: ["azure-native:compute:VirtualMachine"]
+  crossplane: ["compute.azure.upbound.io/LinuxVirtualMachine"]
+provider:
+  name: hashicorp/azurerm
+  iac: terraform
+  source: registry.terraform.io/hashicorp/azurerm
+  versions: ">= 5.0, < 6.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers:
+    - name
+    - resource_group_name
+    - location
+    - edge_zone
+    - zone
+    - admin_username
+    - admin_password
+    - admin_ssh_key
+    - availability_set_id
+    - computer_name
+    - custom_data
+    - disable_password_authentication
+    - eviction_policy
+    - os_managed_disk_id
+    - platform_fault_domain
+    - plan
+    - priority
+    - provision_vm_agent
+    - secure_boot_enabled
+    - source_image_id
+    - source_image_reference
+    - vtpm_enabled
+    - os_disk.name
+    - os_disk.storage_account_type
+    - os_disk.diff_disk_settings
+    - os_disk.secure_vm_disk_encryption_set_id
+    - os_disk.security_encryption_type
+  data_loss_on_replace: true
+  notes: >-
+    Most arguments update in place through a PATCH on the virtual machine, but several of them
+    (size, network_interface_ids, os_disk, max_bid_price, proximity_placement_group_id, dedicated
+    host or capacity reservation placement, disk_controller_type, encryption_at_host_enabled,
+    additional_capabilities) make the provider power off and deallocate the VM first and start it
+    again afterwards, so an in-place update can still mean downtime, loss of the temporary disk
+    contents and a new dynamic IP. A replacement destroys the VM and, with the provider default
+    features.virtual_machine.delete_os_disk_on_deletion = true, deletes the OS disk, so any data
+    on the OS disk is lost unless that feature flag is set to false. Data disks attached through
+    azurerm_virtual_machine_data_disk_attachment are detached, not deleted. The
+    vm_agent_platform_updates_enabled attribute is read only and never sent by the provider.
+actions:
+  create:
+    notes: >-
+      A single PUT creates the VM and its managed OS disk. Azure performs linked-access checks
+      during that PUT for every resource the VM body references (network interfaces, user-assigned
+      identities, Key Vault secrets, capacity reservation groups, custom images), so those
+      permissions are listed as separate entries on the same call. Create finishes by running the
+      read chain.
+    operations:
+      - call: Microsoft.Compute/virtualMachines/read
+        purpose: Check that no VM with this name already exists before creating it (skipped only when the provider feature flag skip_import_check_on_create_and_allow_overwriting_existing_resources is enabled)
+        permissions: [Microsoft.Compute/virtualMachines/read]
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Create the virtual machine (PUT, polled until provisioning succeeds) together with its managed OS disk
+        permissions: [Microsoft.Compute/virtualMachines/write]
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Attach the network interfaces listed in network_interface_ids (linked-access check performed by Azure during the PUT)
+        permissions: [Microsoft.Network/networkInterfaces/join/action]
+        cross_service: true
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Assign the user-assigned managed identities named in the identity block (linked-access check performed by Azure during the PUT)
+        permissions: [Microsoft.ManagedIdentity/userAssignedIdentities/assign/action]
+        cross_service: true
+        when: { attr: identity.type, op: in, value: ["UserAssigned", "SystemAssigned, UserAssigned"] }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Deploy Key Vault certificates from the secret block onto the VM (the vault must have enabledForDeployment set)
+        permissions: [Microsoft.KeyVault/vaults/deploy/action]
+        cross_service: true
+        when: { attr: secret, op: exists }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Place the VM in the capacity reservation group named by capacity_reservation_group_id
+        permissions: [Microsoft.Compute/capacityReservationGroups/deploy/action]
+        when: { attr: capacity_reservation_group_id, op: exists }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Read the Azure Compute Gallery image version referenced by source_image_id when it points at a gallery (shared or community) image
+        permissions: [Microsoft.Compute/galleries/images/versions/read]
+        when: { attr: source_image_id, op: exists }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Read the managed image referenced by source_image_id when it points at a Microsoft.Compute/images resource
+        permissions: [Microsoft.Compute/images/read]
+        when: { attr: source_image_id, op: exists }
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed VM, and again at the end of create,
+      update and import. The disk and network reads are needed because the VM model does not
+      return the OS disk storage account type or the IP addresses. Failures reading network
+      interfaces and public IPs are swallowed, so missing network permissions produce empty
+      private_ip_address and public_ip_address attributes rather than an error.
+    operations:
+      - call: Microsoft.Compute/virtualMachines/read
+        purpose: Read the VM model with $expand=userData
+        permissions: [Microsoft.Compute/virtualMachines/read]
+      - call: Microsoft.Compute/disks/read
+        purpose: Read the managed OS disk to recover os_disk.storage_account_type, disk_size_gb and disk_encryption_set_id (a 404 for ephemeral disks is tolerated)
+        permissions: [Microsoft.Compute/disks/read]
+      - call: Microsoft.Network/networkInterfaces/read
+        purpose: Read every attached network interface to populate private_ip_address and private_ip_addresses
+        permissions: [Microsoft.Network/networkInterfaces/read]
+        cross_service: true
+      - call: Microsoft.Network/publicIPAddresses/read
+        purpose: Read each public IP referenced by a NIC IP configuration to populate public_ip_address and public_ip_addresses (only for NICs that carry a public IP)
+        permissions: [Microsoft.Network/publicIPAddresses/read]
+        cross_service: true
+  update:
+    notes: >-
+      The provider reads the model and instance view, decides whether the change needs the VM
+      powered off or deallocated, performs the disk and VM updates, and starts the VM again if it
+      was running. Identity changes go through a full PUT of the existing model because the PATCH
+      API cannot remove a user-assigned identity, and because that PUT re-sends the network profile
+      and secrets, Azure repeats the linked-access checks from create for the resources it
+      references. Update finishes by running the read chain.
+    operations:
+      - call: Microsoft.Compute/virtualMachines/read
+        purpose: Read the current VM model with $expand=userData to build the update
+        permissions: [Microsoft.Compute/virtualMachines/read]
+      - call: Microsoft.Compute/virtualMachines/instanceView/read
+        purpose: Read the instance view to learn the power state and decide whether to power off, deallocate and restart
+        permissions: [Microsoft.Compute/virtualMachines/instanceView/read]
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Replace the identity configuration with a PUT of the full VM model
+        permissions: [Microsoft.Compute/virtualMachines/write]
+        when: { attr: identity, op: changed }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Assign newly added user-assigned managed identities during the identity PUT
+        permissions: [Microsoft.ManagedIdentity/userAssignedIdentities/assign/action]
+        cross_service: true
+        when: { all: [ { attr: identity, op: changed }, { attr: identity.type, op: in, value: ["UserAssigned", "SystemAssigned, UserAssigned"] } ] }
+      - call: Microsoft.Compute/virtualMachines/vmSizes/read
+        purpose: List the sizes available on the current host to decide whether a resize needs deallocation
+        permissions: [Microsoft.Compute/virtualMachines/vmSizes/read]
+        when: { attr: size, op: changed }
+      - call: Microsoft.Compute/virtualMachines/powerOff/action
+        purpose: Power off the VM before changes that Azure rejects on a running VM (skipped when it is already stopped, deallocating or deallocated)
+        permissions: [Microsoft.Compute/virtualMachines/powerOff/action]
+        when:
+          any:
+            - { attr: size, op: changed }
+            - { attr: network_interface_ids, op: changed }
+            - { attr: os_disk, op: changed }
+            - { attr: max_bid_price, op: changed }
+            - { attr: proximity_placement_group_id, op: changed }
+            - { attr: additional_capabilities.ultra_ssd_enabled, op: changed }
+            - { all: [ { attr: additional_capabilities, op: changed }, { attr: additional_capabilities, op: absent } ] }
+      - call: Microsoft.Compute/virtualMachines/deallocate/action
+        purpose: Deallocate the VM before changes that Azure only allows on a deallocated VM (for size only when the new size is not available on the current host, skipped for ephemeral OS disks and already deallocated VMs)
+        permissions: [Microsoft.Compute/virtualMachines/deallocate/action]
+        when:
+          any:
+            - { attr: size, op: changed }
+            - { attr: network_interface_ids, op: changed }
+            - { attr: os_disk, op: changed }
+            - { attr: max_bid_price, op: changed }
+            - { attr: proximity_placement_group_id, op: changed }
+            - { attr: capacity_reservation_group_id, op: changed }
+            - { attr: dedicated_host_id, op: changed }
+            - { attr: dedicated_host_group_id, op: changed }
+            - { attr: disk_controller_type, op: changed }
+            - { attr: encryption_at_host_enabled, op: changed }
+            - { attr: additional_capabilities.ultra_ssd_enabled, op: changed }
+            - { all: [ { attr: additional_capabilities, op: changed }, { attr: additional_capabilities, op: absent } ] }
+      - call: Microsoft.Compute/disks/write
+        purpose: Resize the managed OS disk directly through the Disks API (the VM API refuses to resize an attached disk)
+        permissions: [Microsoft.Compute/disks/write]
+        when: { attr: os_disk.disk_size_gb, op: changed }
+      - call: Microsoft.Compute/diskEncryptionSets/read
+        purpose: Read the disk encryption set to learn its encryption type before re-encrypting the OS disk
+        permissions: [Microsoft.Compute/diskEncryptionSets/read]
+        when: { all: [ { attr: os_disk.disk_encryption_set_id, op: changed }, { attr: os_disk.disk_encryption_set_id, op: exists } ] }
+      - call: Microsoft.Compute/disks/write
+        purpose: Change the OS disk customer-managed key encryption set directly through the Disks API (removing the encryption set is rejected by the provider)
+        permissions: [Microsoft.Compute/disks/write]
+        when: { all: [ { attr: os_disk.disk_encryption_set_id, op: changed }, { attr: os_disk.disk_encryption_set_id, op: exists } ] }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Apply the remaining changes with a PATCH of the virtual machine
+        permissions: [Microsoft.Compute/virtualMachines/write]
+        when:
+          any:
+            - { attr: additional_capabilities, op: changed }
+            - { attr: allow_extension_operations, op: changed }
+            - { attr: boot_diagnostics, op: changed }
+            - { attr: bypass_platform_safety_checks_on_user_schedule_enabled, op: changed }
+            - { attr: capacity_reservation_group_id, op: changed }
+            - { attr: dedicated_host_id, op: changed }
+            - { attr: dedicated_host_group_id, op: changed }
+            - { attr: disk_controller_type, op: changed }
+            - { attr: encryption_at_host_enabled, op: changed }
+            - { attr: extensions_time_budget, op: changed }
+            - { attr: gallery_application, op: changed }
+            - { attr: license_type, op: changed }
+            - { attr: max_bid_price, op: changed }
+            - { attr: network_interface_ids, op: changed }
+            - { attr: os_disk, op: changed }
+            - { attr: os_image_notification, op: changed }
+            - { attr: patch_assessment_mode, op: changed }
+            - { attr: patch_mode, op: changed }
+            - { attr: proximity_placement_group_id, op: changed }
+            - { attr: reboot_setting, op: changed }
+            - { attr: secret, op: changed }
+            - { attr: size, op: changed }
+            - { attr: tags, op: changed }
+            - { attr: termination_notification, op: changed }
+            - { attr: user_data, op: changed }
+            - { attr: virtual_machine_scale_set_id, op: changed }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Attach the new set of network interfaces during the PATCH (linked-access check performed by Azure)
+        permissions: [Microsoft.Network/networkInterfaces/join/action]
+        cross_service: true
+        when: { attr: network_interface_ids, op: changed }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Deploy the new Key Vault certificates from the secret block during the PATCH
+        permissions: [Microsoft.KeyVault/vaults/deploy/action]
+        cross_service: true
+        when: { all: [ { attr: secret, op: changed }, { attr: secret, op: exists } ] }
+      - call: Microsoft.Compute/virtualMachines/write
+        purpose: Move the VM into the new capacity reservation group during the PATCH
+        permissions: [Microsoft.Compute/capacityReservationGroups/deploy/action]
+        when: { all: [ { attr: capacity_reservation_group_id, op: changed }, { attr: capacity_reservation_group_id, op: exists } ] }
+      - call: Microsoft.Compute/virtualMachines/start/action
+        purpose: Start the VM again after a power off or deallocation, only if it was running before the update
+        permissions: [Microsoft.Compute/virtualMachines/start/action]
+        when:
+          any:
+            - { attr: size, op: changed }
+            - { attr: network_interface_ids, op: changed }
+            - { attr: os_disk, op: changed }
+            - { attr: max_bid_price, op: changed }
+            - { attr: proximity_placement_group_id, op: changed }
+            - { attr: capacity_reservation_group_id, op: changed }
+            - { attr: dedicated_host_id, op: changed }
+            - { attr: dedicated_host_group_id, op: changed }
+            - { attr: disk_controller_type, op: changed }
+            - { attr: encryption_at_host_enabled, op: changed }
+            - { attr: additional_capabilities.ultra_ssd_enabled, op: changed }
+            - { all: [ { attr: additional_capabilities, op: changed }, { attr: additional_capabilities, op: absent } ] }
+  delete:
+    notes: >-
+      Whether the OS disk is deleted and whether the VM is force-deleted is controlled by the
+      provider features block (features.virtual_machine.delete_os_disk_on_deletion, default true,
+      and features.virtual_machine.skip_shutdown_and_force_delete, default false), not by resource
+      arguments, so those operations cannot be expressed as plan conditions. Exactly one of the two
+      disk operations runs, depending on that flag. Data disks are not touched by this resource.
+    operations:
+      - call: Microsoft.Compute/virtualMachines/read
+        purpose: Read the VM with $expand=userData to capture the OS disk id before deleting (a 404 ends the delete successfully)
+        permissions: [Microsoft.Compute/virtualMachines/read]
+      - call: Microsoft.Compute/virtualMachines/delete
+        purpose: Delete the virtual machine (with forceDeletion=true when features.virtual_machine.skip_shutdown_and_force_delete is enabled)
+        permissions: [Microsoft.Compute/virtualMachines/delete]
+        destructive: true
+      - call: Microsoft.Compute/disks/delete
+        purpose: Delete the managed OS disk after the VM is gone (performed by default, disabled by features.virtual_machine.delete_os_disk_on_deletion = false)
+        permissions: [Microsoft.Compute/disks/delete]
+        destructive: true
+      - call: Microsoft.Compute/disks/read
+        purpose: Poll the OS disk until it is no longer attached when the OS disk is kept (features.virtual_machine.delete_os_disk_on_deletion = false)
+        permissions: [Microsoft.Compute/disks/read]
+      - call: Microsoft.Compute/virtualMachines/read
+        purpose: Verify the VM is gone, polling until the API returns 404
+        permissions: [Microsoft.Compute/virtualMachines/read]
+  import:
+    notes: >-
+      The importer reads the VM once to check that it is a Linux VM with a managed OS disk, then
+      Terraform runs the read chain.
+    operations:
+      - call: Microsoft.Compute/virtualMachines/read
+        purpose: Read the VM to validate that it is a Linux VM using managed disks before importing it into state
+        permissions: [Microsoft.Compute/virtualMachines/read]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions:
+    - Microsoft.Compute/virtualMachines/write
+    - Microsoft.ManagedIdentity/userAssignedIdentities/assign/action
+    - Microsoft.KeyVault/vaults/deploy/action
+    - Microsoft.Network/networkInterfaces/join/action
+    - Microsoft.Compute/virtualMachines/delete
+    - Microsoft.Compute/disks/delete
+  notes: >-
+    virtualMachines/write lets the caller set admin credentials, SSH keys, custom_data and
+    user_data and enable a managed identity, so whoever can write the VM can run code as every
+    role granted to that identity. The identity assign action attaches existing user-assigned
+    identities and their role assignments to the VM. The Key Vault deploy action exposes vault
+    certificates to the VM. Update may power off and deallocate a running VM. Delete removes the VM
+    and, by default, its OS disk.
+provenance:
+  method: documentation
+  sources:
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/website/docs/r/linux_virtual_machine.html.markdown
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/website/docs/guides/features-block.html.markdown
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/compute/linux_virtual_machine_resource.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/compute/virtual_machine_import.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/compute/virtual_machine.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/compute/network_interface.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/compute/disk_encryption_set.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/compute/shared_schema.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/blob/main/internal/services/compute/ssh_keys.go
+    - https://github.com/hashicorp/terraform-provider-azurerm/releases/latest
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/networking
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/identity
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/security
+    - https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/compute
+    - https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines
+    - https://learn.microsoft.com/en-us/azure/virtual-network/virtual-network-network-interface
+    - https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/how-to-configure-managed-identities
+    - https://learn.microsoft.com/en-us/azure/virtual-machines/linux/key-vault-setup
+    - https://learn.microsoft.com/en-us/azure/virtual-machines/share-gallery
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/azurerm/resource/compute/azurerm_linux_virtual_machine.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

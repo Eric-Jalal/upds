@@ -1,0 +1,366 @@
+upds: "1.0"
+resource: aws/dynamodb/table
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_dynamodb_table]
+  opentofu: [aws_dynamodb_table]
+  pulumi: ["aws:dynamodb/table:Table"]
+  cloudformation: ["AWS::DynamoDB::Table"]
+  cdk: ["AWS::DynamoDB::Table"]
+  crossplane: ["dynamodb.aws.upbound.io/Table"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 6.0, < 7.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, region, hash_key, range_key, local_secondary_index, restore_source_name, restore_source_table_arn, restore_backup_arn, restore_date_time, restore_to_latest_time, import_table.s3_bucket_source]
+  data_loss_on_replace: true
+  notes: >-
+    A table cannot be renamed, moved to another Region or re-keyed in DynamoDB, so changing name, region,
+    hash_key, range_key or any local_secondary_index destroys and recreates the table and every item in it
+    is lost unless it is restored from a backup or point-in-time recovery. restore_source_name,
+    restore_source_table_arn and restore_backup_arn force replacement only when they change to a new
+    non-empty value. restore_date_time, restore_to_latest_time and import_table.s3_bucket_source are plain
+    ForceNew arguments. Everything else is updated in place, although some in-place updates still destroy
+    data: removing a global secondary index deletes that index, and dropping a replica or changing
+    replica.kms_key_arn or replica.consistency_mode deletes the replica table in that Region. Changing
+    stream_view_type on an enabled stream disables and re-enables the stream, which yields a new
+    stream_arn. table_class is sent in its own UpdateTable call because the API refuses to combine it
+    with other changes.
+actions:
+  create:
+    notes: >-
+      Exactly one creation path runs: a plain CreateTable, a point-in-time restore, a backup restore or an
+      S3 import. Tags are only sent inline on the plain CreateTable path. Every path then polls DescribeTable
+      until the table, its warm throughput and every global secondary index are ACTIVE, applies TTL, PITR and
+      replicas, and finishes with the read chain.
+    operations:
+      - call: dynamodb:CreateTable
+        purpose: Create the table with its key schema, attributes, indexes, capacity, streams, encryption, table class, deletion protection and warm throughput
+        permissions: [dynamodb:CreateTable]
+        when: { all: [ { attr: restore_source_name, op: absent }, { attr: restore_source_table_arn, op: absent }, { attr: restore_backup_arn, op: absent }, { attr: import_table, op: absent } ] }
+      - call: dynamodb:CreateTable
+        purpose: Tags passed inline in the CreateTable request additionally require the tagging permission
+        permissions: [dynamodb:TagResource]
+        when: { all: [ { attr: restore_source_name, op: absent }, { attr: restore_source_table_arn, op: absent }, { attr: restore_backup_arn, op: absent }, { attr: import_table, op: absent }, { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] } ] }
+      - call: dynamodb:RestoreTableToPointInTime
+        purpose: Create the table by restoring a source table to a point in time (restore permission on the source table, item read and write permissions on the new target table)
+        permissions: [dynamodb:RestoreTableToPointInTime, dynamodb:GetItem, dynamodb:Query, dynamodb:Scan, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem]
+        when: { any: [ { attr: restore_source_name, op: exists }, { attr: restore_source_table_arn, op: exists } ] }
+      - call: dynamodb:RestoreTableFromBackup
+        purpose: Create the table by restoring an on-demand backup (restore permission on the backup ARN, item read and write permissions on the new target table)
+        permissions: [dynamodb:RestoreTableFromBackup, dynamodb:GetItem, dynamodb:Query, dynamodb:Scan, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem]
+        when: { all: [ { attr: restore_backup_arn, op: exists }, { attr: restore_source_name, op: absent }, { attr: restore_source_table_arn, op: absent } ] }
+      - call: dynamodb:ImportTable
+        purpose: Create the table by importing CSV, DynamoDB JSON or Ion objects from S3
+        permissions: [dynamodb:ImportTable]
+        when: { all: [ { attr: import_table, op: exists }, { attr: restore_source_name, op: absent }, { attr: restore_source_table_arn, op: absent }, { attr: restore_backup_arn, op: absent } ] }
+      - call: s3:GetObject
+        purpose: DynamoDB lists and reads the import source objects on the caller's behalf
+        permissions: [s3:GetObject, s3:ListBucket]
+        cross_service: true
+        when: { all: [ { attr: import_table, op: exists }, { attr: restore_source_name, op: absent }, { attr: restore_source_table_arn, op: absent }, { attr: restore_backup_arn, op: absent } ] }
+      - call: logs:CreateLogGroup
+        purpose: DynamoDB writes import validation logs to the aws-dynamodb CloudWatch Logs group on the caller's behalf
+        permissions: [logs:CreateLogGroup, logs:CreateLogStream, logs:DescribeLogGroups, logs:DescribeLogStreams, logs:PutLogEvents, logs:PutRetentionPolicy]
+        cross_service: true
+        when: { all: [ { attr: import_table, op: exists }, { attr: restore_source_name, op: absent }, { attr: restore_source_table_arn, op: absent }, { attr: restore_backup_arn, op: absent } ] }
+      - call: dynamodb:DescribeImport
+        purpose: Poll the import job until it completes
+        permissions: [dynamodb:DescribeImport]
+        when: { all: [ { attr: import_table, op: exists }, { attr: restore_source_name, op: absent }, { attr: restore_source_table_arn, op: absent }, { attr: restore_backup_arn, op: absent } ] }
+      - call: kms:CreateGrant
+        purpose: DynamoDB creates grants and generates the table key under the customer managed key on the caller's behalf
+        permissions: [kms:CreateGrant, kms:DescribeKey, kms:Encrypt, kms:Decrypt, kms:ReEncryptFrom, kms:ReEncryptTo, kms:GenerateDataKey, kms:GenerateDataKeyWithoutPlaintext]
+        cross_service: true
+        when: { attr: server_side_encryption.kms_key_arn, op: exists }
+      - call: dynamodb:DescribeTable
+        purpose: Poll until the table, its warm throughput and every global secondary index are ACTIVE
+        permissions: [dynamodb:DescribeTable]
+      - call: dynamodb:UpdateTimeToLive
+        purpose: Enable TTL on the configured attribute
+        permissions: [dynamodb:UpdateTimeToLive]
+        when: { attr: ttl.enabled, op: truthy }
+      - call: dynamodb:DescribeTimeToLive
+        purpose: Poll until the TTL status is ENABLED
+        permissions: [dynamodb:DescribeTimeToLive]
+        when: { attr: ttl.enabled, op: truthy }
+      - call: dynamodb:UpdateContinuousBackups
+        purpose: Enable point-in-time recovery with the configured recovery period
+        permissions: [dynamodb:UpdateContinuousBackups]
+        when: { attr: point_in_time_recovery.enabled, op: truthy }
+      - call: dynamodb:DescribeContinuousBackups
+        purpose: Poll until point-in-time recovery is ENABLED
+        permissions: [dynamodb:DescribeContinuousBackups]
+        when: { attr: point_in_time_recovery.enabled, op: truthy }
+      - call: dynamodb:UpdateTable
+        purpose: Add each replica (ReplicaUpdates.Create), which needs table creation and item read and write permissions on the replica-Region table
+        permissions: [dynamodb:UpdateTable, dynamodb:CreateTable, dynamodb:CreateTableReplica, dynamodb:GetItem, dynamodb:Query, dynamodb:Scan, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem]
+        when: { attr: replica, op: exists }
+      - call: iam:CreateServiceLinkedRole
+        purpose: Let DynamoDB create AWSServiceRoleForDynamoDBReplication the first time the account uses global tables
+        permissions: [iam:CreateServiceLinkedRole]
+        cross_service: true
+        when: { attr: replica, op: exists }
+      - call: dynamodb:UpdateTable
+        purpose: Add the witness Region (GlobalTableWitnessUpdates.Create) in the same UpdateTable request that creates the strongly consistent replicas
+        permissions: [dynamodb:UpdateTable, dynamodb:CreateGlobalTableWitness]
+        when: { attr: global_table_witness, op: exists }
+      - call: kms:CreateGrant
+        purpose: DynamoDB uses the replica's customer managed key in the replica Region on the caller's behalf
+        permissions: [kms:CreateGrant, kms:DescribeKey, kms:Encrypt, kms:Decrypt, kms:ReEncryptFrom, kms:ReEncryptTo, kms:GenerateDataKey, kms:GenerateDataKeyWithoutPlaintext]
+        cross_service: true
+        when: { attr: replica.kms_key_arn, op: exists }
+      - call: dynamodb:DescribeTable
+        purpose: Poll until each replica is ACTIVE
+        permissions: [dynamodb:DescribeTable]
+        when: { attr: replica, op: exists }
+      - call: dynamodb:UpdateContinuousBackups
+        purpose: Set point-in-time recovery on each replica in its own Region (sent for every replica whether enabled or not)
+        permissions: [dynamodb:UpdateContinuousBackups]
+        when: { attr: replica, op: exists }
+      - call: dynamodb:DescribeContinuousBackups
+        purpose: Poll each replica Region until its PITR status matches
+        permissions: [dynamodb:DescribeContinuousBackups]
+        when: { attr: replica, op: exists }
+      - call: dynamodb:UpdateTable
+        purpose: Set deletion protection on each eventually consistent replica in its own Region, then poll DescribeTable until the replica is ACTIVE
+        permissions: [dynamodb:UpdateTable, dynamodb:DescribeTable]
+        when: { attr: replica, op: exists }
+      - call: dynamodb:ListTagsOfResource
+        purpose: Read the current tags of every replica that propagates tags (replica Region)
+        permissions: [dynamodb:ListTagsOfResource]
+        when: { attr: replica.propagate_tags, op: truthy }
+      - call: dynamodb:TagResource
+        purpose: Copy the table's tags to each propagating replica and poll ListTagsOfResource until they match
+        permissions: [dynamodb:TagResource, dynamodb:UntagResource, dynamodb:ListTagsOfResource]
+        when: { attr: replica.propagate_tags, op: truthy }
+      - call: dynamodb:ListTagsOfResource
+        purpose: Read the table's tags back into state after creation (provider tagging interceptor)
+        permissions: [dynamodb:ListTagsOfResource]
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed table, and again at the end of create and update.
+      Replica details are read with Region-specific calls made from the primary Region's credentials.
+    operations:
+      - call: dynamodb:DescribeTable
+        purpose: Read the table definition, indexes, capacity, streams, encryption, replicas, witnesses, table class and warm throughput
+        permissions: [dynamodb:DescribeTable]
+      - call: kms:DescribeKey
+        purpose: Resolve alias/aws/dynamodb so the AWS managed default key is not recorded as kms_key_arn (a failure is tolerated)
+        permissions: [kms:DescribeKey]
+        cross_service: true
+        when: { attr: server_side_encryption.enabled, op: truthy }
+      - call: dynamodb:DescribeContinuousBackups
+        purpose: Read point-in-time recovery status of each replica in its own Region
+        permissions: [dynamodb:DescribeContinuousBackups]
+        when: { attr: replica, op: exists }
+      - call: dynamodb:DescribeTable
+        purpose: Read each replica's deletion protection, KMS key and stream details in its own Region (a failure is tolerated)
+        permissions: [dynamodb:DescribeTable]
+        when: { attr: replica, op: exists }
+      - call: kms:DescribeKey
+        purpose: Resolve alias/aws/dynamodb in each replica Region so default keys are not recorded (a failure is tolerated)
+        permissions: [kms:DescribeKey]
+        cross_service: true
+        when: { all: [ { attr: replica, op: exists }, { attr: server_side_encryption.enabled, op: truthy } ] }
+      - call: dynamodb:DescribeContinuousBackups
+        purpose: Read point-in-time recovery status and recovery period
+        permissions: [dynamodb:DescribeContinuousBackups]
+      - call: dynamodb:DescribeTimeToLive
+        purpose: Read TTL status and attribute name
+        permissions: [dynamodb:DescribeTimeToLive]
+      - call: dynamodb:ListTagsOfResource
+        purpose: Read tags (provider tagging interceptor)
+        permissions: [dynamodb:ListTagsOfResource]
+  update:
+    notes: >-
+      Tag changes are applied before the resource update by the provider's tagging interceptor. Global secondary
+      index changes run in phases (delete, update, create) because DynamoDB allows only one online index operation
+      at a time. Every UpdateTable is followed by DescribeTable polling until the table, index or replica is ACTIVE.
+    operations:
+      - call: dynamodb:UntagResource
+        purpose: Remove tags that were dropped from the configuration
+        permissions: [dynamodb:UntagResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: dynamodb:TagResource
+        purpose: Add or change tags, then poll ListTagsOfResource until the change has propagated
+        permissions: [dynamodb:TagResource, dynamodb:ListTagsOfResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: dynamodb:UpdateTable
+        purpose: Delete removed or re-keyed global secondary indexes one at a time (GlobalSecondaryIndexUpdates.Delete), which discards the index data
+        permissions: [dynamodb:UpdateTable]
+        destructive: true
+        when: { any: [ { attr: global_secondary_index, op: changed }, { attr: attribute, op: changed } ] }
+      - call: dynamodb:UpdateTable
+        purpose: Change the table class in its own request
+        permissions: [dynamodb:UpdateTable]
+        when: { attr: table_class, op: changed }
+      - call: dynamodb:UpdateTable
+        purpose: Disable and then re-enable the stream to change its view type (two requests)
+        permissions: [dynamodb:UpdateTable]
+        when: { all: [ { attr: stream_view_type, op: changed }, { not: { attr: stream_enabled, op: changed } }, { attr: stream_enabled, op: truthy } ] }
+      - call: dynamodb:UpdateTable
+        purpose: Apply billing mode, provisioned capacity, deletion protection, on-demand throughput, stream and GSI throughput changes in one request
+        permissions: [dynamodb:UpdateTable]
+        when: { any: [ { attr: billing_mode, op: changed }, { attr: read_capacity, op: changed }, { attr: write_capacity, op: changed }, { attr: deletion_protection_enabled, op: changed }, { attr: on_demand_throughput, op: changed }, { attr: stream_enabled, op: changed }, { attr: global_secondary_index, op: changed } ] }
+      - call: dynamodb:UpdateTable
+        purpose: Apply GSI warm throughput changes and create added global secondary indexes one at a time (GlobalSecondaryIndexUpdates.Create)
+        permissions: [dynamodb:UpdateTable]
+        when: { any: [ { attr: global_secondary_index, op: changed }, { attr: attribute, op: changed } ] }
+      - call: dynamodb:UpdateTable
+        purpose: Change encryption at rest, either through SSESpecification or through ReplicaUpdates.Update carrying a KMS key per Region when replicas exist
+        permissions: [dynamodb:UpdateTable]
+        when: { attr: server_side_encryption, op: changed }
+      - call: kms:CreateGrant
+        purpose: DynamoDB re-wraps the table key under the new customer managed key on the caller's behalf
+        permissions: [kms:CreateGrant, kms:DescribeKey, kms:Encrypt, kms:Decrypt, kms:ReEncryptFrom, kms:ReEncryptTo, kms:GenerateDataKey, kms:GenerateDataKeyWithoutPlaintext]
+        cross_service: true
+        when: { all: [ { attr: server_side_encryption, op: changed }, { attr: server_side_encryption.kms_key_arn, op: exists } ] }
+      - call: dynamodb:UpdateTimeToLive
+        purpose: Enable, disable or re-point TTL
+        permissions: [dynamodb:UpdateTimeToLive]
+        when: { attr: ttl, op: changed }
+      - call: dynamodb:DescribeTimeToLive
+        purpose: Poll until the TTL status settles
+        permissions: [dynamodb:DescribeTimeToLive]
+        when: { attr: ttl, op: changed }
+      - call: dynamodb:UpdateContinuousBackups
+        purpose: Change point-in-time recovery of an existing replica in its own Region
+        permissions: [dynamodb:UpdateContinuousBackups]
+        when: { attr: replica, op: changed }
+      - call: dynamodb:UpdateTable
+        purpose: Change deletion protection of an existing replica in its own Region
+        permissions: [dynamodb:UpdateTable]
+        when: { attr: replica, op: changed }
+      - call: dynamodb:UpdateTable
+        purpose: Remove replicas that were dropped or whose kms_key_arn or consistency_mode changed (ReplicaUpdates.Delete), which deletes the replica table and its items
+        permissions: [dynamodb:UpdateTable, dynamodb:DeleteTable, dynamodb:DeleteTableReplica]
+        destructive: true
+        when: { attr: replica, op: changed }
+      - call: dynamodb:UpdateTable
+        purpose: Remove the witness Region together with strongly consistent replicas (GlobalTableWitnessUpdates.Delete)
+        permissions: [dynamodb:UpdateTable, dynamodb:DeleteGlobalTableWitness]
+        destructive: true
+        when: { all: [ { attr: replica, op: changed }, { attr: global_table_witness, op: exists } ] }
+      - call: dynamodb:UpdateTable
+        purpose: Add new or re-created replicas (ReplicaUpdates.Create), then set their PITR and deletion protection in the replica Region
+        permissions: [dynamodb:UpdateTable, dynamodb:CreateTable, dynamodb:CreateTableReplica, dynamodb:GetItem, dynamodb:Query, dynamodb:Scan, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem, dynamodb:UpdateContinuousBackups, dynamodb:DescribeContinuousBackups]
+        when: { attr: replica, op: changed }
+      - call: iam:CreateServiceLinkedRole
+        purpose: Let DynamoDB create AWSServiceRoleForDynamoDBReplication if the account has never had a global table
+        permissions: [iam:CreateServiceLinkedRole]
+        cross_service: true
+        when: { attr: replica, op: changed }
+      - call: dynamodb:UpdateTable
+        purpose: Add the witness Region when strongly consistent replicas are created
+        permissions: [dynamodb:UpdateTable, dynamodb:CreateGlobalTableWitness]
+        when: { all: [ { attr: replica, op: changed }, { attr: global_table_witness, op: exists } ] }
+      - call: kms:CreateGrant
+        purpose: DynamoDB uses the replica's customer managed key in the replica Region on the caller's behalf
+        permissions: [kms:CreateGrant, kms:DescribeKey, kms:Encrypt, kms:Decrypt, kms:ReEncryptFrom, kms:ReEncryptTo, kms:GenerateDataKey, kms:GenerateDataKeyWithoutPlaintext]
+        cross_service: true
+        when: { all: [ { attr: replica, op: changed }, { attr: replica.kms_key_arn, op: exists } ] }
+      - call: dynamodb:ListTagsOfResource
+        purpose: Read the current tags of every replica that propagates tags (replica Region)
+        permissions: [dynamodb:ListTagsOfResource]
+        when: { all: [ { attr: replica.propagate_tags, op: truthy }, { any: [ { attr: replica, op: changed }, { attr: tags_all, op: changed } ] } ] }
+      - call: dynamodb:TagResource
+        purpose: Push the table's tags to each propagating replica and poll ListTagsOfResource until they match
+        permissions: [dynamodb:TagResource, dynamodb:UntagResource, dynamodb:ListTagsOfResource]
+        when: { all: [ { attr: replica.propagate_tags, op: truthy }, { any: [ { attr: replica, op: changed }, { attr: tags_all, op: changed } ] } ] }
+      - call: dynamodb:UpdateContinuousBackups
+        purpose: Enable, disable or change the recovery period of point-in-time recovery
+        permissions: [dynamodb:UpdateContinuousBackups]
+        when: { attr: point_in_time_recovery, op: changed }
+      - call: dynamodb:DescribeContinuousBackups
+        purpose: Poll until the PITR status settles
+        permissions: [dynamodb:DescribeContinuousBackups]
+        when: { attr: point_in_time_recovery, op: changed }
+      - call: dynamodb:UpdateTable
+        purpose: Change the table's warm throughput
+        permissions: [dynamodb:UpdateTable]
+        when: { attr: warm_throughput, op: changed }
+      - call: dynamodb:DescribeTable
+        purpose: Poll table, index, replica and encryption status after every UpdateTable, in the primary and replica Regions
+        permissions: [dynamodb:DescribeTable]
+  delete:
+    notes: >-
+      Replicas are removed before the primary table. The provider does not turn off deletion_protection_enabled
+      first, so a protected table makes destroy fail until the flag is set to false and applied.
+    operations:
+      - call: dynamodb:UpdateTable
+        purpose: Remove every replica (ReplicaUpdates.Delete), which deletes each replica table and its items
+        permissions: [dynamodb:UpdateTable, dynamodb:DeleteTable, dynamodb:DeleteTableReplica]
+        destructive: true
+        when: { attr: replica, op: exists }
+      - call: dynamodb:UpdateTable
+        purpose: Remove the witness Region along with strongly consistent replicas (GlobalTableWitnessUpdates.Delete)
+        permissions: [dynamodb:UpdateTable, dynamodb:DeleteGlobalTableWitness]
+        destructive: true
+        when: { attr: global_table_witness, op: exists }
+      - call: dynamodb:DescribeTable
+        purpose: Poll until each replica has disappeared
+        permissions: [dynamodb:DescribeTable]
+        when: { attr: replica, op: exists }
+      - call: dynamodb:DeleteTable
+        purpose: Delete the table together with all of its items and indexes
+        permissions: [dynamodb:DeleteTable]
+        destructive: true
+      - call: dynamodb:DescribeTable
+        purpose: Poll until the table no longer exists
+        permissions: [dynamodb:DescribeTable]
+  import:
+    notes: >-
+      Imported by table name, or through the identity block with name (plus optional account_id and region).
+      The normal read chain runs after import, so the replica-Region and KMS reads listed under read also apply
+      when the table has replicas or KMS encryption.
+    operations:
+      - call: dynamodb:DescribeTable
+        purpose: Verify the table and load its definition into state
+        permissions: [dynamodb:DescribeTable]
+      - call: dynamodb:DescribeContinuousBackups
+        purpose: Load point-in-time recovery status
+        permissions: [dynamodb:DescribeContinuousBackups]
+      - call: dynamodb:DescribeTimeToLive
+        purpose: Load TTL configuration
+        permissions: [dynamodb:DescribeTimeToLive]
+      - call: dynamodb:ListTagsOfResource
+        purpose: Load tags
+        permissions: [dynamodb:ListTagsOfResource]
+risk:
+  destructive_actions: [update, delete]
+  sensitive_permissions: [kms:CreateGrant, kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:GenerateDataKeyWithoutPlaintext, kms:ReEncryptFrom, kms:ReEncryptTo, iam:CreateServiceLinkedRole, dynamodb:GetItem, dynamodb:Query, dynamodb:Scan, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem, dynamodb:DeleteTable, dynamodb:DeleteTableReplica, s3:GetObject]
+  notes: >-
+    Removing a global secondary index or a replica during an in-place update deletes data without replacing the
+    resource. Restores and replica creation require item-level read and write permissions on the target table,
+    and those permissions also grant general access to table data. A customer managed key requires KMS grant and
+    cryptographic permissions that DynamoDB exercises on the caller's behalf through kms:ViaService. The S3 import
+    path reads arbitrary objects from the configured bucket and writes CloudWatch Logs.
+provenance:
+  method: documentation
+  sources:
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/website/docs/r/dynamodb_table.html.markdown
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/dynamodb/table.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/dynamodb/find.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/dynamodb/status.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/dynamodb/wait.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/dynamodb/tags_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/dynamodb/service_package_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/kms/key.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/tags_interceptor.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/region.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/wrap.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/CHANGELOG.md
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_dynamodb.html
+    - https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html
+    - https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2gt_IAM.html
+    - https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html
+    - https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html
+    - https://awspolicygen.s3.amazonaws.com/js/policies.js
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/aws/resource/dynamodb/aws_dynamodb_table.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

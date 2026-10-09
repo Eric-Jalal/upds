@@ -1,0 +1,237 @@
+upds: "1.0"
+resource: gcp/run/service
+platform: gcp
+permission_model: gcp-iam
+aliases:
+  terraform: [google_cloud_run_v2_service]
+  opentofu: [google_cloud_run_v2_service]
+  pulumi: ["gcp:cloudrunv2/service:Service"]
+  crossplane: ["cloudrun.gcp.upbound.io/V2Service"]
+provider:
+  name: hashicorp/google
+  iac: terraform
+  source: registry.terraform.io/hashicorp/google
+  versions: ">= 6.0, < 9.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, location, project, tags]
+  data_loss_on_replace: false
+  notes: >-
+    name, location, project and tags carry ForceNew in the provider schema. Every other
+    argument is updated in place with a single PATCH that re-sends the full service body
+    without an updateMask. Cloud Run creates a new revision when the template changes and
+    keeps the old revisions. Replacing the service deletes all of its revisions, drops the
+    IAM policy bound to the service and changes the generated run.app URL, although no user
+    data is stored in the service itself. deletion_protection was added in provider 6.0.0,
+    defaults to true and makes any plan that would destroy the service fail before an API
+    call is made. deletion_policy was added in 7.33.0 with the values DELETE (default),
+    PREVENT and ABANDON, where ABANDON removes the service from state without deleting it.
+    Both fields are client side only and are never sent to the API. build_config exists
+    from 6.18.0, iap_enabled from 6.30.0, tags from 7.41.0 and ssh_enabled from 8.5.0, so on
+    older releases within the range those arguments and their conditions simply do not apply.
+actions:
+  create:
+    operations:
+      - call: run.projects.locations.services.create
+        purpose: Create the service with POST .../services?serviceId={name} and roll out its first revision
+        permissions: [run.services.create]
+      - call: iam.serviceAccounts.actAs
+        purpose: Server side check that the deployer may act as the service identity, either template.service_account or the default compute service account, documented as Service Account User on the service identity
+        permissions: [iam.serviceAccounts.actAs]
+        cross_service: true
+      - call: artifactregistry.repositories.downloadArtifacts
+        purpose: Server side check that the deployer may pull the container image, documented as Artifact Registry Reader on the image repository
+        permissions: [artifactregistry.repositories.downloadArtifacts]
+        cross_service: true
+        when: { attr: template.containers.image, op: exists }
+      - call: vpcaccess.connectors.get
+        purpose: Server side check that the deployer can see the referenced Serverless VPC Access connector, documented as Serverless VPC Access Viewer on the host project when the connector lives in a Shared VPC host project
+        permissions: [vpcaccess.connectors.get]
+        cross_service: true
+        when: { attr: template.vpc_access.connector, op: exists }
+      - call: cloudbuild.builds.create
+        purpose: Server side build of the function source from the Cloud Storage location into an image through Cloud Build, documented as Cloud Run Source Developer and Service Usage Consumer for the deployer
+        permissions: [cloudbuild.builds.create, storage.objects.get, storage.objects.list, serviceusage.services.use]
+        cross_service: true
+        when: { attr: build_config, op: exists }
+      - call: run.services.createTagBinding
+        purpose: Bind the resource manager tags sent in the create body, documented as Cloud Run Admin on the service plus Tag User on the tag value
+        permissions: [run.services.createTagBinding, resourcemanager.tagValueBindings.create]
+        cross_service: true
+        when: { attr: tags, op: exists }
+      - call: run.projects.locations.operations.get
+        purpose: Poll the long running create operation until the service is ready
+        permissions: [run.operations.get]
+      - call: run.projects.locations.services.get
+        purpose: Read the created service back into state
+        permissions: [run.services.get]
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed service. The provider issues one
+      GET on the service and nothing else. A 404 removes the service from state. It does not
+      read the IAM policy, revisions, routes, tag bindings or operations, so
+      run.services.getIamPolicy, run.services.listTagBindings and run.revisions.* are not
+      needed.
+    operations:
+      - call: run.projects.locations.services.get
+        purpose: Read the service and all of its nested configuration and status
+        permissions: [run.services.get]
+  update:
+    notes: >-
+      The provider skips the PATCH only when deletion_policy is the sole changed field. Any
+      other change, including a change to deletion_protection alone, re-sends the whole
+      service body in one PATCH without an updateMask. effective_labels and
+      effective_annotations are what is actually sent, so a change in provider level
+      default_labels also triggers the PATCH. In every case the service is read back
+      afterwards.
+    operations:
+      - call: run.projects.locations.services.patch
+        purpose: Apply the changed configuration, creating a new revision when the template changed
+        permissions: [run.services.update]
+        when:
+          any:
+            - { attr: description, op: changed }
+            - { attr: labels, op: changed }
+            - { attr: effective_labels, op: changed }
+            - { attr: annotations, op: changed }
+            - { attr: effective_annotations, op: changed }
+            - { attr: client, op: changed }
+            - { attr: client_version, op: changed }
+            - { attr: ingress, op: changed }
+            - { attr: launch_stage, op: changed }
+            - { attr: binary_authorization, op: changed }
+            - { attr: custom_audiences, op: changed }
+            - { attr: scaling, op: changed }
+            - { attr: default_uri_disabled, op: changed }
+            - { attr: invoker_iam_disabled, op: changed }
+            - { attr: iap_enabled, op: changed }
+            - { attr: ssh_enabled, op: changed }
+            - { attr: multi_region_settings, op: changed }
+            - { attr: template, op: changed }
+            - { attr: traffic, op: changed }
+            - { attr: build_config, op: changed }
+            - { attr: deletion_protection, op: changed }
+      - call: iam.serviceAccounts.actAs
+        purpose: Server side check that the deployer may act as the service identity for the new revision
+        permissions: [iam.serviceAccounts.actAs]
+        cross_service: true
+        when: { attr: template, op: changed }
+      - call: artifactregistry.repositories.downloadArtifacts
+        purpose: Server side check that the deployer may pull the new container image
+        permissions: [artifactregistry.repositories.downloadArtifacts]
+        cross_service: true
+        when: { attr: template.containers.image, op: changed }
+      - call: vpcaccess.connectors.get
+        purpose: Server side check that the deployer can see the referenced Serverless VPC Access connector for the new revision
+        permissions: [vpcaccess.connectors.get]
+        cross_service: true
+        when: { all: [ { attr: template, op: changed }, { attr: template.vpc_access.connector, op: exists } ] }
+      - call: cloudbuild.builds.create
+        purpose: Server side rebuild of the function source through Cloud Build when the build configuration changed
+        permissions: [cloudbuild.builds.create, storage.objects.get, storage.objects.list, serviceusage.services.use]
+        cross_service: true
+        when: { all: [ { attr: build_config, op: changed }, { attr: build_config, op: exists } ] }
+      - call: run.projects.locations.operations.get
+        purpose: Poll the long running update operation until the new revision is ready
+        permissions: [run.operations.get]
+        when:
+          any:
+            - { attr: description, op: changed }
+            - { attr: labels, op: changed }
+            - { attr: effective_labels, op: changed }
+            - { attr: annotations, op: changed }
+            - { attr: effective_annotations, op: changed }
+            - { attr: client, op: changed }
+            - { attr: client_version, op: changed }
+            - { attr: ingress, op: changed }
+            - { attr: launch_stage, op: changed }
+            - { attr: binary_authorization, op: changed }
+            - { attr: custom_audiences, op: changed }
+            - { attr: scaling, op: changed }
+            - { attr: default_uri_disabled, op: changed }
+            - { attr: invoker_iam_disabled, op: changed }
+            - { attr: iap_enabled, op: changed }
+            - { attr: ssh_enabled, op: changed }
+            - { attr: multi_region_settings, op: changed }
+            - { attr: template, op: changed }
+            - { attr: traffic, op: changed }
+            - { attr: build_config, op: changed }
+            - { attr: deletion_protection, op: changed }
+      - call: run.projects.locations.services.get
+        purpose: Read the updated service back into state
+        permissions: [run.services.get]
+  delete:
+    notes: >-
+      The provider checks deletion_policy first. PREVENT returns an error and ABANDON removes
+      the service from state, both without any API call. It then checks deletion_protection
+      and with the default value true returns an error, again before any API call. Deleting
+      the service removes all of its revisions and the IAM policy bound to the service, and
+      the run.app URL stops resolving.
+    operations:
+      - call: run.projects.locations.services.delete
+        purpose: Delete the service and every revision it owns
+        permissions: [run.services.delete]
+        destructive: true
+        when:
+          all:
+            - { attr: deletion_protection, op: falsy }
+            - { not: { attr: deletion_policy, op: in, value: [PREVENT, ABANDON] } }
+      - call: run.projects.locations.operations.get
+        purpose: Poll the long running delete operation until the service is gone
+        permissions: [run.operations.get]
+        when:
+          all:
+            - { attr: deletion_protection, op: falsy }
+            - { not: { attr: deletion_policy, op: in, value: [PREVENT, ABANDON] } }
+  import:
+    notes: >-
+      Accepted IDs are projects/{project}/locations/{location}/services/{name},
+      {project}/{location}/{name} and {location}/{name}. The import function only parses the
+      ID and sets deletion_protection to true in state, then Terraform performs the normal
+      read.
+    operations:
+      - call: run.projects.locations.services.get
+        purpose: Verify the service and populate state on import
+        permissions: [run.services.get]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [iam.serviceAccounts.actAs, run.services.create, run.services.update, cloudbuild.builds.create, resourcemanager.tagValueBindings.create, run.services.createTagBinding]
+  notes: >-
+    The deployer can run arbitrary code as any service account it may act as, which is a
+    privilege escalation path. run.services.create and run.services.update also control the
+    invoker_iam_disabled, ingress, iap_enabled and ssh_enabled arguments, so a deploy can
+    expose the service to unauthenticated callers or enable SSH access without any
+    setIamPolicy call. The resource never calls getIamPolicy or setIamPolicy, those live in
+    the separate google_cloud_run_v2_service_iam_* resources, and it does not grant
+    roles/run.invoker to the IAP service agent when iap_enabled is set, which Google's
+    console does automatically and gcloud users do by hand. Tag bindings can change the
+    outcome of IAM conditions and organization policies that key on tags. Runtime
+    permissions such as Secret Manager Secret Accessor for secret volumes and environment
+    variables, Cloud SQL Client for cloud_sql_instance volumes and Cloud KMS CryptoKey
+    Encrypter/Decrypter for encryption_key are required of the service identity or the
+    Cloud Run service agent, not of the deployer, and are therefore not declared here.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/v2/provider-docs/13984190
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/website/docs/r/cloud_run_v2_service.html.markdown
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/cloudrunv2/resource_cloud_run_v2_service.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/cloudrunv2/cloud_run_v2_operation.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/website/docs/guides/version_6_upgrade.html.markdown
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/CHANGELOG.md
+    - https://docs.cloud.google.com/run/docs/reference/iam/permissions
+    - https://docs.cloud.google.com/run/docs/reference/iam/roles
+    - https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.services
+    - https://docs.cloud.google.com/run/docs/deploying
+    - https://docs.cloud.google.com/run/docs/deploy-functions
+    - https://docs.cloud.google.com/run/docs/configuring/services/build-service-account
+    - https://docs.cloud.google.com/run/docs/configuring/shared-vpc-host-project
+    - https://docs.cloud.google.com/run/docs/configuring/vpc-direct-vpc
+    - https://docs.cloud.google.com/run/docs/configuring/tags
+    - https://docs.cloud.google.com/run/docs/configuring/services/secrets
+    - https://docs.cloud.google.com/run/docs/securing/using-cmek
+    - https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run
+    - https://docs.cloud.google.com/sql/docs/mysql/connect-run
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/google/resource/run/google_cloud_run_v2_service.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

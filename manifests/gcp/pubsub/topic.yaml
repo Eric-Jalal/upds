@@ -1,0 +1,156 @@
+upds: "1.0"
+resource: gcp/pubsub/topic
+platform: gcp
+permission_model: gcp-iam
+aliases:
+  terraform: [google_pubsub_topic]
+  opentofu: [google_pubsub_topic]
+  pulumi: ["gcp:pubsub/topic:Topic"]
+  crossplane: ["pubsub.gcp.upbound.io/Topic"]
+provider:
+  name: hashicorp/google
+  iac: terraform
+  source: registry.terraform.io/hashicorp/google
+  versions: ">= 7.0, < 9.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, project, tags]
+  data_loss_on_replace: true
+  notes: >-
+    A topic cannot be renamed or moved between projects, and the Resource Manager tags map is
+    input only and immutable on the API, so changing name, project or tags destroys and recreates
+    the topic. Messages retained on the old topic are lost. Existing subscriptions are not deleted,
+    but the API sets their topic field to _deleted-topic_, so they stop receiving messages until
+    they are recreated against the new topic. Every other argument is updated in place with a
+    single PATCH. The tags argument exists from provider 7.20 or earlier and deletion_policy from
+    7.40 or earlier, so conditions on them never fire on older 7.x releases.
+actions:
+  create:
+    notes: >-
+      One PUT creates the topic with every setting in the request body. Cross-resource
+      authorization (schema attach, service account actAs, tag bindings) is enforced by the
+      Pub/Sub API inside that same call, so the caller needs the extra permissions listed here even
+      though no separate request is sent. kms_key_name needs no caller-side Cloud KMS permission,
+      but the project's Pub/Sub service agent must hold roles/cloudkms.cryptoKeyEncrypterDecrypter
+      on the key or the create fails. Ingestion sources are read by the Pub/Sub service agent, not
+      by the caller, so no storage or AWS permissions are needed by the caller. After the PUT the
+      provider polls the topic with GET until it exists and then performs a normal read.
+    operations:
+      - call: pubsub.projects.topics.create
+        purpose: Create the topic (PUT projects/{project}/topics/{name}) with labels, KMS key, storage policy, schema, retention, ingestion, transform and tag settings
+        permissions: [pubsub.topics.create]
+      - call: pubsub.schemas.attach
+        purpose: Authorization check on the schema referenced by schema_settings.schema, enforced inside topics.create
+        permissions: [pubsub.schemas.attach]
+        when: { attr: schema_settings.schema, op: exists }
+      - call: iam.serviceAccounts.actAs
+        purpose: Attach the ingestion service account named in gcp_service_account to the topic, enforced inside topics.create
+        permissions: [iam.serviceAccounts.actAs]
+        cross_service: true
+        when: { any: [ { attr: ingestion_data_source_settings.aws_kinesis.gcp_service_account, op: exists }, { attr: ingestion_data_source_settings.aws_msk.gcp_service_account, op: exists }, { attr: ingestion_data_source_settings.azure_event_hubs.gcp_service_account, op: exists }, { attr: ingestion_data_source_settings.confluent_cloud.gcp_service_account, op: exists } ] }
+      - call: pubsub.topics.createTagBinding
+        purpose: Bind the Resource Manager tag values listed in tags to the new topic, enforced inside topics.create
+        permissions: [pubsub.topics.createTagBinding]
+        when: { attr: tags, op: exists }
+      - call: resourcemanager.tagValueBindings.create
+        purpose: Tag User permission on each tag value referenced in tags, enforced inside topics.create
+        permissions: [resourcemanager.tagValueBindings.create]
+        cross_service: true
+        when: { attr: tags, op: exists }
+      - call: pubsub.projects.topics.get
+        purpose: Poll the new topic until it is visible, because Pub/Sub creates are eventually consistent
+        permissions: [pubsub.topics.get]
+      - call: pubsub.projects.topics.get
+        purpose: Read the topic back into state
+        permissions: [pubsub.topics.get]
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed topic. A single GET returns labels,
+      storage policy, KMS key name, schema settings, retention, ingestion settings, transforms and
+      state, so the provider makes no other read calls. deletion_policy is a client-side field and
+      never reaches the API. tags are input only and are not returned by the GET.
+    operations:
+      - call: pubsub.projects.topics.get
+        purpose: Read the topic and all of its settings
+        permissions: [pubsub.topics.get]
+  update:
+    notes: >-
+      A single PATCH with an updateMask listing only the changed fields (kmsKeyName,
+      messageStoragePolicy, schemaSettings, messageRetentionDuration, ingestionDataSourceSettings,
+      messageTransforms, labels). The provider tests effective_labels, not labels, so a change to
+      the provider's default_labels also triggers the PATCH. If the updateMask is empty (for
+      example only deletion_policy changed) no write call is made. The topic is read back
+      afterwards in every case.
+    operations:
+      - call: pubsub.projects.topics.patch
+        purpose: Apply the changed fields in one request
+        permissions: [pubsub.topics.update]
+        when: { any: [ { attr: kms_key_name, op: changed }, { attr: message_storage_policy, op: changed }, { attr: schema_settings, op: changed }, { attr: message_retention_duration, op: changed }, { attr: ingestion_data_source_settings, op: changed }, { attr: message_transforms, op: changed }, { attr: labels, op: changed }, { attr: effective_labels, op: changed } ] }
+      - call: pubsub.schemas.attach
+        purpose: Authorization check on the newly referenced schema, enforced inside topics.patch
+        permissions: [pubsub.schemas.attach]
+        when: { all: [ { attr: schema_settings, op: changed }, { attr: schema_settings.schema, op: exists } ] }
+      - call: iam.serviceAccounts.actAs
+        purpose: Attach the ingestion service account named in gcp_service_account, enforced inside topics.patch
+        permissions: [iam.serviceAccounts.actAs]
+        cross_service: true
+        when: { all: [ { attr: ingestion_data_source_settings, op: changed }, { any: [ { attr: ingestion_data_source_settings.aws_kinesis.gcp_service_account, op: exists }, { attr: ingestion_data_source_settings.aws_msk.gcp_service_account, op: exists }, { attr: ingestion_data_source_settings.azure_event_hubs.gcp_service_account, op: exists }, { attr: ingestion_data_source_settings.confluent_cloud.gcp_service_account, op: exists } ] } ] }
+      - call: pubsub.projects.topics.get
+        purpose: Read the topic back after the update
+        permissions: [pubsub.topics.get]
+  delete:
+    notes: >-
+      With deletion_policy = ABANDON the topic is dropped from state without any API call, and
+      with PREVENT the destroy fails before any call is made. Otherwise a single DELETE is sent.
+    operations:
+      - call: pubsub.projects.topics.delete
+        purpose: Delete the topic. Attached subscriptions are kept but detached, and their topic field becomes _deleted-topic_
+        permissions: [pubsub.topics.delete]
+        destructive: true
+        when: { not: { attr: deletion_policy, op: in, value: [ABANDON, PREVENT] } }
+  import:
+    operations:
+      - call: pubsub.projects.topics.get
+        purpose: Read the topic given as projects/{project}/topics/{name}, {project}/{name} or {name} into state
+        permissions: [pubsub.topics.get]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [iam.serviceAccounts.actAs, pubsub.schemas.attach, pubsub.topics.createTagBinding, resourcemanager.tagValueBindings.create, pubsub.topics.update]
+  notes: >-
+    pubsub.topics.update (and pubsub.topics.create for a new topic) lets a caller point the topic
+    at a different Cloud KMS key, change where messages are persisted, switch on ingestion from
+    external systems (Kinesis, MSK, Confluent Cloud, Azure Event Hubs, Cloud Storage) under the
+    Pub/Sub service agent's identity, and install JavaScript or AI inference transforms that run
+    on every published message. iam.serviceAccounts.actAs lets the caller act as the ingestion
+    service account. Tag bindings can change which IAM conditions and organization policies apply
+    to the topic.
+provenance:
+  method: documentation
+  sources:
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-google/main/google/services/pubsub/resource_pubsub_topic.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-google/main/website/docs/r/pubsub_topic.html.markdown
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-google/v8.0.0/website/docs/r/pubsub_topic.html.markdown
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-google/v7.46.1/website/docs/r/pubsub_topic.html.markdown
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-google/v7.40.0/website/docs/r/pubsub_topic.html.markdown
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-google/v7.30.0/website/docs/r/pubsub_topic.html.markdown
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-google/v7.20.0/website/docs/r/pubsub_topic.html.markdown
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-google/v7.0.0/website/docs/r/pubsub_topic.html.markdown
+    - https://raw.githubusercontent.com/GoogleCloudPlatform/magic-modules/main/mmv1/products/pubsub/Topic.yaml
+    - https://registry.terraform.io/v1/providers/hashicorp/google
+    - https://docs.cloud.google.com/pubsub/docs/access-control
+    - https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.topics
+    - https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.topics/create
+    - https://docs.cloud.google.com/pubsub/docs/associate-schema-topic
+    - https://docs.cloud.google.com/pubsub/docs/encryption
+    - https://docs.cloud.google.com/pubsub/docs/tags
+    - https://docs.cloud.google.com/resource-manager/docs/tags/tags-creating-and-managing
+    - https://docs.cloud.google.com/pubsub/docs/create-aws-kinesis-import-topic
+    - https://docs.cloud.google.com/pubsub/docs/create-amazon-msk-import-topic
+    - https://docs.cloud.google.com/pubsub/docs/create-confluent-cloud-import-topic
+    - https://docs.cloud.google.com/pubsub/docs/create-azure-event-hub-import-topic
+    - https://docs.cloud.google.com/pubsub/docs/create-cloud-storage-import-topic
+    - https://docs.cloud.google.com/pubsub/docs/smts/ai-inference-smt
+    - https://docs.cloud.google.com/iam/docs/service-accounts-actas
+    - https://raw.githubusercontent.com/JamesWoolfenden/pike/master/src/mapping/google/resource/pubsub/google_pubsub_topic.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

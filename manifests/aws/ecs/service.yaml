@@ -1,0 +1,256 @@
+upds: "1.0"
+resource: aws/ecs/service
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_ecs_service]
+  opentofu: [aws_ecs_service]
+  pulumi: ["aws:ecs/service:Service"]
+  cloudformation: ["AWS::ECS::Service"]
+  cdk: ["AWS::ECS::Service"]
+  crossplane: ["ecs.aws.upbound.io/Service"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 6.11.0, < 7.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, cluster, launch_type, scheduling_strategy, iam_role, region]
+  data_loss_on_replace: false
+  notes: >-
+    Most arguments are changed in place through a single UpdateService call, which starts a new
+    deployment. Changing name, cluster, launch_type, scheduling_strategy or iam_role (ForceNew in the
+    provider schema) or the provider-level region argument (forced new by the provider's region
+    interceptor) destroys and recreates the service. The service itself holds no durable data, but a
+    replacement stops every running task (losing task ephemeral storage and any ECS-managed EBS volumes
+    from volume_configuration) and the service is unavailable until the new one reaches steady state.
+    capacity_provider_strategy can only be changed when force_new_deployment is true (CustomizeDiff
+    error otherwise). Changes to triggers are only acted on when force_new_deployment is true. The
+    provider waits for ACTIVE (or steady state when wait_for_steady_state is set) on create and update,
+    and for INACTIVE on delete, with 20 minute default timeouts. The deployment polling calls
+    (ListServiceDeployments, DescribeServiceDeployments) exist from provider v6.4.0 and the
+    sigint_rollback argument with StopServiceDeployment from v6.11.0.
+actions:
+  create:
+    notes: >-
+      Tags are sent in the CreateService request (tag-on-create), so ecs:TagResource is needed as a
+      dependent permission whenever tags are configured. Partitions without tag-on-create fall back to an
+      explicit TagResource call after the service is ACTIVE. ECS creates the AWSServiceRoleForECS
+      service-linked role on the caller's behalf when a service is created or updated and the role does
+      not yet exist, which needs iam:CreateServiceLinkedRole on the caller; the provider retries
+      CreateService while that role propagates ("Unable to assume the service linked role").
+    operations:
+      - call: ecs:CreateService
+        purpose: Create the service with its task definition, scaling, networking, load balancer and deployment settings
+        permissions: [ecs:CreateService]
+      - call: ecs:TagResource
+        purpose: Dependent permission for tagging the service in the CreateService request; also called explicitly after creation in partitions without tag-on-create
+        permissions: [ecs:TagResource]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+      - call: iam:PassRole
+        purpose: Pass the service role or the infrastructure, lifecycle hook, load balancer and Service Connect TLS roles referenced in the configuration to ECS
+        permissions: [iam:PassRole]
+        cross_service: true
+        when:
+          any:
+            - { attr: iam_role, op: exists }
+            - { attr: volume_configuration.managed_ebs_volume.role_arn, op: exists }
+            - { attr: vpc_lattice_configurations.role_arn, op: exists }
+            - { attr: load_balancer.advanced_configuration.role_arn, op: exists }
+            - { attr: deployment_configuration.lifecycle_hook.role_arn, op: exists }
+            - { attr: service_connect_configuration.service.tls.role_arn, op: exists }
+      - call: iam:CreateServiceLinkedRole
+        purpose: Let ECS create the AWSServiceRoleForECS service-linked role during CreateService when it does not yet exist in the account (first ECS cluster or service only)
+        permissions: [iam:CreateServiceLinkedRole]
+        cross_service: true
+      - call: ecs:DescribeServices
+        purpose: Poll until the service is ACTIVE (or stable when wait_for_steady_state is set), then read it back into state with include=TAGS
+        permissions: [ecs:DescribeServices]
+      - call: ecs:ListServiceDeployments
+        purpose: Find the deployment started by this apply while waiting for steady state with the ECS deployment controller
+        permissions: [ecs:ListServiceDeployments]
+        when:
+          all:
+            - { attr: wait_for_steady_state, op: truthy }
+            - { not: { attr: deployment_controller.type, op: in, value: [CODE_DEPLOY, EXTERNAL] } }
+      - call: ecs:DescribeServiceDeployments
+        purpose: Poll the status of that deployment until it succeeds or fails
+        permissions: [ecs:DescribeServiceDeployments]
+        when:
+          all:
+            - { attr: wait_for_steady_state, op: truthy }
+            - { not: { attr: deployment_controller.type, op: in, value: [CODE_DEPLOY, EXTERNAL] } }
+      - call: ecs:StopServiceDeployment
+        purpose: Roll back the in-progress deployment if the apply is interrupted (SIGINT) while waiting for steady state
+        permissions: [ecs:StopServiceDeployment]
+        when:
+          all:
+            - { attr: sigint_rollback, op: truthy }
+            - { attr: wait_for_steady_state, op: truthy }
+            - { not: { attr: deployment_controller.type, op: in, value: [CODE_DEPLOY, EXTERNAL] } }
+  read:
+    notes: >-
+      Performed on every refresh/plan for every managed service. A single DescribeServices call with
+      include=TAGS returns the configuration and tags, so ListTagsForResource is not used (the provider
+      sets the tags from the DescribeServices output; in partitions that reject include=TAGS it retries
+      without it). The call is retried for up to two minutes until the service reports ACTIVE; a missing,
+      DRAINING or INACTIVE service is removed from state.
+    operations:
+      - call: ecs:DescribeServices
+        purpose: Read the service configuration, deployments and tags
+        permissions: [ecs:DescribeServices]
+  update:
+    notes: >-
+      Tag changes are applied by the provider's tagging interceptor before the UpdateService call.
+      UpdateService is skipped when only tags, tags_all or force_delete changed. Every update ends with
+      a refresh (DescribeServices). When tags_all is not wholly known at plan time (for example a tag
+      with an empty-string or unknown value) the interceptor instead reconciles tags after the refresh
+      and then calls ListTagsForResource.
+    operations:
+      - call: ecs:UntagResource
+        purpose: Remove tags that were dropped from the configuration
+        permissions: [ecs:UntagResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: ecs:TagResource
+        purpose: Add or overwrite changed tags
+        permissions: [ecs:TagResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: ecs:UpdateService
+        purpose: Apply all non-tag argument changes in one call, starting a new deployment (forced when force_new_deployment is true)
+        permissions: [ecs:UpdateService]
+        when:
+          any:
+            - { attr: alarms, op: changed }
+            - { attr: availability_zone_rebalancing, op: changed }
+            - { attr: capacity_provider_strategy, op: changed }
+            - { attr: deployment_circuit_breaker, op: changed }
+            - { attr: deployment_configuration, op: changed }
+            - { attr: deployment_controller, op: changed }
+            - { attr: deployment_maximum_percent, op: changed }
+            - { attr: deployment_minimum_healthy_percent, op: changed }
+            - { attr: desired_count, op: changed }
+            - { attr: enable_ecs_managed_tags, op: changed }
+            - { attr: enable_execute_command, op: changed }
+            - { attr: force_new_deployment, op: changed }
+            - { attr: health_check_grace_period_seconds, op: changed }
+            - { attr: load_balancer, op: changed }
+            - { attr: network_configuration, op: changed }
+            - { attr: ordered_placement_strategy, op: changed }
+            - { attr: placement_constraints, op: changed }
+            - { attr: platform_version, op: changed }
+            - { attr: propagate_tags, op: changed }
+            - { attr: service_connect_configuration, op: changed }
+            - { attr: service_registries, op: changed }
+            - { attr: sigint_rollback, op: changed }
+            - { attr: task_definition, op: changed }
+            - { attr: triggers, op: changed }
+            - { attr: volume_configuration, op: changed }
+            - { attr: vpc_lattice_configurations, op: changed }
+            - { attr: wait_for_steady_state, op: changed }
+      - call: iam:PassRole
+        purpose: Pass the infrastructure, lifecycle hook, load balancer or Service Connect TLS roles included in the UpdateService request
+        permissions: [iam:PassRole]
+        cross_service: true
+        when:
+          any:
+            - { attr: volume_configuration, op: changed }
+            - { attr: vpc_lattice_configurations, op: changed }
+            - { attr: load_balancer, op: changed }
+            - { attr: deployment_configuration, op: changed }
+            - { attr: service_connect_configuration, op: changed }
+      - call: ecs:DescribeServices
+        purpose: Poll until the service is ACTIVE (or stable when wait_for_steady_state is set) after UpdateService, then refresh state
+        permissions: [ecs:DescribeServices]
+      - call: ecs:ListServiceDeployments
+        purpose: Find the deployment started by this update while waiting for steady state with the ECS deployment controller
+        permissions: [ecs:ListServiceDeployments]
+        when:
+          all:
+            - { attr: wait_for_steady_state, op: truthy }
+            - { not: { attr: deployment_controller.type, op: in, value: [CODE_DEPLOY, EXTERNAL] } }
+      - call: ecs:DescribeServiceDeployments
+        purpose: Poll the status of that deployment until it succeeds or fails
+        permissions: [ecs:DescribeServiceDeployments]
+        when:
+          all:
+            - { attr: wait_for_steady_state, op: truthy }
+            - { not: { attr: deployment_controller.type, op: in, value: [CODE_DEPLOY, EXTERNAL] } }
+      - call: ecs:StopServiceDeployment
+        purpose: Roll back the in-progress deployment if the apply is interrupted (SIGINT) while waiting for steady state
+        permissions: [ecs:StopServiceDeployment]
+        when:
+          all:
+            - { attr: sigint_rollback, op: truthy }
+            - { attr: wait_for_steady_state, op: truthy }
+            - { not: { attr: deployment_controller.type, op: in, value: [CODE_DEPLOY, EXTERNAL] } }
+      - call: ecs:ListTagsForResource
+        purpose: Re-read tags after the refresh when tags_all was not wholly known at plan time (unknown or empty-string tag values)
+        permissions: [ecs:ListTagsForResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+  delete:
+    notes: >-
+      REPLICA services that are not already DRAINING are first scaled to zero tasks unless force_delete
+      is set, then deleted. DAEMON services are deleted directly. With force_delete the service is deleted
+      while tasks are still running (DeleteService force=true). The provider then polls until the service
+      is INACTIVE. A service that is already INACTIVE or missing is treated as deleted without further
+      calls.
+    operations:
+      - call: ecs:DescribeServices
+        purpose: Read the current status and scheduling strategy before deleting
+        permissions: [ecs:DescribeServices]
+      - call: ecs:UpdateService
+        purpose: Scale the service to zero tasks (drain) before deletion
+        permissions: [ecs:UpdateService]
+        destructive: true
+        when:
+          all:
+            - { attr: scheduling_strategy, op: ne, value: DAEMON }
+            - { attr: force_delete, op: falsy }
+      - call: ecs:DeleteService
+        purpose: Delete the service and stop any remaining tasks
+        permissions: [ecs:DeleteService]
+        destructive: true
+      - call: ecs:DescribeServices
+        purpose: Poll until the service reports INACTIVE
+        permissions: [ecs:DescribeServices]
+  import:
+    notes: >-
+      The import ID is cluster-name/service-name (or the identity attributes cluster and name). The
+      importer only builds the cluster and service ARNs from the ID, the provider's account ID and the
+      region; the following refresh performs the API call.
+    operations:
+      - call: ecs:DescribeServices
+        purpose: Read the service into state after import
+        permissions: [ecs:DescribeServices]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [iam:PassRole, iam:CreateServiceLinkedRole]
+  notes: >-
+    iam:PassRole lets the caller hand ECS the service role, the ECS infrastructure role for managed EBS
+    volumes and VPC Lattice, the lifecycle hook role, the blue/green load balancer role and the Service
+    Connect TLS role, so it should be scoped to those roles. iam:CreateServiceLinkedRole should be scoped
+    with iam:AWSServiceName ecs.amazonaws.com. CreateService and UpdateService also choose the task
+    definition (and therefore which task and execution roles the tasks run with) and can turn on ECS
+    Exec through enable_execute_command. Deleting a service stops all of its tasks and deletes any
+    ECS-managed EBS volumes attached to them.
+provenance:
+  method: documentation
+  sources:
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/website/docs/r/ecs_service.html.markdown
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam.html
+    - https://servicereference.us-east-1.amazonaws.com/v1/ecs/ecs.json
+    - https://docs.aws.amazon.com/AmazonECS/latest/developerguide/using-service-linked-roles-for-clusters.html
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ecs/service.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/v6.3.0/internal/service/ecs/service.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/v6.11.0/internal/service/ecs/service.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ecs/tags_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ecs/service_package_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/tags_interceptor.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/region.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/importer/import.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/CHANGELOG.md
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/aws/resource/ecs/aws_ecs_service.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

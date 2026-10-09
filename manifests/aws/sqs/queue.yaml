@@ -1,0 +1,162 @@
+upds: "1.0"
+resource: aws/sqs/queue
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_sqs_queue]
+  opentofu: [aws_sqs_queue]
+  pulumi: ["aws:sqs/queue:Queue"]
+  cloudformation: ["AWS::SQS::Queue"]
+  cdk: ["AWS::SQS::Queue"]
+  crossplane: ["sqs.aws.upbound.io/Queue"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 5.0, < 7.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, name_prefix, fifo_queue, region]
+  data_loss_on_replace: true
+  notes: >-
+    A queue cannot be renamed, and a standard queue cannot be turned into a FIFO queue or back, so
+    changing name, name_prefix or fifo_queue (the three ForceNew arguments in the provider schema)
+    deletes the queue and creates a new one. From provider v6 the resource-level region argument is
+    also a replace trigger (it does not exist in v5). Every message still in the old queue is lost
+    with it. SQS refuses to create a queue with the same name for 60 seconds after deletion, and the
+    provider retries CreateQueue on QueueDeletedRecently for up to half of the create timeout. All
+    other arguments are changed in place through one SetQueueAttributes call. At creation the
+    provider places every configured attribute (policy, redrive policies, encryption and FIFO
+    settings included) inside the CreateQueue request itself, so no SetQueueAttributes call is made
+    on create.
+actions:
+  create:
+    notes: >-
+      CreateQueue carries the name, the full attribute map and the merged tags (resource tags plus
+      provider default_tags) in one request. The provider then polls GetQueueAttributes until the
+      returned attributes match the requested ones (six consecutive matches at a five second minimum
+      interval), falls back to a separate TagQueue call only in partitions that reject tag-on-create,
+      and finishes with the read chain (GetQueueAttributes plus ListQueueTags from the provider's
+      transparent tagging layer).
+    operations:
+      - call: sqs:CreateQueue
+        purpose: Create the queue with its name, every configured attribute and its tags in a single request
+        permissions: [sqs:CreateQueue]
+      - call: sqs:TagQueue
+        purpose: Authorize the tags carried inside CreateQueue (SQS requires sqs:TagQueue in addition to sqs:CreateQueue to tag on creation) and the separate TagQueue call the provider falls back to in partitions without tag-on-create
+        permissions: [sqs:TagQueue]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+      - call: sqs:GetQueueAttributes
+        purpose: Poll the new queue until the requested attributes have propagated, then read the full attribute set (AttributeNames=All) into state
+        permissions: [sqs:GetQueueAttributes]
+      - call: sqs:ListQueueTags
+        purpose: Read the queue tags after creation to populate tags and tags_all (issued by the provider's tagging layer because the resource read does not return tags)
+        permissions: [sqs:ListQueueTags]
+  read:
+    notes: >-
+      Performed on every refresh/plan for every managed queue, regardless of whether it changes, and
+      again at the end of create, update and import. ListQueueTags is issued by the provider's
+      transparent tagging layer because the resource read does not return tags itself, and a denied
+      ListQueueTags fails the refresh. A NonExistentQueue error removes the queue from state.
+    operations:
+      - call: sqs:GetQueueAttributes
+        purpose: Read every queue attribute (AttributeNames=All), including the ARN, policy, redrive policies, encryption and FIFO settings
+        permissions: [sqs:GetQueueAttributes]
+      - call: sqs:ListQueueTags
+        purpose: Read the queue tags into tags and tags_all
+        permissions: [sqs:ListQueueTags]
+  update:
+    notes: >-
+      Tag changes are applied first by the tagging layer (UntagQueue for removed keys, then TagQueue
+      for added or changed keys), before the resource's own update. Changed non-tag attributes are
+      sent in one SetQueueAttributes call, which is followed by the same GetQueueAttributes
+      propagation poll as on create. The read chain (GetQueueAttributes and ListQueueTags) then runs
+      unconditionally, even for a tags-only change.
+    operations:
+      - call: sqs:UntagQueue
+        purpose: Remove tags that were dropped from the configuration
+        permissions: [sqs:UntagQueue]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: sqs:TagQueue
+        purpose: Add new tags and overwrite changed tag values
+        permissions: [sqs:TagQueue]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: sqs:SetQueueAttributes
+        purpose: Apply every changed queue attribute in one call (queue policy and redrive policies included)
+        permissions: [sqs:SetQueueAttributes]
+        when:
+          any:
+            - { attr: content_based_deduplication, op: changed }
+            - { attr: deduplication_scope, op: changed }
+            - { attr: delay_seconds, op: changed }
+            - { attr: fifo_throughput_limit, op: changed }
+            - { attr: kms_data_key_reuse_period_seconds, op: changed }
+            - { attr: kms_master_key_id, op: changed }
+            - { attr: max_message_size, op: changed }
+            - { attr: message_retention_seconds, op: changed }
+            - { attr: policy, op: changed }
+            - { attr: receive_wait_time_seconds, op: changed }
+            - { attr: redrive_allow_policy, op: changed }
+            - { attr: redrive_policy, op: changed }
+            - { attr: sqs_managed_sse_enabled, op: changed }
+            - { attr: visibility_timeout_seconds, op: changed }
+      - call: sqs:GetQueueAttributes
+        purpose: Poll the queue until updated attributes have propagated (only when attributes changed), then re-read the full attribute set into state (always)
+        permissions: [sqs:GetQueueAttributes]
+      - call: sqs:ListQueueTags
+        purpose: Re-read the queue tags after the update to populate tags and tags_all
+        permissions: [sqs:ListQueueTags]
+  delete:
+    notes: >-
+      DeleteQueue succeeds whether or not the queue is empty. A NonExistentQueue error is treated as
+      already deleted. The provider then polls GetQueueAttributes until the queue is gone (fifteen
+      consecutive not-found responses at a three second minimum interval).
+    operations:
+      - call: sqs:DeleteQueue
+        purpose: Delete the queue together with every message it still holds
+        permissions: [sqs:DeleteQueue]
+        destructive: true
+      - call: sqs:GetQueueAttributes
+        purpose: Poll until the queue no longer exists
+        permissions: [sqs:GetQueueAttributes]
+  import:
+    notes: >-
+      Import takes the queue URL (terraform import, an import block with id, or from Terraform 1.12
+      an import block with identity { url }) and runs the read chain. The region and account are
+      parsed from the URL. No ListQueues or GetQueueUrl call is made.
+    operations:
+      - call: sqs:GetQueueAttributes
+        purpose: Read the queue identified by its URL before writing it to state
+        permissions: [sqs:GetQueueAttributes]
+      - call: sqs:ListQueueTags
+        purpose: Read the queue tags during import
+        permissions: [sqs:ListQueueTags]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [sqs:SetQueueAttributes, sqs:CreateQueue, sqs:DeleteQueue]
+  notes: >-
+    The policy argument is the queue's resource policy and travels inside CreateQueue and
+    SetQueueAttributes, so both calls can grant other accounts or anonymous principals the right to
+    send, receive or delete messages. AWS classes sqs:SetQueueAttributes as Permissions management
+    for this reason, while sqs:CreateQueue is classed Write even though it accepts the same Policy
+    attribute. sqs:DeleteQueue destroys every message in the queue. redrive_policy routes messages to
+    another queue in the same account and region. The provider makes no KMS call for
+    kms_master_key_id and AWS documents no kms permission for the caller of CreateQueue or
+    SetQueueAttributes, but once SSE-KMS is enabled producers need kms:GenerateDataKey and kms:Decrypt
+    on the key and consumers need kms:Decrypt, so the key policy must allow them.
+provenance:
+  method: documentation
+  sources:
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/website/docs/r/sqs_queue.html.markdown
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/website/docs/guides/enhanced-region-support.html.markdown
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_sqs.html
+    - https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_CreateQueue.html
+    - https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/service/sqs/queue.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/v5.100.0/internal/service/sqs/queue.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/service/sqs/tags_gen.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/service/sqs/service_package_gen.go
+    - https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/main/internal/provider/sdkv2/tags_interceptor.go
+    - https://raw.githubusercontent.com/JamesWoolfenden/pike/master/src/mapping/aws/resource/sqs/aws_sqs_queue.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

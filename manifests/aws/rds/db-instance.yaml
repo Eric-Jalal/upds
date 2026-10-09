@@ -1,0 +1,380 @@
+upds: "1.0"
+resource: aws/rds/db-instance
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_db_instance]
+  opentofu: [aws_db_instance]
+  pulumi: ["aws:rds/instance:Instance"]
+  cloudformation: ["AWS::RDS::DBInstance"]
+  cdk: ["AWS::RDS::DBInstance"]
+  crossplane: ["rds.aws.upbound.io/Instance"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 6.0, < 7.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers:
+    - availability_zone
+    - backup_target
+    - character_set_name
+    - custom_iam_instance_profile
+    - db_name
+    - engine
+    - kms_key_id
+    - nchar_character_set_name
+    - restore_to_point_in_time
+    - s3_import.bucket_name
+    - s3_import.bucket_prefix
+    - s3_import.ingestion_role
+    - s3_import.source_engine
+    - s3_import.source_engine_version
+    - snapshot_identifier
+    - storage_encrypted
+    - timezone
+    - username
+  data_loss_on_replace: true
+  notes: >-
+    Replacement destroys the DB instance together with its data. The data survives only
+    through the final snapshot taken when skip_final_snapshot is false, or through automated
+    backups retained when delete_automated_backups is false. Renaming the instance
+    (identifier) is done in place with ModifyDBInstance NewDBInstanceIdentifier. Most other
+    arguments are modified in place, deferred to the maintenance window unless
+    apply_immediately is true. When blue_green_update.enabled is true the provider applies
+    the change through an RDS Blue/Green Deployment: a green copy is created and switched
+    over, then the old blue instance is deleted without a final snapshot, so the resource id
+    (DbiResourceId) changes without a Terraform-level replace. Changes limited to
+    deletion_protection or password bypass Blue/Green and go through a plain ModifyDBInstance.
+actions:
+  create:
+    notes: >-
+      Exactly one of the five create calls runs, chosen in provider order: replicate_source_db,
+      then s3_import, then snapshot_identifier, then restore_to_point_in_time, otherwise
+      CreateDBInstance. The replica, snapshot and point-in-time paths cannot set every argument
+      in one request, so the provider follows up with ModifyDBInstance (and for a replica whose
+      parameter group differs from the inherited one, RebootDBInstance). The S3 import path never
+      needs the follow-up. Tags are passed inside the create request and read back from the
+      DescribeDBInstances TagList, so no tag API call is made at creation by the provider itself.
+    operations:
+      - call: rds:CreateDBInstance
+        purpose: Create a new DB instance from scratch
+        permissions: [rds:CreateDBInstance]
+        when:
+          all:
+            - { attr: replicate_source_db, op: absent }
+            - { attr: s3_import, op: absent }
+            - { attr: snapshot_identifier, op: absent }
+            - { attr: restore_to_point_in_time, op: absent }
+      - call: rds:CreateDBInstanceReadReplica
+        purpose: Create the instance as a read replica of the source DB instance
+        permissions: [rds:CreateDBInstanceReadReplica]
+        when: { attr: replicate_source_db, op: exists }
+      - call: rds:RestoreDBInstanceFromS3
+        purpose: Create the instance from a Percona XtraBackup stored in S3
+        permissions: [rds:RestoreDBInstanceFromS3]
+        when:
+          all:
+            - { attr: s3_import, op: exists }
+            - { attr: replicate_source_db, op: absent }
+      - call: rds:RestoreDBInstanceFromDBSnapshot
+        purpose: Create the instance from an existing DB snapshot
+        permissions: [rds:RestoreDBInstanceFromDBSnapshot]
+        when:
+          all:
+            - { attr: snapshot_identifier, op: exists }
+            - { attr: replicate_source_db, op: absent }
+            - { attr: s3_import, op: absent }
+      - call: rds:RestoreDBInstanceToPointInTime
+        purpose: Create the instance by restoring a source instance or automated backup to a point in time
+        permissions: [rds:RestoreDBInstanceToPointInTime]
+        when:
+          all:
+            - { attr: restore_to_point_in_time, op: exists }
+            - { attr: replicate_source_db, op: absent }
+            - { attr: s3_import, op: absent }
+            - { attr: snapshot_identifier, op: absent }
+      - call: rds:AddTagsToResource
+        purpose: Authorize the tags carried inside the create or restore request (community mappings list this for tag-on-create, AWS documents tag-on-create only through the aws:RequestTag and aws:TagKeys condition keys of the create actions)
+        permissions: [rds:AddTagsToResource]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+      - call: iam:PassRole
+        purpose: Pass the Enhanced Monitoring role to RDS
+        permissions: [iam:PassRole]
+        cross_service: true
+        when: { attr: monitoring_role_arn, op: exists }
+      - call: iam:PassRole
+        purpose: Pass the Directory Service (Active Directory) role to RDS
+        permissions: [iam:PassRole]
+        cross_service: true
+        when: { attr: domain_iam_role_name, op: exists }
+      - call: iam:PassRole
+        purpose: Pass the S3 ingestion role to RDS for the S3 restore
+        permissions: [iam:PassRole]
+        cross_service: true
+        when: { attr: s3_import.ingestion_role, op: exists }
+      - call: kms:CreateGrant
+        purpose: Let RDS create grants on the customer managed key used for storage encryption or for Performance Insights data
+        permissions: [kms:CreateGrant, kms:DescribeKey]
+        cross_service: true
+        when: { any: [ { attr: kms_key_id, op: exists }, { attr: performance_insights_kms_key_id, op: exists } ] }
+      - call: secretsmanager:CreateSecret
+        purpose: Let RDS create and tag the managed master user password secret
+        permissions: [secretsmanager:CreateSecret, secretsmanager:TagResource, kms:DescribeKey]
+        cross_service: true
+        when: { attr: manage_master_user_password, op: truthy }
+      - call: kms:CreateGrant
+        purpose: Use the customer managed key that encrypts the managed master user password secret
+        permissions: [kms:CreateGrant, kms:Decrypt, kms:GenerateDataKey]
+        cross_service: true
+        when: { attr: master_user_secret_kms_key_id, op: exists }
+      - call: iam:CreateServiceLinkedRole
+        purpose: Let RDS create the AWSServiceRoleForRDS service-linked role the first time RDS is used in the account
+        permissions: [iam:CreateServiceLinkedRole]
+        cross_service: true
+      - call: rds:DescribeDBInstances
+        purpose: Poll the instance until it is available
+        permissions: [rds:DescribeDBInstances]
+      - call: rds:ModifyDBInstance
+        purpose: Apply arguments the replica, snapshot or point-in-time call could not set in one pass, or set a non-default CA certificate on a plain create
+        permissions: [rds:ModifyDBInstance]
+        when:
+          any:
+            - all:
+                - { attr: replicate_source_db, op: exists }
+                - any:
+                    - { attr: password, op: exists }
+                    - { attr: password_wo, op: exists }
+                    - { attr: backup_retention_period, op: exists }
+                    - { attr: backup_window, op: exists }
+                    - { attr: ca_cert_identifier, op: exists }
+                    - { attr: maintenance_window, op: exists }
+                    - { attr: manage_master_user_password, op: exists }
+                    - { attr: master_user_secret_kms_key_id, op: exists }
+                    - { attr: max_allocated_storage, op: exists }
+                    - { attr: parameter_group_name, op: exists }
+                    - { attr: replica_mode, op: exists }
+            - all:
+                - { attr: snapshot_identifier, op: exists }
+                - any:
+                    - { attr: allocated_storage, op: exists }
+                    - { attr: backup_retention_period, op: exists }
+                    - { attr: backup_window, op: exists }
+                    - { attr: engine_version, op: exists }
+                    - { attr: iops, op: exists }
+                    - { attr: maintenance_window, op: exists }
+                    - { attr: manage_master_user_password, op: exists }
+                    - { attr: master_user_secret_kms_key_id, op: exists }
+                    - { attr: max_allocated_storage, op: exists }
+                    - { attr: monitoring_interval, op: exists }
+                    - { attr: monitoring_role_arn, op: exists }
+                    - { attr: multi_az, op: truthy }
+                    - { attr: password, op: exists }
+                    - { attr: password_wo, op: exists }
+                    - { attr: performance_insights_enabled, op: exists }
+                    - { attr: storage_throughput, op: exists }
+                    - { attr: storage_type, op: exists }
+            - all:
+                - { attr: restore_to_point_in_time, op: exists }
+                - any:
+                    - { attr: manage_master_user_password, op: exists }
+                    - { attr: master_user_secret_kms_key_id, op: exists }
+                    - { attr: monitoring_interval, op: exists }
+                    - { attr: monitoring_role_arn, op: exists }
+                    - { attr: password, op: exists }
+                    - { attr: password_wo, op: exists }
+            - all:
+                - { attr: replicate_source_db, op: absent }
+                - { attr: s3_import, op: absent }
+                - { attr: snapshot_identifier, op: absent }
+                - { attr: restore_to_point_in_time, op: absent }
+                - { attr: ca_cert_identifier, op: exists }
+      - call: rds:RebootDBInstance
+        purpose: Reboot a new read replica so a parameter group that differs from the inherited one takes effect
+        permissions: [rds:RebootDBInstance]
+        when: { all: [ { attr: replicate_source_db, op: exists }, { attr: parameter_group_name, op: exists } ] }
+      - call: rds:DescribeEvents
+        purpose: Surface RDS events in the configured categories reported during creation
+        permissions: [rds:DescribeEvents]
+        when: { attr: warning_event_categories, op: exists }
+  read:
+    notes: >-
+      Performed on every refresh/plan for every managed instance. The provider looks the
+      instance up by DbiResourceId (dbi-resource-id filter) and falls back to the identifier.
+      Tags come back in the DescribeDBInstances TagList, so no ListTagsForResource call is
+      made on refresh.
+    operations:
+      - call: rds:DescribeDBInstances
+        purpose: Read the instance configuration, status, endpoint, managed secret metadata and tags
+        permissions: [rds:DescribeDBInstances]
+  update:
+    notes: >-
+      Tag changes are applied first. ModifyDBInstance runs for any change other than tags,
+      allow_major_version_upgrade, blue_green_update, delete_automated_backups,
+      final_snapshot_identifier, replicate_source_db and skip_final_snapshot, and is deferred to
+      the maintenance window unless apply_immediately is true. With blue_green_update.enabled the
+      change goes through an RDS Blue/Green Deployment unless the only changed arguments are
+      deletion_protection or password: the provider first applies preconditions with
+      ModifyDBInstance (enable backups, deletion protection), creates the deployment, modifies the
+      green instance, switches over, deletes the old blue instance and finally deletes the
+      deployment object. Only the calls the provider itself makes are listed. RDS creates the
+      green instance and its replicas internally during the deployment, and AWS does not document
+      any additional caller permissions for that.
+    operations:
+      - call: rds:RemoveTagsFromResource
+        purpose: Remove tags that were dropped from the configuration
+        permissions: [rds:RemoveTagsFromResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: rds:AddTagsToResource
+        purpose: Add or overwrite changed tags
+        permissions: [rds:AddTagsToResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: rds:PromoteReadReplica
+        purpose: Promote the replica to a standalone instance when replicate_source_db is removed
+        permissions: [rds:PromoteReadReplica]
+        when: { all: [ { attr: replicate_source_db, op: changed }, { attr: replicate_source_db, op: absent } ] }
+      - call: rds:ModifyDBInstance
+        purpose: Apply changed instance arguments (also used for Blue/Green preconditions, the green environment and clearing deletion protection on the old blue instance)
+        permissions: [rds:ModifyDBInstance]
+      - call: iam:PassRole
+        purpose: Pass a new Enhanced Monitoring role to RDS
+        permissions: [iam:PassRole]
+        cross_service: true
+        when: { all: [ { attr: monitoring_role_arn, op: changed }, { attr: monitoring_role_arn, op: exists } ] }
+      - call: iam:PassRole
+        purpose: Pass the Directory Service role to RDS when the domain membership changes
+        permissions: [iam:PassRole]
+        cross_service: true
+        when:
+          all:
+            - { attr: domain_iam_role_name, op: exists }
+            - { any: [ { attr: domain, op: changed }, { attr: domain_iam_role_name, op: changed } ] }
+      - call: secretsmanager:CreateSecret
+        purpose: Let RDS create and tag the managed master user password secret when management is turned on
+        permissions: [secretsmanager:CreateSecret, secretsmanager:TagResource, kms:DescribeKey]
+        cross_service: true
+        when: { all: [ { attr: manage_master_user_password, op: changed }, { attr: manage_master_user_password, op: truthy } ] }
+      - call: kms:CreateGrant
+        purpose: Use the customer managed key that encrypts the managed master user password secret
+        permissions: [kms:CreateGrant, kms:Decrypt, kms:GenerateDataKey]
+        cross_service: true
+        when:
+          all:
+            - { attr: master_user_secret_kms_key_id, op: exists }
+            - { any: [ { attr: master_user_secret_kms_key_id, op: changed }, { attr: manage_master_user_password, op: changed } ] }
+      - call: kms:CreateGrant
+        purpose: Let RDS create grants on a customer managed key newly configured for Performance Insights
+        permissions: [kms:CreateGrant, kms:DescribeKey]
+        cross_service: true
+        when: { all: [ { attr: performance_insights_kms_key_id, op: changed }, { attr: performance_insights_kms_key_id, op: exists } ] }
+      - call: rds:CreateBlueGreenDeployment
+        purpose: Create the Blue/Green Deployment that copies the instance into a green environment
+        permissions: [rds:CreateBlueGreenDeployment]
+        when: { attr: blue_green_update.enabled, op: truthy }
+      - call: rds:DescribeBlueGreenDeployments
+        purpose: Poll the deployment until it is available, switched over and finally deleted
+        permissions: [rds:DescribeBlueGreenDeployments]
+        when: { attr: blue_green_update.enabled, op: truthy }
+      - call: rds:SwitchoverBlueGreenDeployment
+        purpose: Switch production traffic to the green instance
+        permissions: [rds:SwitchoverBlueGreenDeployment]
+        when: { attr: blue_green_update.enabled, op: truthy }
+      - call: rds:DeleteDBInstance
+        purpose: Delete the old blue instance after switchover, without a final snapshot
+        permissions: [rds:DeleteDBInstance]
+        destructive: true
+        when: { attr: blue_green_update.enabled, op: truthy }
+      - call: rds:DeleteBlueGreenDeployment
+        purpose: Remove the deployment object, with DeleteTarget set so the green instance is removed too if the switchover did not complete
+        permissions: [rds:DeleteBlueGreenDeployment]
+        destructive: true
+        when: { attr: blue_green_update.enabled, op: truthy }
+      - call: rds:DescribeDBInstances
+        purpose: Poll the instance (and the green instance) until available or deleted, then refresh state
+        permissions: [rds:DescribeDBInstances]
+      - call: rds:ListTagsForResource
+        purpose: Re-read tags after the update when tags_all was not wholly known at plan time
+        permissions: [rds:ListTagsForResource]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: rds:DescribeEvents
+        purpose: Surface RDS events in the configured categories reported during the update
+        permissions: [rds:DescribeEvents]
+        when: { attr: warning_event_categories, op: exists }
+  delete:
+    notes: >-
+      A final snapshot named final_snapshot_identifier is taken by RDS unless skip_final_snapshot
+      is true. The snapshot is produced by DeleteDBInstance itself, AWS lists no dependent action
+      for it and the provider makes no CreateDBSnapshot call. Automated backups are removed
+      immediately when delete_automated_backups is true. If RDS rejects the delete because
+      deletion protection is still enabled on the instance, the provider turns it off first when
+      the configuration has deletion_protection false (or unset) and apply_immediately true, then
+      retries the delete.
+    operations:
+      - call: rds:DeleteDBInstance
+        purpose: Delete the DB instance
+        permissions: [rds:DeleteDBInstance]
+        destructive: true
+      - call: rds:ModifyDBInstance
+        purpose: Turn off deletion protection when RDS refuses the delete because it is still enabled
+        permissions: [rds:ModifyDBInstance]
+        when: { all: [ { attr: deletion_protection, op: falsy }, { attr: apply_immediately, op: truthy } ] }
+      - call: rds:DescribeDBInstances
+        purpose: Poll the instance until it is gone
+        permissions: [rds:DescribeDBInstances]
+  import:
+    notes: >-
+      The importer only parses the identifier (or the identity block) and sets
+      skip_final_snapshot and delete_automated_backups to true in state. The refresh that
+      follows performs the read.
+    operations:
+      - call: rds:DescribeDBInstances
+        purpose: Verify the instance exists and populate state after import
+        permissions: [rds:DescribeDBInstances]
+risk:
+  destructive_actions: [update, delete]
+  sensitive_permissions:
+    - iam:PassRole
+    - iam:CreateServiceLinkedRole
+    - kms:CreateGrant
+    - kms:Decrypt
+    - kms:GenerateDataKey
+    - secretsmanager:CreateSecret
+    - rds:ModifyDBInstance
+    - rds:DeleteDBInstance
+    - rds:DeleteBlueGreenDeployment
+    - rds:RestoreDBInstanceFromDBSnapshot
+    - rds:RestoreDBInstanceToPointInTime
+    - rds:RestoreDBInstanceFromS3
+    - rds:CreateDBInstanceReadReplica
+  notes: >-
+    ModifyDBInstance can reset the master password, make the instance publicly accessible,
+    change security groups and toggle IAM authentication. Restore and replica calls expose the
+    data of other instances, snapshots, automated backups and S3 backups. A Blue/Green update
+    deletes the old instance without a final snapshot. iam:PassRole and KMS grants let the
+    caller hand roles and keys to RDS.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/db_instance
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/website/docs/r/db_instance.html.markdown
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/rds/instance.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/rds/blue_green.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/rds/tags_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/tags_interceptor.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/CHANGELOG.md
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrds.html
+    - https://servicereference.us-east-1.amazonaws.com/v1/rds/rds.json
+    - https://raw.githubusercontent.com/iann0036/iam-dataset/main/aws/map.json
+    - https://raw.githubusercontent.com/iann0036/iam-dataset/main/aws/iam_definition.json
+    - https://raw.githubusercontent.com/JamesWoolfenden/pike/master/src/mapping/aws/resource/rds/aws_db_instance.json
+    - https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html
+    - https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html
+    - https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAM.ServiceLinkedRoles.html
+    - https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Procedural.Importing.html
+    - https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_SQLServerWinAuth.SettingUp.html
+    - https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.access-control.cmk-policy.html
+    - https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-creating.html
+    - https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

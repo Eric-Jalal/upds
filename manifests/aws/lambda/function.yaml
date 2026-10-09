@@ -1,0 +1,508 @@
+upds: "1.0"
+resource: aws/lambda/function
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_lambda_function]
+  opentofu: [aws_lambda_function]
+  pulumi: ["aws:lambda/function:Function"]
+  cloudformation: ["AWS::Lambda::Function"]
+  cdk: ["AWS::Lambda::Function"]
+  crossplane: ["lambda.aws.upbound.io/Function"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 5.0, < 7.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [function_name, package_type, tenancy_config, durable_config]
+  data_loss_on_replace: true
+  notes: >-
+    function_name, package_type and tenancy_config are ForceNew. durable_config forces replacement
+    only when the block is added or removed (CustomizeDiff ForceNewIfChange), edits to its
+    execution_timeout and retention_period are applied in place. Replacement deletes every
+    published version of the function, so aliases, event source mappings and permissions that
+    reference the old function or its versions stop working, and durable execution history is
+    lost. Every other argument is updated in place through UpdateFunctionConfiguration or
+    UpdateFunctionCode. With skip_destroy = true the provider drops the function from state
+    without deleting it.
+actions:
+  create:
+    notes: >-
+      Tags are sent inside the CreateFunction request, so no TagResource call is made on create.
+      CreateFunction is retried for up to 5 minutes on IAM propagation, EC2 throttling and KMS
+      grant errors. After CreateFunction the provider polls GetFunction until the function leaves
+      Pending, sets reserved concurrency when requested, then runs the full read chain.
+      Default timeout 10 minutes.
+    operations:
+      - call: lambda:CreateFunction
+        purpose: Create the function with its code, configuration and tags
+        permissions: [lambda:CreateFunction]
+      - call: iam:PassRole
+        purpose: Pass the execution role named in role to the Lambda service
+        permissions: [iam:PassRole]
+        cross_service: true
+      - call: lambda:GetLayerVersion
+        purpose: Lambda validates each layer version listed in layers using the caller's permissions
+        permissions: [lambda:GetLayerVersion]
+        when: { attr: layers, op: exists }
+      - call: kms:CreateGrant
+        purpose: Lambda uses the caller's permissions to create a grant on the customer managed key in kms_key_arn so it can encrypt environment variables and SnapStart snapshots
+        permissions: [kms:CreateGrant, kms:Encrypt]
+        cross_service: true
+        when: { attr: kms_key_arn, op: exists }
+      - call: ec2:DescribeSecurityGroups
+        purpose: Lambda verifies the subnets and security groups in vpc_config using the caller's permissions
+        permissions: [ec2:DescribeSecurityGroups, ec2:DescribeSubnets, ec2:DescribeVpcs, ec2:GetSecurityGroupsForVpc]
+        cross_service: true
+        when: { attr: vpc_config, op: exists }
+      - call: elasticfilesystem:DescribeMountTargets
+        purpose: Lambda verifies the EFS mount targets behind the access point in file_system_config using the caller's permissions
+        permissions: [elasticfilesystem:DescribeMountTargets]
+        cross_service: true
+        when: { attr: file_system_config, op: exists }
+      - call: s3:GetObject
+        purpose: Lambda fetches the .zip deployment package from the S3 object named by s3_bucket and s3_key using the caller's permissions
+        permissions: [s3:GetObject]
+        cross_service: true
+        when: { attr: s3_bucket, op: exists }
+      - call: s3:GetObjectVersion
+        purpose: Read the specific object version named in s3_object_version
+        permissions: [s3:GetObjectVersion]
+        cross_service: true
+        when: { attr: s3_object_version, op: exists }
+      - call: ecr:BatchGetImage
+        purpose: Lambda pulls the container image in image_uri from Amazon ECR using the caller's permissions
+        permissions: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+        cross_service: true
+        when: { attr: image_uri, op: exists }
+      - call: ecr:SetRepositoryPolicy
+        purpose: Lambda adds its image retrieval statement to the ECR repository policy when the policy does not already grant it
+        permissions: [ecr:GetRepositoryPolicy, ecr:SetRepositoryPolicy]
+        cross_service: true
+        when: { attr: image_uri, op: exists }
+      - call: lambda:GetFunction
+        purpose: Poll the function until it is found and leaves the Pending state
+        permissions: [lambda:GetFunction]
+      - call: lambda:PutFunctionConcurrency
+        purpose: Set reserved concurrency when reserved_concurrent_executions is 0 or higher
+        permissions: [lambda:PutFunctionConcurrency]
+        when: { all: [ { attr: reserved_concurrent_executions, op: exists }, { attr: reserved_concurrent_executions, op: ne, value: -1 } ] }
+      - call: lambda:GetFunctionConcurrency
+        purpose: Read reserved concurrency separately during the post-create read, because a qualified GetFunction omits it
+        permissions: [lambda:GetFunctionConcurrency]
+        when: { attr: qualifier, op: exists }
+      - call: lambda:ListVersionsByFunction
+        purpose: Find the latest published version during the post-create read to populate version, qualified_arn and qualified_invoke_arn
+        permissions: [lambda:ListVersionsByFunction]
+        when: { attr: qualifier, op: absent }
+      - call: lambda:ListTags
+        purpose: Read tags into state after create, because a qualified GetFunction does not return them
+        permissions: [lambda:ListTags]
+        when: { attr: qualifier, op: exists }
+      - call: lambda:GetFunctionCodeSigningConfig
+        purpose: Read the attached code signing configuration for Zip package functions during the post-create read
+        permissions: [lambda:GetFunctionCodeSigningConfig]
+        when: { any: [ { attr: package_type, op: absent }, { attr: package_type, op: eq, value: Zip } ] }
+  read:
+    notes: >-
+      Performed on every refresh and plan for every managed function, regardless of whether it changes.
+      GetFunction returns the function tags for the unqualified function, so ListTags is only needed
+      when qualifier is set. GetFunctionCodeSigningConfig is only called in the aws and aws-us-gov
+      partitions, in Regions where AWS Signer is available, and only for Zip package functions.
+    operations:
+      - call: lambda:GetFunction
+        purpose: Read the function configuration, code location, concurrency and tags
+        permissions: [lambda:GetFunction]
+      - call: kms:Decrypt
+        purpose: Lambda decrypts environment variables protected by the customer managed key in kms_key_arn before returning them, without it GetFunction succeeds but returns a KMS access error instead of the variables
+        permissions: [kms:Decrypt]
+        cross_service: true
+        when: { all: [ { attr: kms_key_arn, op: exists }, { attr: environment, op: exists } ] }
+      - call: lambda:GetFunctionConcurrency
+        purpose: Read reserved concurrency separately, because a qualified GetFunction omits it
+        permissions: [lambda:GetFunctionConcurrency]
+        when: { attr: qualifier, op: exists }
+      - call: lambda:ListVersionsByFunction
+        purpose: Find the latest published version to populate version, qualified_arn and qualified_invoke_arn
+        permissions: [lambda:ListVersionsByFunction]
+        when: { attr: qualifier, op: absent }
+      - call: lambda:ListTags
+        purpose: Read tags separately, because a qualified GetFunction does not return them
+        permissions: [lambda:ListTags]
+        when: { attr: qualifier, op: exists }
+      - call: lambda:GetFunctionCodeSigningConfig
+        purpose: Read the attached code signing configuration for Zip package functions
+        permissions: [lambda:GetFunctionCodeSigningConfig]
+        when: { any: [ { attr: package_type, op: absent }, { attr: package_type, op: eq, value: Zip } ] }
+  update:
+    notes: >-
+      Tag changes are applied first by the provider's tagging layer when the planned tags_all
+      value is fully known, otherwise after the resource update. Configuration and code updates
+      are separate API calls and each is followed by polling GetFunction until LastUpdateStatus is
+      Successful. UpdateFunctionConfiguration is retried for up to 5 minutes on IAM propagation,
+      EC2 throttling and KMS grant errors. The full read chain runs at the end. Default timeout 10 minutes.
+    operations:
+      - call: lambda:UntagResource
+        purpose: Remove tags that were dropped from the configuration
+        permissions: [lambda:UntagResource]
+        when: { attr: tags_all, op: changed }
+      - call: lambda:TagResource
+        purpose: Add or overwrite changed tags
+        permissions: [lambda:TagResource]
+        when: { attr: tags_all, op: changed }
+      - call: lambda:PutFunctionCodeSigningConfig
+        purpose: Attach or switch the code signing configuration
+        permissions: [lambda:PutFunctionCodeSigningConfig]
+        when: { all: [ { attr: code_signing_config_arn, op: changed }, { attr: code_signing_config_arn, op: exists } ] }
+      - call: lambda:DeleteFunctionCodeSigningConfig
+        purpose: Detach the code signing configuration when the argument is dropped
+        permissions: [lambda:DeleteFunctionCodeSigningConfig]
+        when: { all: [ { attr: code_signing_config_arn, op: changed }, { attr: code_signing_config_arn, op: absent } ] }
+      - call: lambda:UpdateFunctionConfiguration
+        purpose: Apply changed configuration such as role, runtime, memory, timeout, environment, layers, VPC, logging, tracing and file system settings
+        permissions: [lambda:UpdateFunctionConfiguration]
+        when:
+          any:
+            - { attr: description, op: changed }
+            - { attr: handler, op: changed }
+            - { attr: runtime, op: changed }
+            - { attr: memory_size, op: changed }
+            - { attr: timeout, op: changed }
+            - { attr: role, op: changed }
+            - { attr: kms_key_arn, op: changed }
+            - { attr: layers, op: changed }
+            - { attr: environment, op: changed }
+            - { attr: ephemeral_storage, op: changed }
+            - { attr: file_system_config, op: changed }
+            - { attr: image_config, op: changed }
+            - { attr: logging_config.log_format, op: changed }
+            - { attr: logging_config.log_group, op: changed }
+            - { attr: logging_config.application_log_level, op: changed }
+            - { attr: logging_config.system_log_level, op: changed }
+            - { attr: dead_letter_config, op: changed }
+            - { attr: durable_config, op: changed }
+            - { attr: snap_start, op: changed }
+            - { attr: tracing_config, op: changed }
+            - { attr: vpc_config.security_group_ids, op: changed }
+            - { attr: vpc_config.subnet_ids, op: changed }
+            - { attr: vpc_config.ipv6_allowed_for_dual_stack, op: changed }
+            - { attr: capacity_provider_config, op: changed }
+            - { attr: publish_to, op: changed }
+      - call: iam:PassRole
+        purpose: Pass the new execution role to the Lambda service
+        permissions: [iam:PassRole]
+        cross_service: true
+        when: { attr: role, op: changed }
+      - call: lambda:GetLayerVersion
+        purpose: Lambda validates each layer version in the new layers list using the caller's permissions
+        permissions: [lambda:GetLayerVersion]
+        when: { all: [ { attr: layers, op: changed }, { attr: layers, op: exists } ] }
+      - call: kms:CreateGrant
+        purpose: Lambda uses the caller's permissions to create or refresh the grant on the customer managed key when the key, the environment or the role changes
+        permissions: [kms:CreateGrant, kms:Encrypt]
+        cross_service: true
+        when: { all: [ { attr: kms_key_arn, op: exists }, { any: [ { attr: kms_key_arn, op: changed }, { attr: environment, op: changed }, { attr: role, op: changed } ] } ] }
+      - call: ec2:DescribeSecurityGroups
+        purpose: Lambda verifies the new subnets and security groups using the caller's permissions
+        permissions: [ec2:DescribeSecurityGroups, ec2:DescribeSubnets, ec2:DescribeVpcs, ec2:GetSecurityGroupsForVpc]
+        cross_service: true
+        when: { all: [ { attr: vpc_config, op: exists }, { any: [ { attr: vpc_config.security_group_ids, op: changed }, { attr: vpc_config.subnet_ids, op: changed }, { attr: vpc_config.ipv6_allowed_for_dual_stack, op: changed } ] } ] }
+      - call: elasticfilesystem:DescribeMountTargets
+        purpose: Lambda verifies the EFS mount targets for the new file system configuration using the caller's permissions
+        permissions: [elasticfilesystem:DescribeMountTargets]
+        cross_service: true
+        when: { all: [ { attr: file_system_config, op: changed }, { attr: file_system_config, op: exists } ] }
+      - call: lambda:GetFunction
+        purpose: Poll until the configuration update reports LastUpdateStatus Successful
+        permissions: [lambda:GetFunction]
+        when:
+          any:
+            - { attr: description, op: changed }
+            - { attr: handler, op: changed }
+            - { attr: runtime, op: changed }
+            - { attr: memory_size, op: changed }
+            - { attr: timeout, op: changed }
+            - { attr: role, op: changed }
+            - { attr: kms_key_arn, op: changed }
+            - { attr: layers, op: changed }
+            - { attr: environment, op: changed }
+            - { attr: ephemeral_storage, op: changed }
+            - { attr: file_system_config, op: changed }
+            - { attr: image_config, op: changed }
+            - { attr: logging_config.log_format, op: changed }
+            - { attr: logging_config.log_group, op: changed }
+            - { attr: logging_config.application_log_level, op: changed }
+            - { attr: logging_config.system_log_level, op: changed }
+            - { attr: dead_letter_config, op: changed }
+            - { attr: durable_config, op: changed }
+            - { attr: snap_start, op: changed }
+            - { attr: tracing_config, op: changed }
+            - { attr: vpc_config.security_group_ids, op: changed }
+            - { attr: vpc_config.subnet_ids, op: changed }
+            - { attr: vpc_config.ipv6_allowed_for_dual_stack, op: changed }
+            - { attr: capacity_provider_config, op: changed }
+            - { attr: publish_to, op: changed }
+      - call: lambda:UpdateFunctionCode
+        purpose: Upload the new deployment package or point the function at a new S3 object or container image
+        permissions: [lambda:UpdateFunctionCode]
+        when:
+          any:
+            - { attr: filename, op: changed }
+            - { attr: code_sha256, op: changed }
+            - { attr: source_code_hash, op: changed }
+            - { attr: s3_bucket, op: changed }
+            - { attr: s3_key, op: changed }
+            - { attr: s3_object_version, op: changed }
+            - { attr: source_kms_key_arn, op: changed }
+            - { attr: image_uri, op: changed }
+            - { attr: architectures, op: changed }
+      - call: s3:GetObject
+        purpose: Lambda fetches the new .zip deployment package from S3 using the caller's permissions
+        permissions: [s3:GetObject]
+        cross_service: true
+        when: { all: [ { attr: s3_bucket, op: exists }, { any: [ { attr: s3_bucket, op: changed }, { attr: s3_key, op: changed }, { attr: s3_object_version, op: changed }, { attr: code_sha256, op: changed }, { attr: source_code_hash, op: changed }, { attr: source_kms_key_arn, op: changed }, { attr: architectures, op: changed } ] } ] }
+      - call: s3:GetObjectVersion
+        purpose: Read the specific object version named in s3_object_version
+        permissions: [s3:GetObjectVersion]
+        cross_service: true
+        when: { all: [ { attr: s3_object_version, op: exists }, { any: [ { attr: s3_bucket, op: changed }, { attr: s3_key, op: changed }, { attr: s3_object_version, op: changed }, { attr: code_sha256, op: changed }, { attr: source_code_hash, op: changed }, { attr: source_kms_key_arn, op: changed }, { attr: architectures, op: changed } ] } ] }
+      - call: ecr:BatchGetImage
+        purpose: Lambda pulls the new container image from Amazon ECR using the caller's permissions
+        permissions: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+        cross_service: true
+        when: { all: [ { attr: image_uri, op: exists }, { any: [ { attr: image_uri, op: changed }, { attr: code_sha256, op: changed }, { attr: source_code_hash, op: changed }, { attr: architectures, op: changed } ] } ] }
+      - call: ecr:SetRepositoryPolicy
+        purpose: Lambda adds its image retrieval statement to the ECR repository policy when it is missing
+        permissions: [ecr:GetRepositoryPolicy, ecr:SetRepositoryPolicy]
+        cross_service: true
+        when: { all: [ { attr: image_uri, op: exists }, { any: [ { attr: image_uri, op: changed }, { attr: code_sha256, op: changed }, { attr: source_code_hash, op: changed }, { attr: architectures, op: changed } ] } ] }
+      - call: lambda:GetFunction
+        purpose: Poll until the code update reports LastUpdateStatus Successful
+        permissions: [lambda:GetFunction]
+        when:
+          any:
+            - { attr: filename, op: changed }
+            - { attr: code_sha256, op: changed }
+            - { attr: source_code_hash, op: changed }
+            - { attr: s3_bucket, op: changed }
+            - { attr: s3_key, op: changed }
+            - { attr: s3_object_version, op: changed }
+            - { attr: source_kms_key_arn, op: changed }
+            - { attr: image_uri, op: changed }
+            - { attr: architectures, op: changed }
+      - call: lambda:PutFunctionConcurrency
+        purpose: Change reserved concurrency to the new value of 0 or higher
+        permissions: [lambda:PutFunctionConcurrency]
+        when: { all: [ { attr: reserved_concurrent_executions, op: changed }, { attr: reserved_concurrent_executions, op: ne, value: -1 } ] }
+      - call: lambda:DeleteFunctionConcurrency
+        purpose: Remove reserved concurrency when reserved_concurrent_executions returns to -1
+        permissions: [lambda:DeleteFunctionConcurrency]
+        when: { all: [ { attr: reserved_concurrent_executions, op: changed }, { attr: reserved_concurrent_executions, op: eq, value: -1 } ] }
+      - call: lambda:PublishVersion
+        purpose: Publish a new immutable version after a code or configuration change when publish is true
+        permissions: [lambda:PublishVersion]
+        when:
+          all:
+            - { attr: publish, op: truthy }
+            - any:
+                - { attr: publish, op: changed }
+                - { attr: filename, op: changed }
+                - { attr: code_sha256, op: changed }
+                - { attr: source_code_hash, op: changed }
+                - { attr: s3_bucket, op: changed }
+                - { attr: s3_key, op: changed }
+                - { attr: s3_object_version, op: changed }
+                - { attr: source_kms_key_arn, op: changed }
+                - { attr: image_uri, op: changed }
+                - { attr: architectures, op: changed }
+                - { attr: description, op: changed }
+                - { attr: handler, op: changed }
+                - { attr: runtime, op: changed }
+                - { attr: memory_size, op: changed }
+                - { attr: timeout, op: changed }
+                - { attr: role, op: changed }
+                - { attr: kms_key_arn, op: changed }
+                - { attr: layers, op: changed }
+                - { attr: environment, op: changed }
+                - { attr: ephemeral_storage, op: changed }
+                - { attr: file_system_config, op: changed }
+                - { attr: image_config, op: changed }
+                - { attr: logging_config.log_format, op: changed }
+                - { attr: logging_config.log_group, op: changed }
+                - { attr: logging_config.application_log_level, op: changed }
+                - { attr: logging_config.system_log_level, op: changed }
+                - { attr: dead_letter_config, op: changed }
+                - { attr: durable_config, op: changed }
+                - { attr: snap_start, op: changed }
+                - { attr: tracing_config, op: changed }
+                - { attr: vpc_config.security_group_ids, op: changed }
+                - { attr: vpc_config.subnet_ids, op: changed }
+                - { attr: vpc_config.ipv6_allowed_for_dual_stack, op: changed }
+                - { attr: capacity_provider_config, op: changed }
+                - { attr: publish_to, op: changed }
+      - call: lambda:GetFunctionConfiguration
+        purpose: Poll the newly published version until its LastUpdateStatus is Successful, runs only after PublishVersion
+        permissions: [lambda:GetFunctionConfiguration]
+        when:
+          all:
+            - { attr: publish, op: truthy }
+            - any:
+                - { attr: publish, op: changed }
+                - { attr: filename, op: changed }
+                - { attr: code_sha256, op: changed }
+                - { attr: source_code_hash, op: changed }
+                - { attr: s3_bucket, op: changed }
+                - { attr: s3_key, op: changed }
+                - { attr: s3_object_version, op: changed }
+                - { attr: source_kms_key_arn, op: changed }
+                - { attr: image_uri, op: changed }
+                - { attr: architectures, op: changed }
+                - { attr: description, op: changed }
+                - { attr: handler, op: changed }
+                - { attr: runtime, op: changed }
+                - { attr: memory_size, op: changed }
+                - { attr: timeout, op: changed }
+                - { attr: role, op: changed }
+                - { attr: kms_key_arn, op: changed }
+                - { attr: layers, op: changed }
+                - { attr: environment, op: changed }
+                - { attr: ephemeral_storage, op: changed }
+                - { attr: file_system_config, op: changed }
+                - { attr: image_config, op: changed }
+                - { attr: logging_config.log_format, op: changed }
+                - { attr: logging_config.log_group, op: changed }
+                - { attr: logging_config.application_log_level, op: changed }
+                - { attr: logging_config.system_log_level, op: changed }
+                - { attr: dead_letter_config, op: changed }
+                - { attr: durable_config, op: changed }
+                - { attr: snap_start, op: changed }
+                - { attr: tracing_config, op: changed }
+                - { attr: vpc_config.security_group_ids, op: changed }
+                - { attr: vpc_config.subnet_ids, op: changed }
+                - { attr: vpc_config.ipv6_allowed_for_dual_stack, op: changed }
+                - { attr: capacity_provider_config, op: changed }
+                - { attr: publish_to, op: changed }
+      - call: lambda:GetFunction
+        purpose: Re-read the function configuration, code location, concurrency and tags at the end of the update
+        permissions: [lambda:GetFunction]
+      - call: lambda:GetFunctionConcurrency
+        purpose: Re-read reserved concurrency separately, because a qualified GetFunction omits it
+        permissions: [lambda:GetFunctionConcurrency]
+        when: { attr: qualifier, op: exists }
+      - call: lambda:ListVersionsByFunction
+        purpose: Find the latest published version to refresh version, qualified_arn and qualified_invoke_arn
+        permissions: [lambda:ListVersionsByFunction]
+        when: { attr: qualifier, op: absent }
+      - call: lambda:ListTags
+        purpose: Re-read tags when qualifier is set (a qualified GetFunction does not return them) or when the planned tags_all value was not fully known at plan time
+        permissions: [lambda:ListTags]
+        when: { any: [ { attr: qualifier, op: exists }, { attr: tags_all, op: changed } ] }
+      - call: lambda:GetFunctionCodeSigningConfig
+        purpose: Re-read the attached code signing configuration for Zip package functions
+        permissions: [lambda:GetFunctionCodeSigningConfig]
+        when: { any: [ { attr: package_type, op: absent }, { attr: package_type, op: eq, value: Zip } ] }
+  delete:
+    notes: >-
+      Nothing is called when skip_destroy is true. Default timeout 10 minutes. ENIs created for
+      vpc_config are released by the Lambda service using the execution role, not by the caller.
+      The security group swap only runs when vpc_config.security_group_ids is non-empty.
+    operations:
+      - call: ec2:DescribeSecurityGroups
+        purpose: Look up the VPC default security group to use as the replacement when replacement_security_group_ids is not set
+        permissions: [ec2:DescribeSecurityGroups]
+        cross_service: true
+        when: { all: [ { attr: skip_destroy, op: falsy }, { attr: replace_security_groups_on_destroy, op: truthy }, { attr: replacement_security_group_ids, op: absent }, { attr: vpc_config.security_group_ids, op: exists } ] }
+      - call: lambda:UpdateFunctionConfiguration
+        purpose: Swap the function's security groups for the replacement set so the original groups are freed from the function's network interfaces before deletion
+        permissions: [lambda:UpdateFunctionConfiguration]
+        when: { all: [ { attr: skip_destroy, op: falsy }, { attr: replace_security_groups_on_destroy, op: truthy }, { attr: vpc_config.security_group_ids, op: exists } ] }
+      - call: lambda:GetFunction
+        purpose: Poll until the security group swap reports LastUpdateStatus Successful
+        permissions: [lambda:GetFunction]
+        when: { all: [ { attr: skip_destroy, op: falsy }, { attr: replace_security_groups_on_destroy, op: truthy }, { attr: vpc_config.security_group_ids, op: exists } ] }
+      - call: lambda:ListDurableExecutionsByFunction
+        purpose: Enumerate running durable executions that must be stopped before the function can be deleted
+        permissions: [lambda:ListDurableExecutionsByFunction]
+        when: { all: [ { attr: skip_destroy, op: falsy }, { attr: durable_config, op: exists } ] }
+      - call: lambda:StopDurableExecution
+        purpose: Stop every running durable execution of the function
+        permissions: [lambda:StopDurableExecution]
+        destructive: true
+        when: { all: [ { attr: skip_destroy, op: falsy }, { attr: durable_config, op: exists } ] }
+      - call: lambda:GetDurableExecution
+        purpose: Poll each stopped execution until its status is Stopped
+        permissions: [lambda:GetDurableExecution]
+        when: { all: [ { attr: skip_destroy, op: falsy }, { attr: durable_config, op: exists } ] }
+      - call: lambda:DeleteFunction
+        purpose: Delete the function and all of its published versions
+        permissions: [lambda:DeleteFunction]
+        destructive: true
+        when: { attr: skip_destroy, op: falsy }
+      - call: lambda:GetFunction
+        purpose: Poll until the function no longer exists
+        permissions: [lambda:GetFunction]
+        when: { attr: skip_destroy, op: falsy }
+  import:
+    notes: >-
+      Import is by function_name (or the identity block). No API call is made to resolve the
+      identifier, the provider then runs the read chain without a qualifier, so tags come from
+      GetFunction and ListTags is not called. GetFunctionCodeSigningConfig is skipped for Image
+      package functions and outside the aws and aws-us-gov partitions.
+    operations:
+      - call: lambda:GetFunction
+        purpose: Verify the function exists and read its configuration and tags into state
+        permissions: [lambda:GetFunction]
+      - call: lambda:ListVersionsByFunction
+        purpose: Find the latest published version for the version and qualified ARN attributes
+        permissions: [lambda:ListVersionsByFunction]
+      - call: lambda:GetFunctionCodeSigningConfig
+        purpose: Read the attached code signing configuration for Zip package functions
+        permissions: [lambda:GetFunctionCodeSigningConfig]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [iam:PassRole, lambda:CreateFunction, lambda:UpdateFunctionConfiguration, kms:CreateGrant, kms:Encrypt, kms:Decrypt, ecr:SetRepositoryPolicy, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, s3:GetObject, s3:GetObjectVersion, lambda:StopDurableExecution]
+  notes: >-
+    iam:PassRole combined with lambda:CreateFunction or lambda:UpdateFunctionConfiguration lets the
+    caller run arbitrary code under any role it is allowed to pass, which is a well known privilege
+    escalation path, so the PassRole resource should be scoped to the intended execution roles.
+    kms:CreateGrant gives the Lambda service lasting use of the customer managed key and kms:Decrypt
+    exposes environment variable values to the caller. ecr:SetRepositoryPolicy changes who may pull
+    the image. s3:GetObject and the ECR read permissions give the caller access to the deployment
+    artefacts. Deleting the function also deletes all published versions and stops running durable
+    executions.
+provenance:
+  method: documentation
+  sources:
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/website/docs/r/lambda_function.html.markdown
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/lambda/function.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/lambda/consts.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/lambda/tags_gen.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/provider/sdkv2/tags_interceptor.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/find.go
+    - https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/ec2/exports.go
+    - https://registry.terraform.io/v1/providers/hashicorp/aws
+    - https://servicereference.us-east-1.amazonaws.com/v1/lambda/lambda.json
+    - https://servicereference.us-east-1.amazonaws.com/v1/ec2/ec2.json
+    - https://servicereference.us-east-1.amazonaws.com/v1/ecr/ecr.json
+    - https://servicereference.us-east-1.amazonaws.com/v1/elasticfilesystem/elasticfilesystem.json
+    - https://servicereference.us-east-1.amazonaws.com/v1/kms/kms.json
+    - https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json
+    - https://servicereference.us-east-1.amazonaws.com/v1/iam/iam.json
+    - https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/encrypt-zip-package.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/images-create.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/configuration-filesystem-efs.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/adding-layers.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/configuration-self-managed-storage.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/configuration-codesigning.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/durable-encryption.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/snapstart-security.html
+    - https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-deployment.html
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/aws/resource/lambda/aws_lambda_function.json
+    - https://github.com/iann0036/iam-dataset/blob/main/aws/iam_definition.json
+    - https://github.com/iann0036/iam-dataset/blob/main/aws/map.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

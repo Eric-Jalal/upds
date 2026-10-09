@@ -1,0 +1,212 @@
+upds: "1.0"
+resource: gcp/storage/bucket
+platform: gcp
+permission_model: gcp-iam
+aliases:
+  terraform: [google_storage_bucket]
+  opentofu: [google_storage_bucket]
+  pulumi: ["gcp:storage/bucket:Bucket"]
+  crossplane: ["storage.gcp.upbound.io/Bucket"]
+provider:
+  name: hashicorp/google
+  iac: terraform
+  source: registry.terraform.io/hashicorp/google
+  versions: ">= 7.0, < 9.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, location, project, enable_object_retention, custom_placement_config.data_locations, hierarchical_namespace, retention_policy.is_locked]
+  data_loss_on_replace: true
+  notes: >-
+    Bucket names are globally unique and cannot be renamed or moved between locations or
+    projects, so changing name, location or project destroys and recreates the bucket.
+    enable_object_retention, custom_placement_config.data_locations and hierarchical_namespace
+    are ForceNew in the schema. retention_policy.is_locked is a replace trigger in one direction
+    only: a CustomizeDiff (ForceNewIfChange with isPolicyLocked) forces a new bucket when it goes
+    from true to false, because a locked retention policy cannot be unlocked. Objects are not
+    migrated on replace. The destroy step fails while objects or Anywhere Caches remain unless
+    force_destroy is true, in which case every object version is deleted and every running or
+    paused Anywhere Cache is disabled first. A locked retention policy blocks deletion until every
+    object has passed its retention period. All other arguments are patched in place through a
+    single buckets.patch call. deletion_policy is client-side only: PREVENT makes destroy fail
+    before any API call, ABANDON removes the bucket from state without deleting it.
+actions:
+  create:
+    notes: >-
+      One buckets.insert carries the whole configuration (location, storage class, labels,
+      iamConfiguration, lifecycle rules, versioning, autoclass, website, retention period, CORS,
+      logging, encryption, requester pays, custom placement, RPO, soft delete policy, hierarchical
+      namespace and IP filter). The provider then polls buckets.get until the bucket is readable,
+      locks the retention policy if requested, and finally runs the normal read, which is where
+      the cross-service Compute lookup happens when no project is configured.
+    operations:
+      - call: storage.buckets.insert
+        purpose: Create the bucket with its location, storage class, labels, IAM configuration and all inline settings in one request
+        permissions: [storage.buckets.create]
+      - call: storage.buckets.insert
+        purpose: Permanently enable object retention on the new bucket (enableObjectRetention query parameter on the same insert)
+        permissions: [storage.buckets.enableObjectRetention]
+        when: { attr: enable_object_retention, op: truthy }
+      - call: storage.buckets.insert
+        purpose: Apply bucket IP filtering rules as part of the same insert request
+        permissions: [storage.buckets.setIpFilter]
+        when: { attr: ip_filter, op: exists }
+      - call: storage.buckets.get
+        purpose: Poll until the new bucket is readable (eventual consistency)
+        permissions: [storage.buckets.get]
+      - call: storage.buckets.lockRetentionPolicy
+        purpose: Irreversibly lock the retention policy right after creation
+        permissions: [storage.buckets.update]
+        when: { attr: retention_policy.is_locked, op: truthy }
+      - call: storage.buckets.get
+        purpose: Read the bucket back to populate state (the normal read runs at the end of create)
+        permissions: [storage.buckets.get]
+      - call: storage.buckets.get
+        purpose: Return the IP filtering rules as part of the bucket metadata read back after creation
+        permissions: [storage.buckets.getIpFilter]
+        when: { attr: ip_filter, op: exists }
+      - call: compute.projects.get
+        purpose: Resolve the project ID from the project number returned by the bucket API when no project is configured on the resource (failure is logged and falls back to the provider project)
+        permissions: [compute.projects.get]
+        cross_service: true
+        when: { attr: project, op: absent }
+  read:
+    notes: >-
+      Performed on every refresh, plan and apply for every managed bucket. The provider issues a
+      single buckets.get with the default (noAcl) projection, so no ACL or IAM policy permissions
+      are needed and no object, notification or Anywhere Cache listing happens. The Compute API
+      lookup only happens while the project attribute is still empty in state (first read after
+      a create without project, or import by bare bucket name) and its failure is logged, not
+      fatal.
+    operations:
+      - call: storage.buckets.get
+        purpose: Read all bucket metadata (location, storage class, lifecycle, versioning, autoclass, labels, encryption, retention, soft delete, hierarchical namespace, IAM configuration, IP filter, etc.)
+        permissions: [storage.buckets.get]
+      - call: storage.buckets.get
+        purpose: Return the IP filtering rules as part of the bucket metadata
+        permissions: [storage.buckets.getIpFilter]
+        when: { attr: ip_filter, op: exists }
+      - call: compute.projects.get
+        purpose: Resolve the project ID from the project number returned by the bucket API when no project is set on the resource
+        permissions: [compute.projects.get]
+        cross_service: true
+        when: { attr: project, op: absent }
+  update:
+    notes: >-
+      Every in-place change goes through one buckets.patch call that carries only the changed
+      fields, followed by a buckets.get consistency poll and, if is_locked just became true, a
+      lockRetentionPolicy call. Autoclass, CORS, logging, encryption, retention policy, RPO and
+      labels are cleared by sending null fields in the same patch. Dropping ip_filter or
+      soft_delete_policy from the configuration sends nothing for that field. When the only
+      change is to the client-side deletion_policy argument the provider skips the patch and runs
+      the normal read instead (buckets.get, plus the Compute lookup if project is empty).
+    operations:
+      - call: storage.buckets.patch
+        purpose: Patch changed bucket metadata (lifecycle rules, versioning, autoclass, website, CORS, logging, encryption, labels, storage class, requester pays, retention policy, soft delete policy, RPO, default event-based hold, IAM configuration, IP filter)
+        permissions: [storage.buckets.update]
+      - call: storage.buckets.patch
+        purpose: Change the public access prevention setting inside iamConfiguration
+        permissions: [storage.buckets.setIamPolicy]
+        when: { attr: public_access_prevention, op: changed }
+      - call: storage.buckets.patch
+        purpose: Change bucket IP filtering rules (only sent while an ip_filter block is configured)
+        permissions: [storage.buckets.setIpFilter]
+        when: { all: [ { attr: ip_filter, op: changed }, { attr: ip_filter, op: exists } ] }
+      - call: storage.buckets.get
+        purpose: Poll until the patched bucket is readable (eventual consistency), or perform the plain read when only deletion_policy changed
+        permissions: [storage.buckets.get]
+      - call: storage.buckets.get
+        purpose: Return the IP filtering rules as part of the post-update read
+        permissions: [storage.buckets.getIpFilter]
+        when: { attr: ip_filter, op: exists }
+      - call: storage.buckets.lockRetentionPolicy
+        purpose: Irreversibly lock the retention policy when is_locked flips to true
+        permissions: [storage.buckets.update]
+        when: { all: [ { attr: retention_policy.is_locked, op: changed }, { attr: retention_policy.is_locked, op: truthy } ] }
+  delete:
+    notes: >-
+      Skipped entirely when deletion_policy is PREVENT (destroy fails) or ABANDON (bucket is
+      dropped from state). The Anywhere Cache listing and the object listing (versions=true,
+      paginated) are always attempted, even without force_destroy, to decide whether the bucket
+      is empty. Their failures are tolerated and the bucket delete is still attempted, so missing
+      storage.anywhereCaches.list or storage.objects.list only degrades error messages. If
+      retention_policy.is_locked is true and any listed object has not reached its retention
+      expiration the destroy aborts before any object is deleted. Object deletes run in a worker
+      pool and 404/410 responses are ignored. Bucket delete retries on 429 for up to one minute.
+    operations:
+      - call: storage.anywhereCaches.list
+        purpose: List Anywhere Caches attached to the bucket to decide whether they block deletion (errors ignored)
+        permissions: [storage.anywhereCaches.list]
+        when: { not: { attr: deletion_policy, op: in, value: [PREVENT, ABANDON] } }
+      - call: storage.objects.list
+        purpose: List every object and noncurrent version (versions=true, paginated) to decide whether the bucket is empty
+        permissions: [storage.objects.list]
+        when: { not: { attr: deletion_policy, op: in, value: [PREVENT, ABANDON] } }
+      - call: storage.anywhereCaches.disable
+        purpose: Disable every running or paused Anywhere Cache and poll the list until none remain (force_destroy)
+        permissions: [storage.anywhereCaches.disable, storage.anywhereCaches.list]
+        destructive: true
+        when: { all: [ { attr: force_destroy, op: truthy }, { not: { attr: deletion_policy, op: in, value: [PREVENT, ABANDON] } } ] }
+      - call: storage.objects.delete
+        purpose: Delete every object generation in the bucket in parallel (force_destroy)
+        permissions: [storage.objects.delete]
+        destructive: true
+        when: { all: [ { attr: force_destroy, op: truthy }, { not: { attr: deletion_policy, op: in, value: [PREVENT, ABANDON] } } ] }
+      - call: storage.buckets.delete
+        purpose: Delete the (empty) bucket, retrying on 429
+        permissions: [storage.buckets.delete]
+        destructive: true
+        when: { not: { attr: deletion_policy, op: in, value: [PREVENT, ABANDON] } }
+  import:
+    notes: >-
+      Import accepts "{{bucket}}" or "{{project_id}}/{{bucket}}" (or an identity block with name
+      and optional project). The importer itself makes no API call, sets force_destroy to false,
+      and then the normal read runs. The Compute lookup only happens for the bare-name form when
+      no project is configured on the resource or provider.
+    operations:
+      - call: storage.buckets.get
+        purpose: Read the bucket to populate state
+        permissions: [storage.buckets.get]
+      - call: storage.buckets.get
+        purpose: Return the IP filtering rules as part of the bucket metadata
+        permissions: [storage.buckets.getIpFilter]
+        when: { attr: ip_filter, op: exists }
+      - call: compute.projects.get
+        purpose: Resolve the project ID from the bucket's project number when the import ID carries no project and none is configured
+        permissions: [compute.projects.get]
+        cross_service: true
+        when: { attr: project, op: absent }
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [storage.buckets.setIamPolicy, storage.buckets.setIpFilter, storage.buckets.update, storage.objects.list, storage.objects.delete, storage.anywhereCaches.disable]
+  notes: >-
+    storage.buckets.setIamPolicy is needed to flip public access prevention and can therefore
+    open or close public exposure of every object. storage.buckets.update also covers
+    lockRetentionPolicy, which is irreversible, and uniform bucket-level access, which changes
+    how object ACLs are enforced. storage.buckets.setIpFilter controls which networks can reach
+    the bucket at all. force_destroy deletes all object versions and disables Anywhere Caches
+    with no recovery path beyond the soft delete window. storage.objects.list exposes object
+    names and metadata for the whole bucket. compute.projects.get is a cross-service read used
+    only to resolve the project ID.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/website/docs/r/storage_bucket.html.markdown
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/services/storage/resource_storage_bucket.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/google/tpgresource/utils.go
+    - https://github.com/hashicorp/terraform-provider-google/blob/main/CHANGELOG.md
+    - https://registry.terraform.io/v1/providers/hashicorp/google
+    - https://docs.cloud.google.com/storage/docs/access-control/iam-permissions
+    - https://docs.cloud.google.com/storage/docs/json_api/v1/buckets
+    - https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/insert
+    - https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/get
+    - https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/patch
+    - https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/delete
+    - https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/lockRetentionPolicy
+    - https://docs.cloud.google.com/storage/docs/json_api/v1/objects/list
+    - https://docs.cloud.google.com/storage/docs/json_api/v1/objects/delete
+    - https://storage.googleapis.com/$discovery/rest?version=v1
+    - https://docs.cloud.google.com/compute/docs/reference/rest/v1/projects/get
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/google/resource/storage/google_storage_bucket.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers
