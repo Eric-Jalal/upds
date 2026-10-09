@@ -1523,14 +1523,14 @@
   "summary": {
    "obs_ops": 43,
    "pred_ops": 48,
-   "tp_ops": 42,
+   "tp_ops": 43,
    "obs_perms": 43,
    "pred_perms": 49,
-   "tp_perms": 42,
-   "op_precision": 0.875,
-   "op_recall": 0.977,
-   "perm_precision": 0.857,
-   "perm_recall": 0.977
+   "tp_perms": 43,
+   "op_precision": 0.896,
+   "op_recall": 1.0,
+   "perm_precision": 0.878,
+   "perm_recall": 1.0
   },
   "per_type": [
    {
@@ -1539,18 +1539,14 @@
      "delete"
     ],
     "observed_ops": 6,
-    "declared_ops": 5,
+    "declared_ops": 6,
     "op_precision": 1.0,
-    "op_recall": 0.83,
+    "op_recall": 1.0,
     "perm_precision": 1.0,
-    "perm_recall": 0.83,
-    "observed_not_declared": [
-     "kms:DescribeKey"
-    ],
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
     "declared_not_observed": [],
-    "actions_not_declared": [
-     "kms:DescribeKey"
-    ],
+    "actions_not_declared": [],
     "declared_actions_not_needed": []
    },
    {
@@ -1595,19 +1591,15 @@
      "delete"
     ],
     "observed_ops": 4,
-    "declared_ops": 5,
-    "op_precision": 0.8,
+    "declared_ops": 4,
+    "op_precision": 1.0,
     "op_recall": 1.0,
-    "perm_precision": 0.8,
+    "perm_precision": 1.0,
     "perm_recall": 1.0,
     "observed_not_declared": [],
-    "declared_not_observed": [
-     "kms:Decrypt"
-    ],
+    "declared_not_observed": [],
     "actions_not_declared": [],
-    "declared_actions_not_needed": [
-     "kms:Decrypt"
-    ]
+    "declared_actions_not_needed": []
    },
    {
     "type": "aws_s3_bucket",
@@ -1689,14 +1681,13 @@
      "dynamodb:DescribeContinuousBackups",
      "dynamodb:DescribeTable",
      "dynamodb:DescribeTimeToLive",
-     "dynamodb:ListTagsOfResource"
-    ],
-    "observed_not_predicted": [
+     "dynamodb:ListTagsOfResource",
      "kms:DescribeKey"
     ],
+    "observed_not_predicted": [],
     "predicted_not_observed": [],
     "op_precision": 1.0,
-    "op_recall": 0.8,
+    "op_recall": 1.0,
     "observed_actions": [
      "dynamodb:DescribeContinuousBackups",
      "dynamodb:DescribeTable",
@@ -1708,14 +1699,13 @@
      "dynamodb:DescribeContinuousBackups",
      "dynamodb:DescribeTable",
      "dynamodb:DescribeTimeToLive",
-     "dynamodb:ListTagsOfResource"
-    ],
-    "actions_not_declared": [
+     "dynamodb:ListTagsOfResource",
      "kms:DescribeKey"
     ],
+    "actions_not_declared": [],
     "declared_not_needed": [],
     "perm_precision": 1.0,
-    "perm_recall": 0.8
+    "perm_recall": 1.0
    },
    {
     "type": "aws_dynamodb_table",
@@ -1914,16 +1904,13 @@
      "lambda:ListVersionsByFunction"
     ],
     "predicted_ops": [
-     "kms:Decrypt",
      "lambda:GetFunction",
      "lambda:GetFunctionCodeSigningConfig",
      "lambda:ListVersionsByFunction"
     ],
     "observed_not_predicted": [],
-    "predicted_not_observed": [
-     "kms:Decrypt"
-    ],
-    "op_precision": 0.75,
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
     "op_recall": 1.0,
     "observed_actions": [
      "lambda:GetFunction",
@@ -1931,16 +1918,13 @@
      "lambda:ListVersionsByFunction"
     ],
     "predicted_actions": [
-     "kms:Decrypt",
      "lambda:GetFunction",
      "lambda:GetFunctionCodeSigningConfig",
      "lambda:ListVersionsByFunction"
     ],
     "actions_not_declared": [],
-    "declared_not_needed": [
-     "kms:Decrypt"
-    ],
-    "perm_precision": 0.75,
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
     "perm_recall": 1.0
    },
    {

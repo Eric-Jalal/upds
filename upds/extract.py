@@ -118,9 +118,13 @@ def extract(changes: list[Change], registry: Registry) -> Report:
         resource_service = own_service(m.resource)
         for action in ch.actions:
             for op in m.operations(action):
-                cfg = ch.after if action != "delete" else (ch.before if ch.before is not None else ch.after)
-                result = evaluate(op.get("when"), cfg, ch.after_unknown if action != "delete" else None, ch.before,
-                                  ch.configured if action != "delete" else None)
+                # Conditions are evaluated on the planned configuration. A resource being destroyed has
+                # no planned configuration, so its delete and refresh-read conditions use the prior state.
+                destroying = ch.after is None
+                cfg = ch.before if (action == "delete" or destroying) else ch.after
+                result = evaluate(op.get("when"), cfg,
+                                  None if (action == "delete" or destroying) else ch.after_unknown, ch.before,
+                                  None if (action == "delete" or destroying) else ch.configured)
                 if result is False:
                     continue
                 condition = "always" if op.get("when") is None else ("met" if result else "unknown")
