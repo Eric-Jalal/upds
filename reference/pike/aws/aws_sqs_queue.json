@@ -1,0 +1,23 @@
+[
+  {
+    "apply": [
+      "sqs:CreateQueue",
+      "sqs:GetQueueAttributes",
+      "sqs:ListQueueTags",
+      "sqs:DeleteQueue",
+      "sqs:SetQueueAttributes",
+      "sqs:GetQueueUrl"
+    ],
+    "attributes": {
+      "tags": [
+        "sqs:TagQueue",
+        "sqs:UntagQueue"
+      ]
+    },
+    "destroy": [
+      "sqs:DeleteQueue"
+    ],
+    "modify": [],
+    "plan": []
+  }
+]

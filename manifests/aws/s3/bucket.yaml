@@ -1,0 +1,250 @@
+upds: "1.0"
+resource: aws/s3/bucket
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_s3_bucket]
+  opentofu: [aws_s3_bucket]
+  pulumi: ["aws:s3/bucket:Bucket", "aws:s3/bucketV2:BucketV2"]
+  cloudformation: ["AWS::S3::Bucket"]
+  cdk: ["AWS::S3::Bucket"]
+  crossplane: ["s3.aws.upbound.io/Bucket"]
+provider:
+  name: hashicorp/aws
+  iac: terraform
+  source: registry.terraform.io/hashicorp/aws
+  versions: ">= 5.0, < 6.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [bucket, bucket_prefix, object_lock_enabled]
+  data_loss_on_replace: true
+  notes: >-
+    Renaming a bucket is impossible in S3; a name change destroys and recreates the
+    bucket. Objects are not migrated unless force_destroy is set, in which case they are deleted.
+actions:
+  create:
+    operations:
+      - call: s3:CreateBucket
+        purpose: Create the bucket
+        permissions: [s3:CreateBucket]
+      - call: s3:PutBucketTagging
+        purpose: Apply resource tags
+        permissions: [s3:PutBucketTagging]
+        when: { any: [ { attr: tags, op: exists }, { attr: tags_all, op: exists } ] }
+      - call: s3:PutBucketObjectLockConfiguration
+        purpose: Enable Object Lock at creation
+        permissions: [s3:PutBucketObjectLockConfiguration]
+        when: { attr: object_lock_enabled, op: truthy }
+      - call: s3:PutBucketAcl
+        purpose: Apply canned ACL / grants (deprecated inline argument)
+        permissions: [s3:PutBucketAcl]
+        when: { any: [ { attr: acl, op: exists }, { attr: grant, op: exists } ] }
+      - call: s3:PutBucketPolicy
+        purpose: Attach bucket policy (deprecated inline argument)
+        permissions: [s3:PutBucketPolicy]
+        when: { attr: policy, op: exists }
+      - call: s3:PutBucketVersioning
+        purpose: Configure versioning (deprecated inline argument)
+        permissions: [s3:PutBucketVersioning]
+        when: { attr: versioning, op: exists }
+      - call: s3:PutEncryptionConfiguration
+        purpose: Configure default encryption (deprecated inline argument)
+        permissions: [s3:PutEncryptionConfiguration]
+        when: { attr: server_side_encryption_configuration, op: exists }
+      - call: s3:PutBucketCORS
+        purpose: Configure CORS rules (deprecated inline argument)
+        permissions: [s3:PutBucketCORS]
+        when: { attr: cors_rule, op: exists }
+      - call: s3:PutLifecycleConfiguration
+        purpose: Configure lifecycle rules (deprecated inline argument)
+        permissions: [s3:PutLifecycleConfiguration]
+        when: { attr: lifecycle_rule, op: exists }
+      - call: s3:PutBucketLogging
+        purpose: Configure access logging to a target bucket (deprecated inline argument)
+        permissions: [s3:PutBucketLogging]
+        when: { attr: logging, op: exists }
+      - call: s3:PutBucketWebsite
+        purpose: Configure static website hosting (deprecated inline argument)
+        permissions: [s3:PutBucketWebsite]
+        when: { attr: website, op: exists }
+      - call: s3:PutAccelerateConfiguration
+        purpose: Configure transfer acceleration (deprecated inline argument)
+        permissions: [s3:PutAccelerateConfiguration]
+        when: { attr: acceleration_status, op: exists }
+      - call: s3:PutBucketRequestPayment
+        purpose: Configure requester-pays (deprecated inline argument)
+        permissions: [s3:PutBucketRequestPayment]
+        when: { attr: request_payer, op: exists }
+      - call: s3:PutReplicationConfiguration
+        purpose: Configure cross-region/account replication (deprecated inline argument)
+        permissions: [s3:PutReplicationConfiguration]
+        when: { attr: replication_configuration, op: exists }
+      - call: iam:PassRole
+        purpose: Pass the replication IAM role to S3
+        permissions: [iam:PassRole]
+        cross_service: true
+        when: { attr: replication_configuration, op: exists }
+  read:
+    notes: Performed on every refresh/plan for every managed bucket, regardless of whether it changes.
+    operations:
+      - call: s3:HeadBucket
+        purpose: Confirm the bucket exists and is reachable
+        permissions: [s3:ListBucket]
+      - call: s3:GetBucketLocation
+        purpose: Determine the bucket region
+        permissions: [s3:GetBucketLocation]
+      - call: s3:GetBucketTagging
+        purpose: Read tags
+        permissions: [s3:GetBucketTagging]
+      - call: s3:GetBucketAcl
+        purpose: Read ACL/grants
+        permissions: [s3:GetBucketAcl]
+      - call: s3:GetBucketPolicy
+        purpose: Read bucket policy
+        permissions: [s3:GetBucketPolicy]
+      - call: s3:GetBucketVersioning
+        purpose: Read versioning state
+        permissions: [s3:GetBucketVersioning]
+      - call: s3:GetEncryptionConfiguration
+        purpose: Read default encryption
+        permissions: [s3:GetEncryptionConfiguration]
+      - call: s3:GetBucketCORS
+        purpose: Read CORS rules
+        permissions: [s3:GetBucketCORS]
+      - call: s3:GetLifecycleConfiguration
+        purpose: Read lifecycle rules
+        permissions: [s3:GetLifecycleConfiguration]
+      - call: s3:GetBucketLogging
+        purpose: Read logging configuration
+        permissions: [s3:GetBucketLogging]
+      - call: s3:GetBucketWebsite
+        purpose: Read website configuration
+        permissions: [s3:GetBucketWebsite]
+      - call: s3:GetAccelerateConfiguration
+        purpose: Read transfer acceleration state
+        permissions: [s3:GetAccelerateConfiguration]
+      - call: s3:GetBucketRequestPayment
+        purpose: Read requester-pays setting
+        permissions: [s3:GetBucketRequestPayment]
+      - call: s3:GetReplicationConfiguration
+        purpose: Read replication configuration
+        permissions: [s3:GetReplicationConfiguration]
+      - call: s3:GetBucketObjectLockConfiguration
+        purpose: Read Object Lock configuration
+        permissions: [s3:GetBucketObjectLockConfiguration]
+  update:
+    operations:
+      - call: s3:PutBucketTagging
+        purpose: Update tags
+        permissions: [s3:PutBucketTagging]
+        when: { any: [ { attr: tags, op: changed }, { attr: tags_all, op: changed } ] }
+      - call: s3:PutBucketAcl
+        purpose: Update ACL/grants
+        permissions: [s3:PutBucketAcl]
+        when: { any: [ { attr: acl, op: changed }, { attr: grant, op: changed } ] }
+      - call: s3:PutBucketPolicy
+        purpose: Replace bucket policy
+        permissions: [s3:PutBucketPolicy]
+        when: { all: [ { attr: policy, op: changed }, { attr: policy, op: exists } ] }
+      - call: s3:DeleteBucketPolicy
+        purpose: Remove bucket policy when the argument is dropped
+        permissions: [s3:DeleteBucketPolicy]
+        when: { all: [ { attr: policy, op: changed }, { attr: policy, op: absent } ] }
+      - call: s3:PutBucketVersioning
+        purpose: Change versioning state
+        permissions: [s3:PutBucketVersioning]
+        when: { attr: versioning, op: changed }
+      - call: s3:PutEncryptionConfiguration
+        purpose: Change default encryption
+        permissions: [s3:PutEncryptionConfiguration]
+        when: { all: [ { attr: server_side_encryption_configuration, op: changed }, { attr: server_side_encryption_configuration, op: exists } ] }
+      - call: s3:PutBucketCORS
+        purpose: Replace CORS rules
+        permissions: [s3:PutBucketCORS]
+        when: { all: [ { attr: cors_rule, op: changed }, { attr: cors_rule, op: exists } ] }
+      - call: s3:DeleteBucketCORS
+        purpose: Remove CORS rules when the argument is dropped
+        permissions: [s3:DeleteBucketCORS]
+        when: { all: [ { attr: cors_rule, op: changed }, { attr: cors_rule, op: absent } ] }
+      - call: s3:PutLifecycleConfiguration
+        purpose: Replace lifecycle rules
+        permissions: [s3:PutLifecycleConfiguration]
+        when: { all: [ { attr: lifecycle_rule, op: changed }, { attr: lifecycle_rule, op: exists } ] }
+      - call: s3:DeleteBucketLifecycle
+        purpose: Remove lifecycle rules when the argument is dropped
+        permissions: [s3:DeleteBucketLifecycle]
+        when: { all: [ { attr: lifecycle_rule, op: changed }, { attr: lifecycle_rule, op: absent } ] }
+      - call: s3:PutBucketLogging
+        purpose: Change access logging
+        permissions: [s3:PutBucketLogging]
+        when: { attr: logging, op: changed }
+      - call: s3:PutBucketWebsite
+        purpose: Change website configuration
+        permissions: [s3:PutBucketWebsite]
+        when: { all: [ { attr: website, op: changed }, { attr: website, op: exists } ] }
+      - call: s3:DeleteBucketWebsite
+        purpose: Remove website configuration when the argument is dropped
+        permissions: [s3:DeleteBucketWebsite]
+        when: { all: [ { attr: website, op: changed }, { attr: website, op: absent } ] }
+      - call: s3:PutAccelerateConfiguration
+        purpose: Change transfer acceleration
+        permissions: [s3:PutAccelerateConfiguration]
+        when: { attr: acceleration_status, op: changed }
+      - call: s3:PutBucketRequestPayment
+        purpose: Change requester-pays
+        permissions: [s3:PutBucketRequestPayment]
+        when: { attr: request_payer, op: changed }
+      - call: s3:PutReplicationConfiguration
+        purpose: Change replication configuration
+        permissions: [s3:PutReplicationConfiguration]
+        when: { all: [ { attr: replication_configuration, op: changed }, { attr: replication_configuration, op: exists } ] }
+      - call: iam:PassRole
+        purpose: Pass the replication IAM role to S3
+        permissions: [iam:PassRole]
+        cross_service: true
+        when: { all: [ { attr: replication_configuration, op: changed }, { attr: replication_configuration, op: exists } ] }
+      - call: s3:DeleteBucketReplication
+        purpose: Remove replication when the argument is dropped
+        permissions: [s3:DeleteBucketReplication]
+        when: { all: [ { attr: replication_configuration, op: changed }, { attr: replication_configuration, op: absent } ] }
+      - call: s3:PutBucketObjectLockConfiguration
+        purpose: Change Object Lock retention rules
+        permissions: [s3:PutBucketObjectLockConfiguration]
+        when: { attr: object_lock_configuration, op: changed }
+  delete:
+    operations:
+      - call: s3:ListBucketVersions
+        purpose: Enumerate all object versions for emptying (force_destroy)
+        permissions: [s3:ListBucketVersions, s3:ListBucket]
+        when: { attr: force_destroy, op: truthy }
+      - call: s3:DeleteObjects
+        purpose: Delete every object and version in the bucket (force_destroy)
+        permissions: [s3:DeleteObject, s3:DeleteObjectVersion]
+        destructive: true
+        when: { attr: force_destroy, op: truthy }
+      - call: s3:BypassGovernanceRetention
+        purpose: Remove objects under Object Lock governance retention (force_destroy)
+        permissions: [s3:BypassGovernanceRetention]
+        destructive: true
+        when: { all: [ { attr: force_destroy, op: truthy }, { attr: object_lock_enabled, op: truthy } ] }
+      - call: s3:DeleteBucket
+        purpose: Delete the (empty) bucket
+        permissions: [s3:DeleteBucket]
+        destructive: true
+  import:
+    operations:
+      - call: s3:HeadBucket
+        purpose: Verify the bucket before importing it into state
+        permissions: [s3:ListBucket]
+risk:
+  destructive_actions: [delete]
+  sensitive_permissions: [s3:PutBucketPolicy, s3:PutBucketAcl, s3:PutReplicationConfiguration, iam:PassRole, s3:BypassGovernanceRetention, s3:DeleteObject, s3:DeleteObjectVersion]
+  notes: Policy and ACL writes can expose data publicly; replication can copy data to another account.
+provenance:
+  method: documentation
+  sources:
+    - https://registry.terraform.io/providers/hashicorp/aws/5.0.0/docs/resources/s3_bucket
+    - https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html
+    - https://github.com/JamesWoolfenden/pike/blob/master/src/mapping/aws/resource/aws_s3_bucket.json
+  last_reviewed: "2026-10-09"
+  reviewed_by: UPDS maintainers

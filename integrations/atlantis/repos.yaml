@@ -1,0 +1,18 @@
+repos:
+  - id: /.*/
+    workflow: upds
+    allowed_overrides: [workflow]
+workflows:
+  upds:
+    plan:
+      steps:
+        - init
+        - plan
+        - run: terraform show -json $PLANFILE > $PLANFILE.json
+        - run: upds extract $PLANFILE.json --fail-closed --format markdown -o upds-report.md
+        - run: gh pr comment $PULL_NUM --repo $BASE_REPO_OWNER/$BASE_REPO_NAME --body-file upds-report.md
+    apply:
+      steps:
+        - run: upds-gate check $PULL_NUM
+        - apply
+        - run: upds-gate revoke $PULL_NUM

@@ -1,0 +1,23 @@
+[
+  {
+    "apply": [
+      "Microsoft.Resources/subscriptions/resourcegroups/read",
+      "Microsoft.KeyVault/vaults/read",
+      "Microsoft.KeyVault/vaults/write"
+    ],
+    "attributes": {
+      "tags": []
+    },
+    "destroy": [
+      "Microsoft.KeyVault/locations/deletedVaults/read",
+      "Microsoft.KeyVault/vaults/delete"
+    ],
+    "modify": [
+      "Microsoft.KeyVault/vaults/write"
+    ],
+    "plan": [
+      "Microsoft.KeyVault/vaults/read",
+      "Microsoft.Resources/subscriptions/resourcegroups/read"
+    ]
+  }
+]

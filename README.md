@@ -1,82 +1,35 @@
-# tfiam
+# UPDS — Universal Permission Declaration Standard
 
-**tfiam** is a CLI tool that helps you analyze and manage AWS IAM permissions required to deploy Terraform manifests. It enables teams to ensure least privilege access by checking IAM roles against Terraform plan requirements — and in the future, it will dynamically grant and revoke temporary permissions during apply.
+UPDS is a manifest format in which an Infrastructure-as-Code (IaC) provider
+declares, per cloud resource type, **which API operations it performs** to
+create, read, update and delete the resource, **which permissions each
+operation needs**, under **which configuration conditions** they apply, and
+**how the resource behaves on update** (in-place, replace, conditional).
 
----
+The standard is independent of any single IaC tool or cloud. A manifest
+describes a *cloud resource* (e.g. `aws/s3/bucket`) and lists aliases for the
+IaC tools that manage it (Terraform/OpenTofu type, Pulumi token,
+CloudFormation/CDK type, Bicep type, Crossplane kind). Permissions are
+expressed in the native vocabulary of the platform's access-control model
+(AWS IAM actions, GCP IAM permissions, Azure RBAC operations, Kubernetes RBAC
+verbs/resources).
 
-## 🚀 Features (Current & Roadmap)
+This repository contains:
 
-### ✅ Current (MVP)
-- Analyze `terraform plan` output (`-json`) to detect AWS resource operations
-- Determine required IAM permissions for those resources
-- Compare required permissions with an existing IAM role
-- Print missing or insufficient permissions
+* `schema/upds-1.0.schema.json` — the manifest schema (the standard).
+* `manifests/<platform>/...` — manifests for common resource types, derived
+  from provider documentation and platform authorization references.
+* `upds/` — a reference extractor: reads a plan (`terraform show -json`,
+  `tofu show -json`, `pulumi preview --json`), correlates every planned change
+  with its manifest, evaluates conditional rules against the planned
+  configuration, and emits a permission report (Markdown for pull-request
+  comments, JSON for automation).
+* `integrations/` — Atlantis custom-workflow step and GitHub Action.
 
-### 🔜 Planned
-- Temporarily grant missing permissions to a role before `terraform apply`
-- Automatically revoke non-default permissions after apply
-- Support allowlists, default policy baselines, and GitHub Actions
-- Integrate with policy-as-code (OPA/Conftest)
-- `diff`, `revoke`, and `grant` subcommands
-
----
-
-## 🛠️ Installation
-
-**(Coming soon)** via:
-- Homebrew
-- Prebuilt binaries on GitHub Releases
-- Docker image
-
----
-
-## 💡 Usage
-
-```bash
-# Check required permissions from a Terraform plan
-terraform show -json tfplan > tfplan.json
-tfiam check --plan tfplan.json --role my-deployer-role
 ```
-
-## Sample Output
-
-```txt
-Missing permissions for role: arn:aws:iam::123456789012:role/my-deployer-role
-
-Required:
-- s3:CreateBucket
-- s3:PutBucketTagging
-- iam:PassRole
-
-Granted:
-- s3:CreateBucket
-
-Suggestions:
-Attach the following permissions or use `tfiam grant` (coming soon):
-[
-  "s3:PutBucketTagging",
-  "iam:PassRole"
-]
+pip install -e .
+terraform plan -out tf.plan && terraform show -json tf.plan > plan.json
+upds extract plan.json --format markdown
+upds validate
+upds stats
 ```
-
-## 🔐 Why tfiam?
-
-Terraform is powerful, but managing AWS IAM permissions manually is error-prone:
-
-•	🛑 Missing permissions are only discovered at apply time
-
-•	🧪 CI/CD pipelines often need elevated permissions temporarily
-
-•	✅ tfiam helps validate before apply — and in the future, can grant just enough permissions, just in time
-
-
-## 🤝 Contributing
-
-Contributions, ideas, and feedback are welcome!
-
-See CONTRIBUTING.md (coming soon) for how to get involved.
-
-## 📜 License
-
-MIT
-

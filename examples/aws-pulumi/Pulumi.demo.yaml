@@ -1,0 +1,8 @@
+config:
+  aws:region: eu-north-1
+  aws:accessKey: test
+  aws:secretKey: test
+  aws:skipCredentialsValidation: "true"
+  aws:skipRequestingAccountId: "true"
+  aws:skipMetadataApiCheck: "true"
+encryptionsalt: v1:YkOva+Q1egI=:v1:DyfKkPi2Bg8EQHir:3LxodaMGiGSXPK5bcn0lcBO2/2NEdw==

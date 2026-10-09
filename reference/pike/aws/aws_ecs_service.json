@@ -1,0 +1,28 @@
+[
+  {
+    "apply": [
+      "ecs:CreateService",
+      "ecs:DeleteService",
+      "ecs:DescribeServices",
+      "ecs:UpdateService",
+      "ecs:ListTagsForResource"
+    ],
+    "attributes": {
+      "iam_role": [
+        "iam:PassRole"
+      ],
+      "tags": [
+        "ecs:TagResource",
+        "ecs:UntagResource"
+      ]
+    },
+    "destroy": [
+      "ecs:DeleteService"
+    ],
+    "modify": [
+      "ecs:ListTagsForResource",
+      "ecs:UpdateService"
+    ],
+    "plan": []
+  }
+]

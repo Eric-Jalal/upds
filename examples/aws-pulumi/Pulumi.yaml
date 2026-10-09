@@ -1,0 +1,37 @@
+name: upds-demo
+runtime: yaml
+description: Same demo resources as examples/aws-localstack, expressed in Pulumi YAML
+resources:
+  dataKey:
+    type: aws:kms:Key
+    properties:
+      description: Data key
+      enableKeyRotation: true
+      deletionWindowInDays: 7
+  logs:
+    type: aws:s3:BucketV2
+    properties:
+      bucket: upds-demo-logs-bucket
+      forceDestroy: true
+      tags:
+        env: demo
+  orders:
+    type: aws:dynamodb:Table
+    properties:
+      name: orders
+      billingMode: PAY_PER_REQUEST
+      hashKey: id
+      attributes:
+        - name: id
+          type: S
+      serverSideEncryption:
+        enabled: true
+        kmsKeyArn: ${dataKey.arn}
+      pointInTimeRecovery:
+        enabled: true
+  events:
+    type: aws:sqs:Queue
+    properties:
+      name: events
+      visibilityTimeoutSeconds: 60
+      kmsMasterKeyId: ${dataKey.id}

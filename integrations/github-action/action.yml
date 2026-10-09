@@ -1,0 +1,26 @@
+name: UPDS permission report
+description: Derive the permissions a Terraform/OpenTofu plan requires and post them as a pull-request comment
+inputs:
+  plan-json:
+    description: Path to `terraform show -json` output
+    required: true
+  tool:
+    description: terraform | opentofu | pulumi
+    default: terraform
+  fail-closed:
+    description: Fail when a resource has no UPDS manifest
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: pip install upds
+    - shell: bash
+      run: |
+        FLAG=""; [ "${{ inputs.fail-closed }}" = "true" ] && FLAG="--fail-closed"
+        upds extract "${{ inputs.plan-json }}" --tool "${{ inputs.tool }}" $FLAG --format markdown -o upds-report.md
+    - shell: bash
+      if: github.event_name == 'pull_request'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh pr comment ${{ github.event.pull_request.number }} --body-file upds-report.md
