@@ -16,4 +16,4 @@ def test_s3_create_permissions():
     assert "s3:CreateBucket" in perms
     assert "s3:PutBucketTagging" in perms          # tags set in the demo stack
     assert "s3:PutBucketPolicy" not in perms       # no inline policy configured
-    assert all(r.action == "create" for r in s3)   # a fresh create has no refresh reads
+    assert {r.action for r in s3} == {"create", "read"}   # the provider reads the bucket back after creating it

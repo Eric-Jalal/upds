@@ -19,11 +19,14 @@ def manifest_stats(m: Manifest) -> dict[str, Any]:
         perms = {p for op in ops for p in op["permissions"]}
         row[f"{a}_ops"] = len(ops)
         row[f"{a}_perms"] = len(perms)
+        if a == "import":          # import is not part of a deployment; reported separately
+            continue
         all_perms |= perms
         total_ops += len(ops)
         cond_ops += sum(1 for op in ops if op.get("when") is not None)
         cross_ops += sum(1 for op in ops if op.get("cross_service") or any(service_of(p) != own for p in op["permissions"]))
-    row["total_ops"] = total_ops
+    row["total_ops"] = total_ops          # create + read + update + delete
+    row["conditional_ops"] = cond_ops
     row["distinct_perms"] = len(all_perms)
     row["services"] = len({service_of(p) for p in all_perms})
     row["cross_service_perms"] = sum(1 for p in all_perms if service_of(p) != own)
@@ -48,6 +51,9 @@ def corpus_stats(reg: Registry) -> dict[str, Any]:
         "median_create_perms": med("create_perms"),
         "median_services_touched": med("services"),
         "mean_conditional_share": round(sum(r["conditional_share"] for r in rows) / len(rows), 2) if rows else 0,
+        "median_conditional_share": med("conditional_share"),
+        "pooled_conditional_share": round(sum(r["conditional_ops"] for r in rows) / sum(r["total_ops"] for r in rows), 2) if rows else 0,
+        "total_declared_ops": sum(r["total_ops"] for r in rows),
         "mean_cross_service_share": round(sum(r["cross_service_share"] for r in rows) / len(rows), 2) if rows else 0,
         "rows": rows,
     }

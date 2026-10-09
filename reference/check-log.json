@@ -946,5 +946,81 @@
     "evidence_url": "https://docs.cloud.google.com/iam/docs/roles-permissions/compute"
    }
   ]
+ },
+ {
+  "resource": "aws/s3/bucket",
+  "confidence": "high",
+  "corrections": [
+   {
+    "what": "Removed s3:GetBucketLocation from the read chain.",
+    "why": "resourceBucketRead derives the region via findBucketRegion -> aws-sdk-go-v2 manager.GetBucketRegion, which issues HeadBucket and reads the x-amz-bucket-region header; GetBucketLocation is never called, so s3:GetBucketLocation is not needed (HeadBucket needs s3:ListBucket, already listed).",
+    "evidence_url": "https://github.com/aws/aws-sdk-go-v2/blob/main/feature/s3/manager/bucket_region.go"
+   },
+   {
+    "what": "Removed iam:PassRole as a standalone operation in create and update; folded it into the permissions of the s3:PutBucketReplication operation with cross_service: true.",
+    "why": "iam:PassRole is a dependent action evaluated by S3 during PutBucketReplication (Dependent actions column of s3:PutReplicationConfiguration), not an API call the provider makes.",
+    "evidence_url": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html#amazons3-PutReplicationConfiguration"
+   },
+   {
+    "what": "Replaced the non-existent IAM actions s3:DeleteBucketCORS, s3:DeleteBucketLifecycle and s3:DeleteBucketReplication with s3:PutBucketCORS, s3:PutLifecycleConfiguration and s3:PutReplicationConfiguration respectively (calls renamed to the real API operations s3:DeleteBucketCors / s3:DeleteBucketLifecycle / s3:DeleteBucketReplication).",
+    "why": "Those three strings are not in the S3 Service Authorization Reference action table (193 actions parsed; none match). The DeleteBucketCors, DeleteBucketLifecycle and DeleteBucketReplication API operations are authorised by the corresponding Put* actions.",
+    "evidence_url": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html"
+   },
+   {
+    "what": "Removed the standalone operation 'call: s3:BypassGovernanceRetention'; modelled it as the permission required by DeleteObjects when the provider sets BypassGovernanceRetention.",
+    "why": "BypassGovernanceRetention is an IAM action (Permissions management access level), not an API operation. deletePage() in delete.go sets input.BypassGovernanceRetention = aws.Bool(force) on DeleteObjectsInput; resourceBucketDelete derives force from object_lock_configuration.object_lock_enabled == Enabled.",
+    "evidence_url": "https://github.com/hashicorp/terraform-provider-aws/blob/release/5.x/internal/service/s3/delete.go"
+   },
+   {
+    "what": "Removed s3:PutBucketObjectLockConfiguration as a create-time operation gated on object_lock_enabled; replaced with the extra CreateBucket permissions [s3:PutBucketObjectLockConfiguration, s3:PutBucketVersioning] under the same condition, and kept a real s3:PutObjectLockConfiguration call gated on object_lock_configuration (the retention rule block).",
+    "why": "resourceBucketCreate sends Object Lock as the CreateBucket header ObjectLockEnabledForBucket (from object_lock_enabled or object_lock_configuration.object_lock_enabled == Enabled). The CreateBucket API doc states that header requires s3:PutBucketObjectLockConfiguration and s3:PutBucketVersioning. The separate PutObjectLockConfiguration call only happens in the update function when object_lock_configuration is set/changed.",
+    "evidence_url": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html"
+   },
+   {
+    "what": "Create: removed the PutBucketAcl operation gated on 'acl'; added a CreateBucket entry requiring s3:PutBucketAcl when acl is set to a non-private value. Kept PutBucketAcl (plus a preceding GetBucketAcl) for 'grant'.",
+    "why": "The provider always sends the canned ACL in the CreateBucket x-amz-acl header (defaulting to private) and the update function guards the acl branch with `d.HasChange(\"acl\") && !d.IsNewResource()`, so no PutBucketAcl is issued for acl at create. Per the CreateBucket doc, a non-private ACL header requires s3:PutBucketAcl in addition to s3:CreateBucket. The grant branch calls findBucketACL (GetBucketAcl) before PutBucketAcl.",
+    "evidence_url": "https://github.com/hashicorp/terraform-provider-aws/blob/release/5.x/internal/service/s3/bucket.go"
+   },
+   {
+    "what": "Fixed 'call' values to real S3 API operation names: PutBucketCORS->PutBucketCors, GetBucketCORS->GetBucketCors, PutEncryptionConfiguration->PutBucketEncryption, GetEncryptionConfiguration->GetBucketEncryption, PutLifecycleConfiguration->PutBucketLifecycleConfiguration, GetLifecycleConfiguration->GetBucketLifecycleConfiguration, PutAccelerateConfiguration->PutBucketAccelerateConfiguration, GetAccelerateConfiguration->GetBucketAccelerateConfiguration, PutReplicationConfiguration->PutBucketReplication, GetReplicationConfiguration->GetBucketReplication, PutBucketObjectLockConfiguration->PutObjectLockConfiguration, GetBucketObjectLockConfiguration->GetObjectLockConfiguration, ListBucketVersions->ListObjectVersions. IAM action names stay in 'permissions'.",
+    "why": "The manifest conflated IAM action names with API operation names; the provider's SDK calls are conn.PutBucketCors, conn.GetBucketEncryption, conn.PutBucketLifecycleConfiguration, conn.PutBucketAccelerateConfiguration, conn.PutBucketReplication, conn.PutObjectLockConfiguration, ListObjectVersions paginator, etc.",
+    "evidence_url": "https://github.com/hashicorp/terraform-provider-aws/blob/release/5.x/internal/service/s3/bucket.go"
+   },
+   {
+    "what": "Added missing operations: s3:HeadBucket in create (us-east-1 idempotency check + RetryWhenNotFound wait) and delete (RetryUntilNotFound wait); s3:GetBucketTagging before PutBucketTagging in create/update and s3:DeleteBucketTagging (perm s3:PutBucketTagging) when tags are emptied; s3:DeleteBucketEncryption (perm s3:PutEncryptionConfiguration) when server_side_encryption_configuration is removed; s3:PutObjectLegalHold and per-version s3:DeleteObject for force_destroy on Object Lock buckets; s3:GetBucketAcl before grant writes.",
+    "why": "bucket.go calls findBucket (HeadBucket) before and after CreateBucket and after DeleteBucket; tags.go bucketUpdateTags calls GetBucketTagging then PutBucketTagging or DeleteBucketTagging; the update function calls DeleteBucketEncryption when the SSE block is removed; delete.go deletePage retries AccessDenied errors with PutObjectLegalHold(Off) then DeleteObject(VersionId).",
+    "evidence_url": "https://github.com/hashicorp/terraform-provider-aws/blob/release/5.x/internal/service/s3/tags.go"
+   },
+   {
+    "what": "Delete: removed s3:ListBucket from the ListObjectVersions operation and dropped s3:DeleteBucket's dependence on ordering; DeleteBucket is listed first (it is attempted before emptying).",
+    "why": "ListObjectVersions is authorised by s3:ListBucketVersions alone; resourceBucketDelete calls DeleteBucket first and only empties the bucket on BucketNotEmpty when force_destroy is true, then recurses.",
+    "evidence_url": "https://github.com/hashicorp/terraform-provider-aws/blob/release/5.x/internal/service/s3/bucket.go"
+   },
+   {
+    "what": "Import now lists the full read chain instead of only HeadBucket.",
+    "why": "The importer is schema.ImportStatePassthroughContext, so import runs resourceBucketRead, which issues every Get* call unconditionally.",
+    "evidence_url": "https://github.com/hashicorp/terraform-provider-aws/blob/release/5.x/internal/service/s3/bucket.go"
+   },
+   {
+    "what": "lifecycle.replace_triggers extended with object_lock_configuration.object_lock_enabled; notes corrected (objects are deleted by force_destroy, not migrated).",
+    "why": "The schema marks ForceNew: true on bucket, bucket_prefix, object_lock_enabled and the nested object_lock_configuration.object_lock_enabled attribute.",
+    "evidence_url": "https://github.com/hashicorp/terraform-provider-aws/blob/release/5.x/internal/service/s3/bucket.go"
+   },
+   {
+    "what": "'when' conditions tightened to plan-JSON semantics: block arguments use truthy/falsy (empty lists are falsy) rather than exists/absent; tag conditions use tags/tags_all truthy; acl-change PutBucketAcl also fires when grant is removed; object-lock bypass conditions accept either object_lock_enabled or object_lock_configuration.object_lock_enabled == \"Enabled\".",
+    "why": "Terraform plan JSON always emits block attributes as (possibly empty) lists and tags_all as a (possibly empty) map, so 'exists' would be always true; the provider's branches test for empty lists/strings. The acl branch is `(HasChange(acl) && !IsNewResource()) || (HasChange(grant) && grant.Len()==0)`.",
+    "evidence_url": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket"
+   },
+   {
+    "what": "Provenance sources replaced: dropped the third-party pike mapping and the pinned 5.0.0 registry page; added the provider source files actually read (bucket.go, delete.go, tags.go on release/5.x), the latest registry doc, the S3 authorization reference, the CreateBucket API doc and the SDK GetBucketRegion source; method documentation, last_reviewed 2026-10-09.",
+    "why": "Sources must reflect what the declarations were derived from; the pike mapping was not consulted and is not authoritative.",
+    "evidence_url": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket"
+   },
+   {
+    "what": "Added s3:DeleteBucketPolicy and s3:PutObjectLegalHold to risk.sensitive_permissions.",
+    "why": "s3:DeleteBucketPolicy is classified 'Permissions management' in the reference; PutObjectLegalHold removes WORM protection on objects during force_destroy.",
+    "evidence_url": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html#amazons3-DeleteBucketPolicy"
+   }
+  ]
  }
 ]

@@ -16,7 +16,7 @@ def classify(actions: list[str], include_refresh: bool = True) -> tuple[list[str
     """
     s = set(actions)
     if s == {"create"}:
-        return ["create"], False
+        return ["create", "read"], False   # providers read the new resource back after creating it
     if s == {"delete"}:
         return ["read", "delete"], False
     if s == {"update"}:

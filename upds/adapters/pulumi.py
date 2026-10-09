@@ -8,11 +8,11 @@ from typing import Any
 from . import Change
 
 _OPS = {
-    "create": (["create"], False),
+    "create": (["create", "read"], False),
     "update": (["read", "update"], False),
     "delete": (["read", "delete"], False),
     "replace": (["read", "delete", "create"], True),
-    "create-replacement": (["create"], True),
+    "create-replacement": (["create", "read"], True),
     "delete-replaced": (["delete"], True),
     "same": (["read"], False),
     "read": (["read"], False),

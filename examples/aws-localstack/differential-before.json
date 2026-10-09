@@ -1,0 +1,2257 @@
+{
+ "create": {
+  "summary": {
+   "obs_ops": 47,
+   "pred_ops": 47,
+   "tp_ops": 40,
+   "obs_perms": 49,
+   "pred_perms": 47,
+   "tp_perms": 46,
+   "op_precision": 0.851,
+   "op_recall": 0.851,
+   "perm_precision": 0.979,
+   "perm_recall": 0.939
+  },
+  "per_type": [
+   {
+    "type": "aws_dynamodb_table",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": 7,
+    "declared_ops": 6,
+    "op_precision": 1.0,
+    "op_recall": 0.86,
+    "perm_precision": 1.0,
+    "perm_recall": 0.86,
+    "observed_not_declared": [
+     "kms:DescribeKey"
+    ],
+    "declared_not_observed": [],
+    "actions_not_declared": [
+     "kms:DescribeKey"
+    ],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_iam_role",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": 6,
+    "declared_ops": 6,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_kms_key",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": 6,
+    "declared_ops": 6,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 0.86,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [
+     "kms:TagResource"
+    ],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_lambda_function",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": 4,
+    "declared_ops": 4,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_s3_bucket",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": 16,
+    "declared_ops": 17,
+    "op_precision": 0.59,
+    "op_recall": 0.62,
+    "perm_precision": 0.94,
+    "perm_recall": 1.0,
+    "observed_not_declared": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketReplication",
+     "s3:GetObjectLockConfiguration"
+    ],
+    "declared_not_observed": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration"
+    ],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": [
+     "s3:GetBucketLocation"
+    ]
+   },
+   {
+    "type": "aws_security_group",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": 5,
+    "declared_ops": 5,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_sqs_queue",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": 3,
+    "declared_ops": 3,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 0.75,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [
+     "sqs:TagQueue"
+    ],
+    "declared_actions_not_needed": []
+   }
+  ],
+  "phases": [
+   {
+    "type": "aws_dynamodb_table",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [],
+    "predicted_ops": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource"
+    ],
+    "op_precision": 0.0,
+    "op_recall": null,
+    "observed_actions": [],
+    "predicted_actions": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource"
+    ],
+    "perm_precision": 0.0,
+    "perm_recall": null
+   },
+   {
+    "type": "aws_dynamodb_table",
+    "phase": "apply",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": [
+     "dynamodb:CreateTable",
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "dynamodb:UpdateContinuousBackups",
+     "kms:DescribeKey"
+    ],
+    "predicted_ops": [
+     "dynamodb:CreateTable",
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:ListTagsOfResource",
+     "dynamodb:UpdateContinuousBackups"
+    ],
+    "observed_not_predicted": [
+     "dynamodb:DescribeTimeToLive",
+     "kms:DescribeKey"
+    ],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 0.71,
+    "observed_actions": [
+     "dynamodb:CreateTable",
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "dynamodb:UpdateContinuousBackups",
+     "kms:DescribeKey"
+    ],
+    "predicted_actions": [
+     "dynamodb:CreateTable",
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:ListTagsOfResource",
+     "dynamodb:UpdateContinuousBackups"
+    ],
+    "actions_not_declared": [
+     "dynamodb:DescribeTimeToLive",
+     "kms:DescribeKey"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.71
+   },
+   {
+    "type": "aws_iam_role",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [],
+    "predicted_ops": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "op_precision": 0.0,
+    "op_recall": null,
+    "observed_actions": [],
+    "predicted_actions": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "perm_precision": 0.0,
+    "perm_recall": null
+   },
+   {
+    "type": "aws_iam_role",
+    "phase": "apply",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": [
+     "iam:CreateRole",
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies",
+     "iam:PutRolePolicy"
+    ],
+    "predicted_ops": [
+     "iam:CreateRole",
+     "iam:PutRolePolicy"
+    ],
+    "observed_not_predicted": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 0.33,
+    "observed_actions": [
+     "iam:CreateRole",
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies",
+     "iam:PutRolePolicy"
+    ],
+    "predicted_actions": [
+     "iam:CreateRole",
+     "iam:PutRolePolicy"
+    ],
+    "actions_not_declared": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.33
+   },
+   {
+    "type": "aws_kms_key",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [],
+    "predicted_ops": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "op_precision": 0.0,
+    "op_recall": null,
+    "observed_actions": [],
+    "predicted_actions": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "perm_precision": 0.0,
+    "perm_recall": null
+   },
+   {
+    "type": "aws_kms_key",
+    "phase": "apply",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": [
+     "kms:CreateKey",
+     "kms:DescribeKey",
+     "kms:EnableKeyRotation",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "predicted_ops": [
+     "kms:CreateKey",
+     "kms:EnableKeyRotation",
+     "kms:GetKeyRotationStatus"
+    ],
+    "observed_not_predicted": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:ListResourceTags"
+    ],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 0.5,
+    "observed_actions": [
+     "kms:CreateKey",
+     "kms:DescribeKey",
+     "kms:EnableKeyRotation",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags",
+     "kms:TagResource"
+    ],
+    "predicted_actions": [
+     "kms:CreateKey",
+     "kms:EnableKeyRotation",
+     "kms:GetKeyRotationStatus"
+    ],
+    "actions_not_declared": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:ListResourceTags",
+     "kms:TagResource"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.43
+   },
+   {
+    "type": "aws_lambda_function",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [],
+    "predicted_ops": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "op_precision": 0.0,
+    "op_recall": null,
+    "observed_actions": [],
+    "predicted_actions": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "perm_precision": 0.0,
+    "perm_recall": null
+   },
+   {
+    "type": "aws_lambda_function",
+    "phase": "apply",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": [
+     "lambda:CreateFunction",
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "predicted_ops": [
+     "lambda:CreateFunction",
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "lambda:CreateFunction",
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "predicted_actions": [
+     "lambda:CreateFunction",
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_s3_bucket",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [],
+    "predicted_ops": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:HeadBucket"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:HeadBucket"
+    ],
+    "op_precision": 0.0,
+    "op_recall": null,
+    "observed_actions": [],
+    "predicted_actions": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket"
+    ],
+    "perm_precision": 0.0,
+    "perm_recall": null
+   },
+   {
+    "type": "aws_s3_bucket",
+    "phase": "apply",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": [
+     "s3:CreateBucket",
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketLogging",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketReplication",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetObjectLockConfiguration",
+     "s3:HeadBucket",
+     "s3:PutBucketTagging"
+    ],
+    "predicted_ops": [
+     "s3:CreateBucket",
+     "s3:PutBucketTagging"
+    ],
+    "observed_not_predicted": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketLogging",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketReplication",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetObjectLockConfiguration",
+     "s3:HeadBucket"
+    ],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 0.12,
+    "observed_actions": [
+     "s3:CreateBucket",
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket",
+     "s3:PutBucketTagging"
+    ],
+    "predicted_actions": [
+     "s3:CreateBucket",
+     "s3:PutBucketTagging"
+    ],
+    "actions_not_declared": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.12
+   },
+   {
+    "type": "aws_security_group",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [],
+    "predicted_ops": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "op_precision": 0.0,
+    "op_recall": null,
+    "observed_actions": [],
+    "predicted_actions": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "perm_precision": 0.0,
+    "perm_recall": null
+   },
+   {
+    "type": "aws_security_group",
+    "phase": "apply",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": [
+     "ec2:AuthorizeSecurityGroupEgress",
+     "ec2:AuthorizeSecurityGroupIngress",
+     "ec2:CreateSecurityGroup",
+     "ec2:DescribeSecurityGroups",
+     "ec2:RevokeSecurityGroupEgress"
+    ],
+    "predicted_ops": [
+     "ec2:AuthorizeSecurityGroupEgress",
+     "ec2:AuthorizeSecurityGroupIngress",
+     "ec2:CreateSecurityGroup",
+     "ec2:DescribeSecurityGroups",
+     "ec2:RevokeSecurityGroupEgress"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "ec2:AuthorizeSecurityGroupEgress",
+     "ec2:AuthorizeSecurityGroupIngress",
+     "ec2:CreateSecurityGroup",
+     "ec2:DescribeSecurityGroups",
+     "ec2:RevokeSecurityGroupEgress"
+    ],
+    "predicted_actions": [
+     "ec2:AuthorizeSecurityGroupEgress",
+     "ec2:AuthorizeSecurityGroupIngress",
+     "ec2:CreateSecurityGroup",
+     "ec2:DescribeSecurityGroups",
+     "ec2:RevokeSecurityGroupEgress"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_sqs_queue",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [],
+    "predicted_ops": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "op_precision": 0.0,
+    "op_recall": null,
+    "observed_actions": [],
+    "predicted_actions": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "perm_precision": 0.0,
+    "perm_recall": null
+   },
+   {
+    "type": "aws_sqs_queue",
+    "phase": "apply",
+    "planned": [
+     "create"
+    ],
+    "observed_ops": [
+     "sqs:CreateQueue",
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "predicted_ops": [
+     "sqs:CreateQueue",
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "sqs:CreateQueue",
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags",
+     "sqs:TagQueue"
+    ],
+    "predicted_actions": [
+     "sqs:CreateQueue",
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "actions_not_declared": [
+     "sqs:TagQueue"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.75
+   }
+  ]
+ },
+ "update": {
+  "summary": {
+   "obs_ops": 43,
+   "pred_ops": 45,
+   "tp_ops": 36,
+   "obs_perms": 43,
+   "pred_perms": 45,
+   "tp_perms": 42,
+   "op_precision": 0.8,
+   "op_recall": 0.837,
+   "perm_precision": 0.933,
+   "perm_recall": 0.977
+  },
+  "per_type": [
+   {
+    "type": "aws_dynamodb_table",
+    "planned": [
+     "update"
+    ],
+    "observed_ops": 6,
+    "declared_ops": 5,
+    "op_precision": 1.0,
+    "op_recall": 0.83,
+    "perm_precision": 1.0,
+    "perm_recall": 0.83,
+    "observed_not_declared": [
+     "kms:DescribeKey"
+    ],
+    "declared_not_observed": [],
+    "actions_not_declared": [
+     "kms:DescribeKey"
+    ],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_iam_role",
+    "planned": [],
+    "observed_ops": 4,
+    "declared_ops": 4,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_kms_key",
+    "planned": [],
+    "observed_ops": 4,
+    "declared_ops": 4,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_lambda_function",
+    "planned": [
+     "update"
+    ],
+    "observed_ops": 4,
+    "declared_ops": 4,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_s3_bucket",
+    "planned": [
+     "update"
+    ],
+    "observed_ops": 16,
+    "declared_ops": 17,
+    "op_precision": 0.59,
+    "op_recall": 0.62,
+    "perm_precision": 0.94,
+    "perm_recall": 1.0,
+    "observed_not_declared": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketReplication",
+     "s3:GetObjectLockConfiguration"
+    ],
+    "declared_not_observed": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration"
+    ],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": [
+     "s3:GetBucketLocation"
+    ]
+   },
+   {
+    "type": "aws_security_group",
+    "planned": [
+     "delete",
+     "create"
+    ],
+    "observed_ops": 7,
+    "declared_ops": 9,
+    "op_precision": 0.78,
+    "op_recall": 1.0,
+    "perm_precision": 0.78,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DetachNetworkInterface"
+    ],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DetachNetworkInterface"
+    ]
+   },
+   {
+    "type": "aws_sqs_queue",
+    "planned": [],
+    "observed_ops": 2,
+    "declared_ops": 2,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   }
+  ],
+  "phases": [
+   {
+    "type": "aws_dynamodb_table",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "kms:DescribeKey"
+    ],
+    "predicted_ops": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource"
+    ],
+    "observed_not_predicted": [
+     "kms:DescribeKey"
+    ],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 0.8,
+    "observed_actions": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "kms:DescribeKey"
+    ],
+    "predicted_actions": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource"
+    ],
+    "actions_not_declared": [
+     "kms:DescribeKey"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.8
+   },
+   {
+    "type": "aws_dynamodb_table",
+    "phase": "apply",
+    "planned": [
+     "update"
+    ],
+    "observed_ops": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "dynamodb:UpdateContinuousBackups",
+     "kms:DescribeKey"
+    ],
+    "predicted_ops": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:UpdateContinuousBackups"
+    ],
+    "observed_not_predicted": [
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "kms:DescribeKey"
+    ],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 0.5,
+    "observed_actions": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "dynamodb:UpdateContinuousBackups",
+     "kms:DescribeKey"
+    ],
+    "predicted_actions": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:UpdateContinuousBackups"
+    ],
+    "actions_not_declared": [
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "kms:DescribeKey"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.5
+   },
+   {
+    "type": "aws_iam_role",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "predicted_ops": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "predicted_actions": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_kms_key",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "predicted_ops": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "predicted_actions": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_lambda_function",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "predicted_ops": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "predicted_actions": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_lambda_function",
+    "phase": "apply",
+    "planned": [
+     "update"
+    ],
+    "observed_ops": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction",
+     "lambda:UpdateFunctionConfiguration"
+    ],
+    "predicted_ops": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction",
+     "lambda:UpdateFunctionConfiguration"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction",
+     "lambda:UpdateFunctionConfiguration"
+    ],
+    "predicted_actions": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction",
+     "lambda:UpdateFunctionConfiguration"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_s3_bucket",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketLogging",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketReplication",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetObjectLockConfiguration",
+     "s3:HeadBucket"
+    ],
+    "predicted_ops": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:HeadBucket"
+    ],
+    "observed_not_predicted": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketReplication",
+     "s3:GetObjectLockConfiguration"
+    ],
+    "predicted_not_observed": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration"
+    ],
+    "op_precision": 0.53,
+    "op_recall": 0.57,
+    "observed_actions": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket"
+    ],
+    "predicted_actions": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "s3:GetBucketLocation"
+    ],
+    "perm_precision": 0.93,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_s3_bucket",
+    "phase": "apply",
+    "planned": [
+     "update"
+    ],
+    "observed_ops": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketLogging",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketReplication",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetObjectLockConfiguration",
+     "s3:HeadBucket",
+     "s3:PutBucketTagging",
+     "s3:PutBucketVersioning"
+    ],
+    "predicted_ops": [
+     "s3:PutBucketTagging",
+     "s3:PutBucketVersioning"
+    ],
+    "observed_not_predicted": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketLogging",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketReplication",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetObjectLockConfiguration",
+     "s3:HeadBucket"
+    ],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 0.12,
+    "observed_actions": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket",
+     "s3:PutBucketTagging",
+     "s3:PutBucketVersioning"
+    ],
+    "predicted_actions": [
+     "s3:PutBucketTagging",
+     "s3:PutBucketVersioning"
+    ],
+    "actions_not_declared": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.12
+   },
+   {
+    "type": "aws_security_group",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "predicted_ops": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "predicted_actions": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_security_group",
+    "phase": "apply",
+    "planned": [
+     "delete",
+     "create"
+    ],
+    "observed_ops": [
+     "ec2:AuthorizeSecurityGroupEgress",
+     "ec2:AuthorizeSecurityGroupIngress",
+     "ec2:CreateSecurityGroup",
+     "ec2:DeleteSecurityGroup",
+     "ec2:DescribeNetworkInterfaces",
+     "ec2:DescribeSecurityGroups",
+     "ec2:RevokeSecurityGroupEgress"
+    ],
+    "predicted_ops": [
+     "ec2:AuthorizeSecurityGroupEgress",
+     "ec2:AuthorizeSecurityGroupIngress",
+     "ec2:CreateSecurityGroup",
+     "ec2:DeleteNetworkInterface",
+     "ec2:DeleteSecurityGroup",
+     "ec2:DescribeNetworkInterfaces",
+     "ec2:DescribeSecurityGroups",
+     "ec2:DetachNetworkInterface",
+     "ec2:RevokeSecurityGroupEgress"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DetachNetworkInterface"
+    ],
+    "op_precision": 0.78,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "ec2:AuthorizeSecurityGroupEgress",
+     "ec2:AuthorizeSecurityGroupIngress",
+     "ec2:CreateSecurityGroup",
+     "ec2:DeleteSecurityGroup",
+     "ec2:DescribeNetworkInterfaces",
+     "ec2:DescribeSecurityGroups",
+     "ec2:RevokeSecurityGroupEgress"
+    ],
+    "predicted_actions": [
+     "ec2:AuthorizeSecurityGroupEgress",
+     "ec2:AuthorizeSecurityGroupIngress",
+     "ec2:CreateSecurityGroup",
+     "ec2:DeleteNetworkInterface",
+     "ec2:DeleteSecurityGroup",
+     "ec2:DescribeNetworkInterfaces",
+     "ec2:DescribeSecurityGroups",
+     "ec2:DetachNetworkInterface",
+     "ec2:RevokeSecurityGroupEgress"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DetachNetworkInterface"
+    ],
+    "perm_precision": 0.78,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_sqs_queue",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "predicted_ops": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "predicted_actions": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   }
+  ]
+ },
+ "destroy": {
+  "summary": {
+   "obs_ops": 43,
+   "pred_ops": 48,
+   "tp_ops": 36,
+   "obs_perms": 43,
+   "pred_perms": 49,
+   "tp_perms": 42,
+   "op_precision": 0.75,
+   "op_recall": 0.837,
+   "perm_precision": 0.857,
+   "perm_recall": 0.977
+  },
+  "per_type": [
+   {
+    "type": "aws_dynamodb_table",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": 6,
+    "declared_ops": 5,
+    "op_precision": 1.0,
+    "op_recall": 0.83,
+    "perm_precision": 1.0,
+    "perm_recall": 0.83,
+    "observed_not_declared": [
+     "kms:DescribeKey"
+    ],
+    "declared_not_observed": [],
+    "actions_not_declared": [
+     "kms:DescribeKey"
+    ],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_iam_role",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": 7,
+    "declared_ops": 8,
+    "op_precision": 0.88,
+    "op_recall": 1.0,
+    "perm_precision": 0.88,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [
+     "iam:RemoveRoleFromInstanceProfile"
+    ],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": [
+     "iam:RemoveRoleFromInstanceProfile"
+    ]
+   },
+   {
+    "type": "aws_kms_key",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": 5,
+    "declared_ops": 5,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_lambda_function",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": 4,
+    "declared_ops": 4,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   },
+   {
+    "type": "aws_s3_bucket",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": 15,
+    "declared_ops": 18,
+    "op_precision": 0.5,
+    "op_recall": 0.6,
+    "perm_precision": 0.79,
+    "perm_recall": 1.0,
+    "observed_not_declared": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketReplication",
+     "s3:GetObjectLockConfiguration"
+    ],
+    "declared_not_observed": [
+     "s3:DeleteObjects",
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucketVersions"
+    ],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": [
+     "s3:DeleteObject",
+     "s3:DeleteObjectVersion",
+     "s3:GetBucketLocation",
+     "s3:ListBucketVersions"
+    ]
+   },
+   {
+    "type": "aws_security_group",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": 3,
+    "declared_ops": 5,
+    "op_precision": 0.6,
+    "op_recall": 1.0,
+    "perm_precision": 0.6,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DetachNetworkInterface"
+    ],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DetachNetworkInterface"
+    ]
+   },
+   {
+    "type": "aws_sqs_queue",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": 3,
+    "declared_ops": 3,
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "perm_precision": 1.0,
+    "perm_recall": 1.0,
+    "observed_not_declared": [],
+    "declared_not_observed": [],
+    "actions_not_declared": [],
+    "declared_actions_not_needed": []
+   }
+  ],
+  "phases": [
+   {
+    "type": "aws_dynamodb_table",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "kms:DescribeKey"
+    ],
+    "predicted_ops": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource"
+    ],
+    "observed_not_predicted": [
+     "kms:DescribeKey"
+    ],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 0.8,
+    "observed_actions": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource",
+     "kms:DescribeKey"
+    ],
+    "predicted_actions": [
+     "dynamodb:DescribeContinuousBackups",
+     "dynamodb:DescribeTable",
+     "dynamodb:DescribeTimeToLive",
+     "dynamodb:ListTagsOfResource"
+    ],
+    "actions_not_declared": [
+     "kms:DescribeKey"
+    ],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 0.8
+   },
+   {
+    "type": "aws_dynamodb_table",
+    "phase": "apply",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": [
+     "dynamodb:DeleteTable",
+     "dynamodb:DescribeTable"
+    ],
+    "predicted_ops": [
+     "dynamodb:DeleteTable",
+     "dynamodb:DescribeTable"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "dynamodb:DeleteTable",
+     "dynamodb:DescribeTable"
+    ],
+    "predicted_actions": [
+     "dynamodb:DeleteTable",
+     "dynamodb:DescribeTable"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_iam_role",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "predicted_ops": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "predicted_actions": [
+     "iam:GetRole",
+     "iam:GetRolePolicy",
+     "iam:ListAttachedRolePolicies",
+     "iam:ListRolePolicies"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_iam_role",
+    "phase": "apply",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": [
+     "iam:DeleteRole",
+     "iam:DeleteRolePolicy",
+     "iam:ListInstanceProfilesForRole",
+     "iam:ListRolePolicies"
+    ],
+    "predicted_ops": [
+     "iam:DeleteRole",
+     "iam:DeleteRolePolicy",
+     "iam:ListInstanceProfilesForRole",
+     "iam:ListRolePolicies",
+     "iam:RemoveRoleFromInstanceProfile"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "iam:RemoveRoleFromInstanceProfile"
+    ],
+    "op_precision": 0.8,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "iam:DeleteRole",
+     "iam:DeleteRolePolicy",
+     "iam:ListInstanceProfilesForRole",
+     "iam:ListRolePolicies"
+    ],
+    "predicted_actions": [
+     "iam:DeleteRole",
+     "iam:DeleteRolePolicy",
+     "iam:ListInstanceProfilesForRole",
+     "iam:ListRolePolicies",
+     "iam:RemoveRoleFromInstanceProfile"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "iam:RemoveRoleFromInstanceProfile"
+    ],
+    "perm_precision": 0.8,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_kms_key",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "predicted_ops": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "predicted_actions": [
+     "kms:DescribeKey",
+     "kms:GetKeyPolicy",
+     "kms:GetKeyRotationStatus",
+     "kms:ListResourceTags"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_kms_key",
+    "phase": "apply",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": [
+     "kms:DescribeKey",
+     "kms:ScheduleKeyDeletion"
+    ],
+    "predicted_ops": [
+     "kms:DescribeKey",
+     "kms:ScheduleKeyDeletion"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "kms:DescribeKey",
+     "kms:ScheduleKeyDeletion"
+    ],
+    "predicted_actions": [
+     "kms:DescribeKey",
+     "kms:ScheduleKeyDeletion"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_lambda_function",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "predicted_ops": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "predicted_actions": [
+     "lambda:GetFunction",
+     "lambda:GetFunctionCodeSigningConfig",
+     "lambda:ListVersionsByFunction"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_lambda_function",
+    "phase": "apply",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": [
+     "lambda:DeleteFunction"
+    ],
+    "predicted_ops": [
+     "lambda:DeleteFunction",
+     "lambda:GetFunction"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "lambda:GetFunction"
+    ],
+    "op_precision": 0.5,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "lambda:DeleteFunction"
+    ],
+    "predicted_actions": [
+     "lambda:DeleteFunction",
+     "lambda:GetFunction"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "lambda:GetFunction"
+    ],
+    "perm_precision": 0.5,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_s3_bucket",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketLogging",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketReplication",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetObjectLockConfiguration",
+     "s3:HeadBucket"
+    ],
+    "predicted_ops": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:HeadBucket"
+    ],
+    "observed_not_predicted": [
+     "s3:GetBucketAccelerateConfiguration",
+     "s3:GetBucketCors",
+     "s3:GetBucketEncryption",
+     "s3:GetBucketLifecycleConfiguration",
+     "s3:GetBucketReplication",
+     "s3:GetObjectLockConfiguration"
+    ],
+    "predicted_not_observed": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration"
+    ],
+    "op_precision": 0.53,
+    "op_recall": 0.57,
+    "observed_actions": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket"
+    ],
+    "predicted_actions": [
+     "s3:GetAccelerateConfiguration",
+     "s3:GetBucketAcl",
+     "s3:GetBucketCORS",
+     "s3:GetBucketLocation",
+     "s3:GetBucketLogging",
+     "s3:GetBucketObjectLockConfiguration",
+     "s3:GetBucketPolicy",
+     "s3:GetBucketRequestPayment",
+     "s3:GetBucketTagging",
+     "s3:GetBucketVersioning",
+     "s3:GetBucketWebsite",
+     "s3:GetEncryptionConfiguration",
+     "s3:GetLifecycleConfiguration",
+     "s3:GetReplicationConfiguration",
+     "s3:ListBucket"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "s3:GetBucketLocation"
+    ],
+    "perm_precision": 0.93,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_s3_bucket",
+    "phase": "apply",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": [
+     "s3:DeleteBucket",
+     "s3:HeadBucket"
+    ],
+    "predicted_ops": [
+     "s3:DeleteBucket",
+     "s3:DeleteObjects",
+     "s3:ListBucketVersions"
+    ],
+    "observed_not_predicted": [
+     "s3:HeadBucket"
+    ],
+    "predicted_not_observed": [
+     "s3:DeleteObjects",
+     "s3:ListBucketVersions"
+    ],
+    "op_precision": 0.33,
+    "op_recall": 0.5,
+    "observed_actions": [
+     "s3:DeleteBucket",
+     "s3:ListBucket"
+    ],
+    "predicted_actions": [
+     "s3:DeleteBucket",
+     "s3:DeleteObject",
+     "s3:DeleteObjectVersion",
+     "s3:ListBucket",
+     "s3:ListBucketVersions"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "s3:DeleteObject",
+     "s3:DeleteObjectVersion",
+     "s3:ListBucketVersions"
+    ],
+    "perm_precision": 0.4,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_security_group",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "predicted_ops": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "predicted_actions": [
+     "ec2:DescribeSecurityGroups"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_security_group",
+    "phase": "apply",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": [
+     "ec2:DeleteSecurityGroup",
+     "ec2:DescribeNetworkInterfaces",
+     "ec2:DescribeSecurityGroups"
+    ],
+    "predicted_ops": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DeleteSecurityGroup",
+     "ec2:DescribeNetworkInterfaces",
+     "ec2:DescribeSecurityGroups",
+     "ec2:DetachNetworkInterface"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DetachNetworkInterface"
+    ],
+    "op_precision": 0.6,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "ec2:DeleteSecurityGroup",
+     "ec2:DescribeNetworkInterfaces",
+     "ec2:DescribeSecurityGroups"
+    ],
+    "predicted_actions": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DeleteSecurityGroup",
+     "ec2:DescribeNetworkInterfaces",
+     "ec2:DescribeSecurityGroups",
+     "ec2:DetachNetworkInterface"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [
+     "ec2:DeleteNetworkInterface",
+     "ec2:DetachNetworkInterface"
+    ],
+    "perm_precision": 0.6,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_sqs_queue",
+    "phase": "read",
+    "planned": [
+     "read"
+    ],
+    "observed_ops": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "predicted_ops": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "predicted_actions": [
+     "sqs:GetQueueAttributes",
+     "sqs:ListQueueTags"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   },
+   {
+    "type": "aws_sqs_queue",
+    "phase": "apply",
+    "planned": [
+     "delete"
+    ],
+    "observed_ops": [
+     "sqs:DeleteQueue",
+     "sqs:GetQueueAttributes"
+    ],
+    "predicted_ops": [
+     "sqs:DeleteQueue",
+     "sqs:GetQueueAttributes"
+    ],
+    "observed_not_predicted": [],
+    "predicted_not_observed": [],
+    "op_precision": 1.0,
+    "op_recall": 1.0,
+    "observed_actions": [
+     "sqs:DeleteQueue",
+     "sqs:GetQueueAttributes"
+    ],
+    "predicted_actions": [
+     "sqs:DeleteQueue",
+     "sqs:GetQueueAttributes"
+    ],
+    "actions_not_declared": [],
+    "declared_not_needed": [],
+    "perm_precision": 1.0,
+    "perm_recall": 1.0
+   }
+  ]
+ }
+}

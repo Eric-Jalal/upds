@@ -38,6 +38,14 @@ def is_unknown(after_unknown: Any, path: str) -> bool:
     return any(v is True or (isinstance(v, (dict, list)) and v) for v in vals)
 
 
+def _truthy(v: Any) -> bool:
+    if v in (False, None, 0, "", "false", "False"):
+        return False
+    if isinstance(v, (dict, list)):
+        return len(v) > 0
+    return True
+
+
 def _present(vals: list[Any]) -> bool:
     for v in vals:
         if v in ("", [], {}):
@@ -100,11 +108,12 @@ def evaluate(cond: dict | None, after: Any, after_unknown: Any = None, before: A
     if op == "absent":
         return False if _present(vals) else (UNKNOWN if unknown else True)
     if op == "truthy":
-        if any(v is True or v in ("true", "True", 1) for v in vals):
+        # booleans and their string forms, plus non-empty strings, maps and lists
+        if any(_truthy(v) for v in vals):
             return True
         return UNKNOWN if unknown else False
     if op == "falsy":
-        if vals and all(v in (False, "false", "False", 0, None) for v in vals):
+        if vals and all(not _truthy(v) for v in vals):
             return True
         return UNKNOWN if unknown else (False if vals else True)
     if op == "eq":

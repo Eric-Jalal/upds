@@ -5,3 +5,5 @@ Reference material used while deriving the manifests.
 * `check-log.json` - for each manifest, the corrections made by an independent second review
   against the provider source and the platform authorization reference, with the evidence URL
   for each correction. The counts in the accompanying paper come from this file.
+* `iam-map.json` - iann0036/iam-dataset (MIT) mapping of AWS SDK methods to IAM actions, used to
+  compare observed API operations with declared permissions at the permission level.
