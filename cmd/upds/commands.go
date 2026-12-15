@@ -61,8 +61,16 @@ func (c *common) derive(planPath string) (*derive.Report, error) {
 	return derive.Derive(p, reg), nil
 }
 
-// parseArgs parses flags that may come before or after positional arguments.
+// parseArgs parses flags that may come before or after positional arguments. Everything after
+// a "--" is positional and passed on untouched (upds exec ... -- terraform apply -auto-approve).
 func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	var tail []string
+	for i, a := range args {
+		if a == "--" {
+			args, tail = args[:i], args[i+1:]
+			break
+		}
+	}
 	var positional []string
 	for {
 		if err := fs.Parse(args); err != nil {
@@ -70,10 +78,7 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 		}
 		args = fs.Args()
 		if len(args) == 0 {
-			return positional, nil
-		}
-		if args[0] == "--" {
-			return append(positional, args[1:]...), nil
+			return append(positional, tail...), nil
 		}
 		positional = append(positional, args[0])
 		args = args[1:]
