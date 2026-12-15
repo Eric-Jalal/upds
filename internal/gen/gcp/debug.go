@@ -7,12 +7,13 @@ import (
 )
 
 // Dump prints the requests the source analysis finds for the named Terraform types.
-func Dump(out io.Writer, root string, names []string) error {
+func Dump(out io.Writer, root, cacheDir string, names []string) error {
 	src, err := loadSource(root, "")
 	if err != nil {
 		return err
 	}
 	w := newWalker(src)
+	disc := newDiscovery(cacheDir)
 	want := map[string]bool{}
 	for _, n := range names {
 		want[n] = true
@@ -28,7 +29,16 @@ func Dump(out io.Writer, root string, names []string) error {
 				for _, g := range q.guards {
 					gs = append(gs, g.op+"("+strings.Join(g.attrs, "|")+")")
 				}
-				fmt.Fprintf(out, "  %-6s %-6s %s  [%s] %s\n", a, q.verb, q.template, q.evidence, strings.Join(gs, " & "))
+				ids, err := disc.matchRequest(q)
+				m := strings.Join(ids, ",")
+				if err != nil {
+					m = "!! " + err.Error()
+				}
+				what := q.verb + " " + q.template
+				if q.method != "" {
+					what = "client " + q.api.name + "/" + q.api.version + " " + q.method
+				}
+				fmt.Fprintf(out, "  %-6s %s  [%s] %s\n         -> %s\n", a, what, q.evidence, strings.Join(gs, " & "), m)
 			}
 		}
 	}

@@ -15,7 +15,7 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "gcp-dump":
-		if err := gcp.Dump(os.Stdout, os.Args[2], os.Args[3:]); err != nil {
+		if err := gcp.Dump(os.Stdout, os.Args[2], cacheDir(), os.Args[3:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -23,4 +23,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "unknown command", os.Args[1])
 		os.Exit(2)
 	}
+}
+
+// cacheDir holds downloaded discovery documents and datasets: $UPDS_CACHE or the user cache.
+func cacheDir() string {
+	if d := os.Getenv("UPDS_CACHE"); d != "" {
+		return d
+	}
+	d, err := os.UserCacheDir()
+	if err != nil {
+		return ".upds-cache"
+	}
+	return d + "/upds"
 }
