@@ -97,6 +97,25 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 	return idx, nil
 }
 
+// permPrefixAliases are APIs whose permissions use another service name than their method ids.
+var permPrefixAliases = map[string]string{
+	"sql":                  "cloudsql",
+	"cloudresourcemanager": "resourcemanager",
+	"bigqueryreservation":  "bigquery",
+	"bigquerydatatransfer": "bigquery",
+	"bigqueryconnection":   "bigquery",
+	"bigquerydatapolicy":   "bigquery",
+	"bigtableadmin":        "bigtable",
+	"servicenetworking":    "servicenetworking",
+	"cloudfunctions":       "cloudfunctions",
+	"cloudidentity":        "cloudidentity",
+	"identitytoolkit":      "firebaseauth",
+	"firebasedatabase":     "firebasedatabase",
+	"accesscontextmanager": "accesscontextmanager",
+	"essentialcontacts":    "essentialcontacts",
+	"sqladmin":             "cloudsql",
+}
+
 // verbRules maps REST method verbs to the IAM permission verbs Google uses for them.
 var verbRules = map[string][]string{
 	"insert":         {"create"},
@@ -122,21 +141,51 @@ func (idx *permIndex) permissions(methodID string) ([]string, string) {
 	if verb == "testIamPermissions" {
 		return nil, permNone // answered for any caller
 	}
-	collection := parts[len(parts)-2]
+	collections := []string{parts[len(parts)-2]}
+	if len(parts) >= 4 {
+		// Nested collections are often one permission noun: plugins.instances -> pluginInstances.
+		parent, child := parts[len(parts)-3], parts[len(parts)-2]
+		collections = append(collections, singular(parent)+upperFirst(child))
+	}
 	prefixes := []string{parts[0]}
 	if p, ok := idx.prefix[parts[0]]; ok && p != parts[0] {
 		prefixes = append([]string{p}, prefixes...)
 	}
+	if p, ok := permPrefixAliases[parts[0]]; ok {
+		prefixes = append([]string{p}, prefixes...)
+	}
 	verbs := append(append([]string{}, verbRules[verb]...), verb)
 	for _, prefix := range prefixes {
-		for _, v := range verbs {
-			candidate := prefix + "." + collection + "." + v
-			if idx.valid[candidate] {
-				return []string{candidate}, permConvention
+		for _, collection := range collections {
+			for _, v := range verbs {
+				candidate := prefix + "." + collection + "." + v
+				if idx.valid[candidate] {
+					return []string{candidate}, permConvention
+				}
 			}
 		}
 	}
 	return nil, permNone
+}
+
+// singular turns a REST collection name into its singular: policies -> policy, instances -> instance.
+func singular(s string) string {
+	switch {
+	case strings.HasSuffix(s, "ies"):
+		return s[:len(s)-3] + "y"
+	case strings.HasSuffix(s, "sses"), strings.HasSuffix(s, "xes"):
+		return s[:len(s)-2]
+	case strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss"):
+		return s[:len(s)-1]
+	}
+	return s
+}
+
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 func argmax(votes map[string]int) string {
