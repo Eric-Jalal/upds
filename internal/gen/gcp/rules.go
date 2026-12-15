@@ -59,15 +59,19 @@ var attachedIdentity = map[string]bool{"serviceAccount": true, "serviceAccountEm
 
 // computeUses maps compute API reference fields to the permission on the referenced resource.
 var computeUses = map[string]string{
-	"network":          "compute.networks.use",
-	"subnetwork":       "compute.subnetworks.use",
-	"natIP":            "compute.addresses.use",
-	"accessConfigs":    "compute.subnetworks.useExternalIp",
-	"image":            "compute.images.useReadOnly",
-	"sourceImage":      "compute.images.useReadOnly",
-	"snapshot":         "compute.snapshots.useReadOnly",
-	"sourceSnapshot":   "compute.snapshots.useReadOnly",
-	"resourcePolicies": "compute.resourcePolicies.use",
+	"network":                "compute.networks.use",
+	"subnetwork":             "compute.subnetworks.use",
+	"natIP":                  "compute.addresses.use",
+	"accessConfigs":          "compute.subnetworks.useExternalIp",
+	"image":                  "compute.images.useReadOnly",
+	"sourceImage":            "compute.images.useReadOnly",
+	"snapshot":               "compute.snapshots.useReadOnly",
+	"sourceSnapshot":         "compute.snapshots.useReadOnly",
+	"resourcePolicies":       "compute.resourcePolicies.use",
+	"sourceInstanceTemplate": "compute.instanceTemplates.useReadOnly",
+	"sourceMachineImage":     "compute.machineImages.useReadOnly",
+	"storagePool":            "compute.storagePools.use",
+	"source":                 "compute.disks.use",
 }
 
 // computeInsertSetters: a compute insert that carries these fields also needs the matching set permission.
@@ -76,6 +80,7 @@ var computeInsertSetters = map[string]string{
 	"tags.items":         "setTags",
 	"metadata":           "setMetadata",
 	"deletionProtection": "setDeletionProtection",
+	"serviceAccounts":    "setServiceAccount",
 }
 
 // applyRules adds the authorization checks of the rules above to create and update.
@@ -128,8 +133,58 @@ func applyRules(m *manifest.Manifest, fields []metaField, valid map[string]bool)
 		if action == "create" {
 			added = append(added, computeSetters(m, fields, valid)...)
 		}
+		supersede(act, added, m.Service() == "compute")
 		act.Operations = append(act.Operations, added...)
 	}
+}
+
+// supersede removes from the API calls of an action the permissions a rule now states with a
+// condition: the platform reference lists them for the call unconditionally, but they are only
+// checked when the request carries the referencing field. For compute, a use permission on a
+// kind of resource this type cannot reference at all is dropped as well.
+func supersede(act *manifest.Action, rules []*manifest.Operation, compute bool) {
+	conditional := map[string]bool{}
+	for _, r := range rules {
+		for _, p := range r.Permissions {
+			conditional[p] = true
+		}
+	}
+	unreachable := map[string]bool{}
+	if compute {
+		for _, p := range computeUses {
+			if !conditional[p] && (strings.HasSuffix(p, ".useReadOnly") || strings.HasSuffix(p, ".use")) {
+				unreachable[p] = true
+			}
+		}
+	}
+	for _, op := range act.Operations {
+		if op.PermissionSource != permDocumented {
+			continue
+		}
+		var keep []string
+		for _, p := range op.Permissions {
+			if conditional[p] && !isPrimary(op.Call, p) {
+				continue
+			}
+			if unreachable[p] {
+				continue
+			}
+			keep = append(keep, p)
+		}
+		if len(keep) > 0 {
+			op.Permissions = keep
+		}
+	}
+}
+
+// isPrimary reports whether a permission is the call's own (pubsub.topics.create for
+// pubsub.projects.topics.create), which a rule never replaces.
+func isPrimary(call, perm string) bool {
+	parts := strings.Split(call, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	return strings.Contains(perm, "."+parts[len(parts)-2]+".")
 }
 
 // computeSetters handles compute inserts that set labels, network tags, metadata or deletion protection.
