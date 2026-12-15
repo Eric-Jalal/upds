@@ -1,0 +1,100 @@
+// Package risk classifies permissions that let a deployment identity widen its own access,
+// act as another identity, or read secrets. Reports ask for a second look at these.
+package risk
+
+import "strings"
+
+// Categories, most severe first.
+const (
+	PermissionManagement = "permission-management" // grants or edits access
+	Impersonation        = "impersonation"         // acts as or mints credentials for another identity
+	CodeAsIdentity       = "runs-code-as-identity" // starts code that runs with an attached identity
+	SecretAccess         = "secret-access"         // reads secret material
+)
+
+// gcpExact lists Google Cloud permissions known to allow privilege escalation or secret access.
+var gcpExact = map[string]string{
+	"iam.serviceAccounts.actAs":                  Impersonation,
+	"iam.serviceAccounts.getAccessToken":         Impersonation,
+	"iam.serviceAccounts.getOpenIdToken":         Impersonation,
+	"iam.serviceAccounts.implicitDelegation":     Impersonation,
+	"iam.serviceAccounts.signBlob":               Impersonation,
+	"iam.serviceAccounts.signJwt":                Impersonation,
+	"iam.serviceAccountKeys.create":              Impersonation,
+	"iam.roles.create":                           PermissionManagement,
+	"iam.roles.update":                           PermissionManagement,
+	"orgpolicy.policy.set":                       PermissionManagement,
+	"iam.workloadIdentityPools.create":           Impersonation,
+	"iam.workloadIdentityPoolProviders.create":   Impersonation,
+	"iam.workloadIdentityPoolProviders.update":   Impersonation,
+	"storage.hmacKeys.create":                    Impersonation,
+	"apikeys.keys.create":                        Impersonation,
+	"container.clusters.getCredentials":          Impersonation,
+	"compute.instances.setMetadata":              CodeAsIdentity,
+	"compute.projects.setCommonInstanceMetadata": CodeAsIdentity,
+	"compute.instances.setServiceAccount":        CodeAsIdentity,
+	"cloudbuild.builds.create":                   CodeAsIdentity,
+	"deploymentmanager.deployments.create":       CodeAsIdentity,
+	"cloudfunctions.functions.create":            CodeAsIdentity,
+	"cloudfunctions.functions.update":            CodeAsIdentity,
+	"run.services.create":                        CodeAsIdentity,
+	"run.services.update":                        CodeAsIdentity,
+	"run.jobs.create":                            CodeAsIdentity,
+	"run.jobs.run":                               CodeAsIdentity,
+	"composer.environments.create":               CodeAsIdentity,
+	"dataflow.jobs.create":                       CodeAsIdentity,
+	"dataproc.clusters.create":                   CodeAsIdentity,
+	"secretmanager.versions.access":              SecretAccess,
+	"cloudkms.cryptoKeyVersions.useToDecrypt":    SecretAccess,
+}
+
+// awsExact lists AWS actions known to allow privilege escalation or secret access. The AWS
+// generator adds every action the service reference marks as permission management.
+var awsExact = map[string]string{
+	"iam:PassRole":                  Impersonation,
+	"sts:AssumeRole":                Impersonation,
+	"iam:CreateAccessKey":           Impersonation,
+	"iam:CreateLoginProfile":        Impersonation,
+	"iam:UpdateLoginProfile":        Impersonation,
+	"iam:UpdateAssumeRolePolicy":    PermissionManagement,
+	"lambda:CreateFunction":         CodeAsIdentity,
+	"lambda:UpdateFunctionCode":     CodeAsIdentity,
+	"ec2:RunInstances":              CodeAsIdentity,
+	"ecs:RunTask":                   CodeAsIdentity,
+	"ecs:RegisterTaskDefinition":    CodeAsIdentity,
+	"glue:CreateDevEndpoint":        CodeAsIdentity,
+	"cloudformation:CreateStack":    CodeAsIdentity,
+	"codebuild:StartBuild":          CodeAsIdentity,
+	"ssm:SendCommand":               CodeAsIdentity,
+	"ssm:StartSession":              CodeAsIdentity,
+	"secretsmanager:GetSecretValue": SecretAccess,
+	"ssm:GetParameter":              SecretAccess,
+	"ssm:GetParameters":             SecretAccess,
+	"kms:Decrypt":                   SecretAccess,
+}
+
+// Classify returns the risk category of a permission, or "" when it is ordinary.
+func Classify(platform, permission string) string {
+	switch platform {
+	case "gcp":
+		if c, ok := gcpExact[permission]; ok {
+			return c
+		}
+		if strings.HasSuffix(permission, ".setIamPolicy") {
+			return PermissionManagement
+		}
+	case "aws":
+		if c, ok := awsExact[permission]; ok {
+			return c
+		}
+		if strings.HasPrefix(permission, "iam:") {
+			action := strings.TrimPrefix(permission, "iam:")
+			for _, prefix := range []string{"Put", "Attach", "Detach", "Delete", "Create", "Update", "Set", "Add", "Remove"} {
+				if strings.HasPrefix(action, prefix) && (strings.Contains(action, "Policy") || strings.Contains(action, "UserToGroup")) {
+					return PermissionManagement
+				}
+			}
+		}
+	}
+	return ""
+}
