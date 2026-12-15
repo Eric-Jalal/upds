@@ -59,22 +59,31 @@ type registration struct {
 func loadSource(root, version string) (*source, error) {
 	src := &source{root: root, version: version, fset: token.NewFileSet(), pkgs: map[string]*pkg{}, byProduct: map[string]*pkg{}}
 	servicesDir := filepath.Join(root, "google", "services")
-	entries, err := os.ReadDir(servicesDir)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", servicesDir, err)
+	if _, err := os.Stat(servicesDir); err != nil {
+		return nil, fmt.Errorf("not a terraform-provider-google checkout: %w", err)
 	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+	// Every directory under google/services is a package, including nested ones such as
+	// resourcemanager/client.
+	err := filepath.WalkDir(servicesDir, func(dir string, e os.DirEntry, err error) error {
+		if err != nil || !e.IsDir() || dir == servicesDir {
+			return err
 		}
-		p, err := src.parsePackage(filepath.Join(servicesDir, e.Name()), modulePath+"/google/services/"+e.Name())
+		rel, _ := filepath.Rel(filepath.Join(root), dir)
+		p, err := src.parsePackage(dir, modulePath+"/"+filepath.ToSlash(rel))
 		if err != nil {
-			return nil, err
+			return err
+		}
+		if len(p.files) == 0 {
+			return nil
 		}
 		src.pkgs[p.path] = p
 		if p.product != "" {
 			src.byProduct[strings.ToLower(p.product)] = p
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	for _, p := range src.pkgs {
 		src.regs = append(src.regs, findRegistrations(p)...)
@@ -226,13 +235,24 @@ func importsOf(f *ast.File) map[string]string {
 	m := map[string]string{}
 	for _, imp := range f.Imports {
 		path, _ := strconv.Unquote(imp.Path.Value)
-		alias := filepath.Base(path)
+		alias := defaultImportName(path)
 		if imp.Name != nil {
 			alias = imp.Name.Name
 		}
 		m[alias] = path
 	}
 	return m
+}
+
+// defaultImportName is the package name an unaliased import binds: the last path element, or the
+// one before it when the last is a version (google.golang.org/api/storage/v1 -> storage).
+func defaultImportName(path string) string {
+	parts := strings.Split(path, "/")
+	last := parts[len(parts)-1]
+	if len(parts) > 1 && versionSeg.MatchString(last) {
+		return parts[len(parts)-2]
+	}
+	return last
 }
 
 func receiverType(fd *ast.FuncDecl) string {

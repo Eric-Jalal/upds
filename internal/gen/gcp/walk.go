@@ -499,8 +499,17 @@ func (f *fn) sendRequest(cs callSite, evidence string) []request {
 		if verb == wildcard || verb == "" {
 			verb = "?"
 		}
+		var finished []string
 		for _, t := range templates {
-			out = append(out, request{verb: verb, template: f.finish(t), evidence: evidence, guards: cs.guards})
+			if ft := f.finish(t); ft != "" {
+				finished = append(finished, ft)
+			}
+		}
+		if len(finished) == 0 {
+			finished = []string{""} // kept so coverage reports show the unrecoverable request
+		}
+		for _, t := range dedupe(finished) {
+			out = append(out, request{verb: verb, template: t, evidence: evidence, guards: cs.guards})
 		}
 	}
 	return out
