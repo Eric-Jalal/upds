@@ -6,10 +6,10 @@
  "types": 1725,
  "types_complete": 1646,
  "types_with_gaps": 79,
- "operations": 18890,
+ "operations": 18379,
  "operations_by_permission_source": {
   "convention": 314,
-  "documented": 18544,
+  "documented": 18033,
   "none": 32
  },
  "gap_reasons": {

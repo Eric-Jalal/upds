@@ -64,6 +64,7 @@ type crudEntry struct {
 	Update       string `json:"update"`
 	Delete       string `json:"delete"`
 	Tags         *struct {
+		ResourceType     string `json:"resource_type"`
 		ListTagsSymbol   string `json:"list_tags_symbol"`
 		UpdateTagsSymbol string `json:"update_tags_symbol"`
 	} `json:"tags"`
@@ -225,6 +226,9 @@ func (g *generator) manifest(e crudEntry, cov *Coverage) *manifest.Manifest {
 				addGap("handler not in the model", action+" "+sym[strings.LastIndex(sym, "/")+1:])
 				continue
 			}
+			if e.Tags != nil && e.Tags.ResourceType != "" && (fn == "ListTags" || fn == "UpdateTags") {
+				ops = tagArm(ops, e.Tags.ResourceType)
+			}
 			for _, op := range ops {
 				for _, o := range g.operations(op, sym, action, addGap, cov) {
 					if !seen[o.Call] {
@@ -331,6 +335,21 @@ func resourceID(tfType, module string) string {
 		module = "unknown"
 	}
 	return "aws/" + module + "/" + strings.ReplaceAll(rest, "_", "-")
+}
+
+// tagArm keeps the tag operations of one resource kind: a service's ListTags switches on the
+// resource type (ListRoleTags for a role, GetBucketTagging for a bucket).
+func tagArm(ops []sdkOp, resourceType string) []sdkOp {
+	var out []sdkOp
+	for _, op := range ops {
+		if strings.Contains(op.Operation, resourceType) {
+			out = append(out, op)
+		}
+	}
+	if len(out) == 0 {
+		return ops
+	}
+	return out
 }
 
 // isNoop recognises the SDK's do-nothing handlers (schema.Noop, schema.NoopContext).
