@@ -11,3 +11,4 @@ examples/**/tf.plan
 /upds
 /upds-gen
 dist/
+.DS_Store

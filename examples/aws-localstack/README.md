@@ -12,17 +12,16 @@ produced against a local AWS API emulator (moto server on port 4566, driven thro
 state. Every outgoing request appears as a `HTTP Request Sent` record with `rpc.service`,
 `rpc.method`, `tf_rpc` and `tf_resource_type`.
 
-`upds.differential` compares, per resource, the operations the manifests declare for the planned
-actions with the operations observed in the logs, at the operation level (call names) and at the
-permission level (observed methods mapped to IAM actions through `reference/iam-map.json`).
+`upds verify` compares the permissions derived for each plan with the calls observed in its logs.
+CI runs it on every commit and fails if an observed call needed a permission the plan was not
+declared to need.
 
-* `differential-before.json` - the check as first run, with the manifests as drafted and
-  independently reviewed. These are the numbers reported in the paper.
-* `differential-after.json`  - after adding the one missing operation the check found
-  (`kms:DescribeKey` for a CMK-encrypted DynamoDB table) and renaming the S3 operations to their
-  API names. Permission-level recall is then 100 % on the change and the destruction and 96 % on
-  creation, where the two remaining "misses" are tagging actions the SDK map attaches to every
-  create call although no tags were sent.
+* `differential-before.json`, `differential-after.json`: results of the first version of this
+  check (October 2026, curated manifests only), kept for reference.
+
+With the generated AWS catalog and the curated manifests combined, `upds verify` reports
+permission recall of 100 % for all three plans and precision of 58 % (create), 75 % (update) and
+81 % (destroy).
 
 Two kinds of declared permissions can never be observed in client traffic and therefore lower the
 measured precision without being wrong: permissions a service evaluates on the caller's behalf
@@ -32,9 +31,12 @@ cannot see (emptying a bucket that holds objects, detaching network interfaces a
 has, removing a role from instance profiles it belongs to). The manifests declare the latter
 unconditionally on purpose.
 
-Reproduce:
+Check:
+
+    upds verify plan-create.json logs/create-plan.log logs/create-apply.log
+
+Reproduce the logs (local emulator, test credentials only):
 
     moto_server -p 4566 &
     export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=eu-north-1
     TF_LOG_PROVIDER=debug TF_LOG_PATH=logs/create-apply.log tflocal apply -auto-approve
-    python -c "from upds.differential import run; from pathlib import Path; print(run(Path('plan-create.json'), [Path('logs/create-apply.log')])['summary'])"
