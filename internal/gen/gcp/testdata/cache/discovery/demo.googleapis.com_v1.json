@@ -1,0 +1,77 @@
+{
+ "name": "demo",
+ "version": "v1",
+ "servicePath": "",
+ "resources": {
+  "projects": {
+   "resources": {
+    "widgets": {
+     "methods": {
+      "create": {
+       "id": "demo.projects.widgets.create",
+       "httpMethod": "POST",
+       "flatPath": "v1/projects/{projectsId}/widgets",
+       "path": "v1/{+parent}/widgets"
+      },
+      "get": {
+       "id": "demo.projects.widgets.get",
+       "httpMethod": "GET",
+       "flatPath": "v1/projects/{projectsId}/widgets/{widgetsId}",
+       "path": "v1/{+name}"
+      },
+      "patch": {
+       "id": "demo.projects.widgets.patch",
+       "httpMethod": "PATCH",
+       "flatPath": "v1/projects/{projectsId}/widgets/{widgetsId}",
+       "path": "v1/{+name}"
+      },
+      "delete": {
+       "id": "demo.projects.widgets.delete",
+       "httpMethod": "DELETE",
+       "flatPath": "v1/projects/{projectsId}/widgets/{widgetsId}",
+       "path": "v1/{+name}"
+      },
+      "setLabels": {
+       "id": "demo.projects.widgets.setLabels",
+       "httpMethod": "POST",
+       "flatPath": "v1/projects/{projectsId}/widgets/{widgetsId}:setLabels",
+       "path": "v1/{+name}:setLabels"
+      },
+      "getIamPolicy": {
+       "id": "demo.projects.widgets.getIamPolicy",
+       "httpMethod": "GET",
+       "flatPath": "v1/projects/{projectsId}/widgets/{widgetsId}:getIamPolicy",
+       "path": "v1/{+resource}:getIamPolicy"
+      },
+      "setIamPolicy": {
+       "id": "demo.projects.widgets.setIamPolicy",
+       "httpMethod": "POST",
+       "flatPath": "v1/projects/{projectsId}/widgets/{widgetsId}:setIamPolicy",
+       "path": "v1/{+resource}:setIamPolicy"
+      },
+      "transfer": {
+       "id": "demo.projects.widgets.transfer",
+       "httpMethod": "POST",
+       "flatPath": "v1/projects/{projectsId}/widgets/{widgetsId}:transfer",
+       "path": "v1/{+name}:transfer"
+      }
+     }
+    },
+    "locations": {
+     "resources": {
+      "operations": {
+       "methods": {
+        "get": {
+         "id": "demo.projects.locations.operations.get",
+         "httpMethod": "GET",
+         "flatPath": "v1/projects/{projectsId}/locations/{locationsId}/operations/{operationsId}",
+         "path": "v1/{+name}"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}
