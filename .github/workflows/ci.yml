@@ -1,13 +1,34 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
-      - run: pip install -e . pytest
-      - run: upds validate
-      - run: python -m pytest -q
-      - run: upds extract examples/aws-localstack/plan-create.json --fail-closed --format markdown
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race ./...
+      - name: Build
+        run: go build -o upds ./cmd/upds
+      - name: Every built-in manifest is valid
+        run: ./upds validate
+      - name: Reports on the examples
+        run: |
+          ./upds permissions examples/gcp-app/plan-create.json > /dev/null
+          ./upds permissions examples/aws-localstack/plan-update.json --format json > /dev/null
+      - name: Declared versus observed on the emulator logs (no missing permission)
+        run: |
+          for s in create update destroy; do
+            ./upds verify examples/aws-localstack/plan-$s.json \
+              examples/aws-localstack/logs/$s-plan.log examples/aws-localstack/logs/$s-apply.log --fail-on-missing
+          done
