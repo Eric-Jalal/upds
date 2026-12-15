@@ -150,12 +150,13 @@ func (f *fn) typedCall(c *ast.CallExpr, cs callSite) (apiRef, string, bool) {
 		names = append([]string{s.Sel.Name}, names...)
 		x = s.X
 	}
-	if len(names) < 2 {
-		return apiRef{}, "", false
-	}
-	ref, ok := f.clientRoot(x, cs)
+	ref, prefix, ok := f.clientRoot(x, cs)
 	if !ok {
 		return apiRef{}, "", false
+	}
+	names = append(prefix, names...)
+	if len(names) < 2 {
+		return apiRef{}, "", false // a method on the client itself, not an API call
 	}
 	for i, n := range names {
 		names[i] = lowerFirst(n)
@@ -163,21 +164,33 @@ func (f *fn) typedCall(c *ast.CallExpr, cs callSite) (apiRef, string, bool) {
 	return ref, strings.Join(names, "."), true
 }
 
-// clientRoot reports whether an expression is a client: a constructor call or a variable set from one.
-func (f *fn) clientRoot(x ast.Expr, cs callSite) (apiRef, bool) {
+// clientRoot reports whether an expression is a client: a constructor call, a resource service
+// built from a client (storage.NewObjectsService(client)), or a variable set from either. It
+// returns the resource names the root already selects.
+func (f *fn) clientRoot(x ast.Expr, cs callSite) (apiRef, []string, bool) {
 	switch v := x.(type) {
 	case *ast.CallExpr:
-		return f.constructorRef(v.Fun)
-	case *ast.Ident:
-		for _, d := range f.reaching(v.Name, cs.call.Pos(), cs.chain) {
-			if call, ok := d.rhs.(*ast.CallExpr); ok {
-				if ref, ok := f.constructorRef(call.Fun); ok {
-					return ref, true
+		if ref, ok := f.constructorRef(v.Fun); ok {
+			return ref, nil, true
+		}
+		if sel, ok := v.Fun.(*ast.SelectorExpr); ok && len(v.Args) == 1 {
+			if res, ok := strings.CutPrefix(sel.Sel.Name, "New"); ok && strings.HasSuffix(res, "Service") && res != "Service" {
+				if ref, prefix, ok := f.clientRoot(v.Args[0], cs); ok {
+					return ref, append(prefix, strings.TrimSuffix(res, "Service")), true
 				}
 			}
 		}
+	case *ast.Ident:
+		for _, d := range f.reaching(v.Name, cs.call.Pos(), cs.chain) {
+			if d.rhs == nil {
+				continue
+			}
+			if ref, prefix, ok := f.clientRoot(d.rhs, callSite{call: cs.call, chain: d.chain}); ok {
+				return ref, prefix, true
+			}
+		}
 	}
-	return apiRef{}, false
+	return apiRef{}, nil, false
 }
 
 func (f *fn) constructorRef(fun ast.Expr) (apiRef, bool) {
@@ -515,7 +528,7 @@ func (f *fn) sendRequest(cs callSite, evidence string) []request {
 	return out
 }
 
-var placeholder = regexp.MustCompile(`\{\{([A-Za-z0-9_]+)\}\}`)
+var placeholder = regexp.MustCompile(`\{\{%?([A-Za-z0-9_]+)\}\}`)
 
 // finish expands base-path placeholders, turns every other placeholder into a wildcard and drops
 // the query string. A template that does not start with a URL scheme is not recoverable.
