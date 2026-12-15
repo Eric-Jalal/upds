@@ -236,7 +236,11 @@ func (g *GCP) editPolicy(ctx context.Context, project string, edit func(map[stri
 		policy["version"] = 3 // conditions need policy version 3
 		status, err := g.call(ctx, http.MethodPost, base+":setIamPolicy", map[string]any{"policy": policy, "updateMask": "bindings,etag,version"}, nil)
 		if status == http.StatusConflict || status == http.StatusPreconditionFailed {
-			time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
+			}
 			continue
 		}
 		return err

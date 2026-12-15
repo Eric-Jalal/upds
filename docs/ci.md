@@ -197,6 +197,11 @@ What each identity needs:
 `upds wait` runs as the apply identity and polls `testIamPermissions` until the grant is in
 effect: IAM changes usually take under a minute, sometimes a few.
 
+One apply at a time per apply identity: a grant replaces the permissions of the identity's role,
+so two overlapping applies through the same identity would share one permission set. Use a
+GitHub concurrency group per stack (Atlantis locks per project already), or give each stack its
+own apply identity and `--gcp-role-id`.
+
 ### AWS
 
 The same three jobs, with `aws-actions/configure-aws-credentials`:
