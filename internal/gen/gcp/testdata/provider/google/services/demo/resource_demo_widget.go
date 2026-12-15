@@ -3,8 +3,8 @@ package demo
 import (
 	"fmt"
 
-	democlient "github.com/hashicorp/terraform-provider-google/google/services/demo/client"
 	"github.com/hashicorp/terraform-provider-google/google/registry"
+	democlient "github.com/hashicorp/terraform-provider-google/google/services/demo/client"
 	"github.com/hashicorp/terraform-provider-google/google/tpgresource"
 	transport_tpg "github.com/hashicorp/terraform-provider-google/google/transport"
 )
