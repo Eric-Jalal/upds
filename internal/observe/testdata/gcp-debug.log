@@ -1,0 +1,28 @@
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: 2026/12/16 01:35:32 [DEBUG] Google API Request Details:
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: ---[ REQUEST ]---------------------------------------
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: GET /v1/projects/example-project/topics/events?alt=json HTTP/1.1
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: Host: 127.0.0.1:18089
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: User-Agent: Terraform/1.5.7 (+https://www.terraform.io) Terraform-Plugin-SDK/2.40.1 terraform-provider-google/8.12.0
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: Content-Type: application/json
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: Accept-Encoding: gzip
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: 
+2026-12-16T01:35:32.733+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: 
+2026-12-16T01:35:32.734+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: -----------------------------------------------------
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: 2026/12/16 01:35:32 [DEBUG] Google API Response Details:
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: ---[ RESPONSE ]--------------------------------------
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: HTTP/1.0 404 Not Found
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: Connection: close
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: Content-Length: 65
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: Content-Type: application/json
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: Date: Tue, 15 Dec 2026 23:35:32 GMT
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: Server: BaseHTTP/0.6 Python/3.11.5
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: 
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: {
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5:  "error": {
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5:   "code": 404,
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5:   "message": "not found",
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5:   "status": "NOT_FOUND"
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5:  }
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: }
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: -----------------------------------------------------
+2026-12-16T01:35:32.735+0200 [DEBUG] provider.terraform-provider-google_v8.12.0_x5: 2026/12/16 01:35:32 [WARN] Removing PubsubTopic "projects/example-project/topics/events" because it's gone
