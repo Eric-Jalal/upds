@@ -37,6 +37,9 @@ type Manifest struct {
 	Actions         map[string]*Action  `json:"actions" yaml:"actions"`
 	Risk            *Risk               `json:"risk,omitempty" yaml:"risk,omitempty"`
 	Provenance      Provenance          `json:"provenance" yaml:"provenance"`
+	// Gaps lists provider requests whose permissions could not be determined. A report shows
+	// them so nobody mistakes an incomplete declaration for a complete one.
+	Gaps []string `json:"gaps,omitempty" yaml:"gaps,omitempty"`
 
 	// Origin is where the manifest was loaded from (a file path or "catalog:<platform>"). Not serialised.
 	Origin string `json:"-" yaml:"-"`
@@ -119,6 +122,7 @@ type Provenance struct {
 	Sources      []string `json:"sources,omitempty" yaml:"sources,omitempty"`
 	Generator    string   `json:"generator,omitempty" yaml:"generator,omitempty"`
 	LastReviewed string   `json:"last_reviewed,omitempty" yaml:"last_reviewed,omitempty"`
+	ReviewedBy   string   `json:"reviewed_by,omitempty" yaml:"reviewed_by,omitempty"`
 	Notes        string   `json:"notes,omitempty" yaml:"notes,omitempty"`
 }
 
