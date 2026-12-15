@@ -222,9 +222,7 @@ func (r *Report) Usages() []Usage {
 				u = &Usage{Permission: p, Platform: rec.Platform, Unknown: true}
 				byPerm[key] = u
 			}
-			if rec.Action != manifest.ActionRead {
-				u.Write = true
-			}
+			u.Write = !IsReadPermission(rec.Platform, p)
 			if rec.Condition != "unknown" {
 				certain[key] = true
 			}
@@ -254,6 +252,38 @@ func (r *Report) Usages() []Usage {
 		return a.Permission < b.Permission
 	})
 	return out
+}
+
+// readVerbs are permission verbs that only read.
+var readVerbs = []string{"get", "list", "describe", "head", "view", "search", "lookup", "read", "query", "test", "check", "batchget", "fetch"}
+
+// IsReadPermission reports whether a permission only reads, judged by its verb: the AWS action
+// name (s3:GetBucketPolicy) or the last part of a Google Cloud permission (pubsub.topics.get).
+func IsReadPermission(platform, permission string) bool {
+	var verb string
+	switch platform {
+	case "aws":
+		_, verb, _ = strings.Cut(permission, ":")
+	case "gcp":
+		verb = permission[strings.LastIndex(permission, ".")+1:]
+	case "azure":
+		return strings.HasSuffix(permission, "/read")
+	case "kubernetes":
+		_, verb, _ = strings.Cut(permission, ":")
+		return verb == "get" || verb == "list" || verb == "watch"
+	default:
+		return false
+	}
+	lower := strings.ToLower(verb)
+	if strings.HasSuffix(lower, "iampolicy") && strings.HasPrefix(lower, "set") {
+		return false
+	}
+	for _, rv := range readVerbs {
+		if strings.HasPrefix(lower, rv) {
+			return true
+		}
+	}
+	return false
 }
 
 // Counts summarises the plan's actions.
