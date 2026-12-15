@@ -218,13 +218,25 @@ func neededBy(list []string, n int) string {
 	shown := limit(list, n)
 	out := make([]string, len(shown))
 	for i, s := range shown {
-		out[i] = escapePipes(s)
+		out[i] = escapePipes(shorten(s, 140))
 	}
 	text := strings.Join(out, "<br>")
 	if len(list) > n {
 		text += fmt.Sprintf("<br>and %d more", len(list)-n)
 	}
 	return text
+}
+
+// shorten cuts long purposes at a word boundary.
+func shorten(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := strings.LastIndex(s[:n], " ")
+	if cut < n/2 {
+		cut = n
+	}
+	return s[:cut] + "…"
 }
 
 func codeList(perms []string) string {

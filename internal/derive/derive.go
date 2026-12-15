@@ -229,7 +229,11 @@ func (r *Report) Usages() []Usage {
 			if c := risk.Classify(rec.Platform, p); severity(c) > severity(u.Risk) {
 				u.Risk = c
 			}
-			u.NeededBy = append(u.NeededBy, rec.Address+": "+rec.Action+" "+rec.Call)
+			use := rec.Address + ": " + rec.Action + " " + rec.Call
+			if rec.Purpose != "" {
+				use += " (" + rec.Purpose + ")"
+			}
+			u.NeededBy = append(u.NeededBy, use)
 		}
 	}
 	out := make([]Usage, 0, len(byPerm))
