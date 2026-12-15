@@ -65,6 +65,13 @@ func Generate(opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	roles, err := loadGoogleRoles(opts.CacheDir, opts.Generated)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range roles.Permissions {
+		perms.valid[p] = true
+	}
 	meta, err := loadMeta(opts.ProviderRoot)
 	if err != nil {
 		return nil, err
@@ -112,6 +119,7 @@ func buildManifest(r *resourceOps, meta resourceMeta, disc *discovery, perms *pe
 			Sources: []string{
 				"terraform-provider-google " + opts.ProviderVersion + " source (" + meta.generationType() + ")",
 				"Google API discovery documents",
+				"Google IAM roles and permissions index (" + opts.Generated + ")",
 				"iann0036/iam-dataset@" + shortRef(opts.IAMDatasetRef) + " (MIT)",
 			},
 			LastReviewed: opts.Generated,
@@ -160,7 +168,7 @@ func buildManifest(r *resourceOps, meta resourceMeta, disc *discovery, perms *pe
 			ps, source := perms.permissions(id)
 			cov.Methods++
 			cov.MethodsByPerm[source]++
-			if source == permNone && !strings.HasSuffix(id, ".testIamPermissions") {
+			if source == permNone && !needsNoPermission(id) {
 				addGap("no permission known for method", id)
 			}
 			act.Operations = append(act.Operations, &manifest.Operation{
@@ -252,6 +260,14 @@ func conditionKey(c *manifest.Condition) string {
 	}
 	sort.Strings(parts)
 	return c.Attr + "|" + c.Op + "|" + strings.Join(parts, ",") + fmt.Sprintf("|%d|%d", len(c.All), len(c.Any))
+}
+
+// needsNoPermission covers methods Google answers for any caller that started the operation or
+// can see the resource: permission checks and long-running operation polling.
+func needsNoPermission(methodID string) bool {
+	return strings.HasSuffix(methodID, ".testIamPermissions") ||
+		strings.HasSuffix(methodID, ".operations.get") || strings.HasSuffix(methodID, "Operations.get") ||
+		strings.HasSuffix(methodID, ".operations.wait")
 }
 
 func gapReason(err error) string {

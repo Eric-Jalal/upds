@@ -151,7 +151,12 @@ func argmax(votes map[string]int) string {
 
 func download(u string) ([]byte, error) {
 	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Get(u)
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "upds-gen/1 (+https://github.com/Eric-Jalal/upds)")
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
