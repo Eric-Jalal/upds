@@ -6,3 +6,8 @@ examples/**/terraform.tfstate*
 examples/**/*.zip
 examples/**/moto.log
 examples/**/preview.err
+examples/**/tf.plan
+.upds-cache/
+/upds
+/upds-gen
+dist/
