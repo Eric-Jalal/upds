@@ -31,6 +31,7 @@ type pkg struct {
 	fileOf  map[ast.Node]*ast.File          // top-level decl -> file
 	funcs   map[string]*ast.FuncDecl        // package-level functions
 	methods map[string]*ast.FuncDecl        // "Type.Method"
+	clients map[string]apiRef               // client constructor -> Google API it returns
 	product string                          // registry Product.Name
 	baseURL string                          // registry Product.BaseUrl
 }
@@ -47,9 +48,9 @@ type source struct {
 
 // registration is one registry.Schema{...}.Register() call.
 type registration struct {
-	name   string   // Terraform type name
-	kind   string   // resource | iam
-	pkg    *pkg     // package that registers it
+	name   string // Terraform type name
+	kind   string // resource | iam
+	pkg    *pkg   // package that registers it
 	file   *ast.File
 	schema ast.Expr // the Schema: expression
 }
@@ -84,7 +85,8 @@ func loadSource(root, version string) (*source, error) {
 
 func (src *source) parsePackage(dir, importPath string) (*pkg, error) {
 	p := &pkg{src: src, path: importPath, name: filepath.Base(dir), imports: map[*ast.File]map[string]string{},
-		fileOf: map[ast.Node]*ast.File{}, funcs: map[string]*ast.FuncDecl{}, methods: map[string]*ast.FuncDecl{}}
+		fileOf: map[ast.Node]*ast.File{}, funcs: map[string]*ast.FuncDecl{}, methods: map[string]*ast.FuncDecl{},
+		clients: map[string]apiRef{}}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -111,6 +113,9 @@ func (src *source) parsePackage(dir, importPath string) (*pkg, error) {
 			}
 			if fd.Recv == nil {
 				p.funcs[fd.Name.Name] = fd
+				if ref, ok := clientConstructor(fd, p.imports[f]); ok {
+					p.clients[fd.Name.Name] = ref
+				}
 				continue
 			}
 			if t := receiverType(fd); t != "" {
@@ -119,6 +124,38 @@ func (src *source) parsePackage(dir, importPath string) (*pkg, error) {
 		}
 	}
 	return p, nil
+}
+
+// apiRef names a Google API client package: google.golang.org/api/<name>/<version>.
+type apiRef struct {
+	name    string
+	version string
+}
+
+// clientConstructor recognises func NewClient(...) *<api>.Service.
+func clientConstructor(fd *ast.FuncDecl, imports map[string]string) (apiRef, bool) {
+	res := fd.Type.Results
+	if res == nil || len(res.List) != 1 {
+		return apiRef{}, false
+	}
+	star, ok := res.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return apiRef{}, false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Service" {
+		return apiRef{}, false
+	}
+	path := imports[identName(sel.X)]
+	rest, ok := strings.CutPrefix(path, "google.golang.org/api/")
+	if !ok {
+		return apiRef{}, false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 {
+		return apiRef{}, false
+	}
+	return apiRef{name: parts[0], version: parts[1]}, true
 }
 
 // readProduct picks up `var Product = registry.Product{Name: ..., BaseUrl: ...}`.

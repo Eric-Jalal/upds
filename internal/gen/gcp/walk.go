@@ -25,6 +25,8 @@ type guard struct {
 type request struct {
 	verb     string
 	template string  // absolute URL template with {*} wildcards, "" when not recoverable
+	api      apiRef  // typed client calls: the API package
+	method   string  // typed client calls: resource path and method, e.g. buckets.insert
 	evidence string  // package.function that sends it
 	guards   []guard // every guard must hold for the request to run
 }
@@ -44,6 +46,7 @@ type callSite struct {
 
 // fn is one function being analysed, with the facts the scan collected.
 type fn struct {
+	w        *walker
 	p        *pkg
 	decl     *ast.FuncDecl
 	recvType string
@@ -53,6 +56,15 @@ type fn struct {
 	defs     map[string][]def
 	calls    []callSite
 	waiters  []string // package types constructed here that have a QueryOp method
+	returns  []retSite
+	litDepth int // > 0 while scanning a function literal
+}
+
+// retSite is a return statement of the function itself (not of a closure inside it).
+type retSite struct {
+	expr  ast.Expr
+	pos   token.Pos
+	chain []ast.Node
 }
 
 // walker extracts requests reachable from provider functions.
@@ -78,20 +90,17 @@ func (w *walker) requests(p *pkg, decl *ast.FuncDecl, recvType string, bindings 
 	w.stack[key] = true
 	defer delete(w.stack, key)
 
-	f := &fn{p: p, decl: decl, recvType: recvType, bindings: bindings, defs: map[string][]def{}}
-	f.params = paramNames(decl.Type)
-	if decl.Recv != nil && len(decl.Recv.List) > 0 && len(decl.Recv.List[0].Names) > 0 {
-		f.recvName = decl.Recv.List[0].Names[0].Name
-	}
-	f.scan(decl.Body, nil, nil)
+	f := w.newFn(p, decl, recvType, bindings)
 
 	var out []request
 	evidence := p.name + "." + qualifiedName(recvType, decl.Name.Name)
 	for _, cs := range f.calls {
 		if isSendRequest(cs.call) {
-			for _, r := range f.sendRequest(cs, evidence) {
-				out = append(out, r)
-			}
+			out = append(out, f.sendRequest(cs, evidence)...)
+			continue
+		}
+		if ref, method, ok := f.typedCall(cs.call, cs); ok {
+			out = append(out, request{api: ref, method: method, evidence: evidence, guards: cs.guards})
 			continue
 		}
 		callee, calleePkg, calleeRecv := w.resolveCallee(f, cs.call)
@@ -109,6 +118,87 @@ func (w *walker) requests(p *pkg, decl *ast.FuncDecl, recvType string, bindings 
 	}
 	w.memo[key] = out
 	return out
+}
+
+// newFn scans a function body once.
+func (w *walker) newFn(p *pkg, decl *ast.FuncDecl, recvType string, bindings map[string]string) *fn {
+	f := &fn{w: w, p: p, decl: decl, recvType: recvType, bindings: bindings, defs: map[string][]def{}}
+	f.params = paramNames(decl.Type)
+	if decl.Recv != nil && len(decl.Recv.List) > 0 && len(decl.Recv.List[0].Names) > 0 {
+		f.recvName = decl.Recv.List[0].Names[0].Name
+	}
+	if decl.Body != nil {
+		f.scan(decl.Body, nil, nil)
+	}
+	return f
+}
+
+// typedCall recognises NewClient(config, ua).Buckets.Insert(...) and client.Buckets.Insert(...)
+// where client came from a client constructor.
+func (f *fn) typedCall(c *ast.CallExpr, cs callSite) (apiRef, string, bool) {
+	sel, ok := c.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return apiRef{}, "", false
+	}
+	names := []string{sel.Sel.Name}
+	x := sel.X
+	for {
+		s, ok := x.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		names = append([]string{s.Sel.Name}, names...)
+		x = s.X
+	}
+	if len(names) < 2 {
+		return apiRef{}, "", false
+	}
+	ref, ok := f.clientRoot(x, cs)
+	if !ok {
+		return apiRef{}, "", false
+	}
+	for i, n := range names {
+		names[i] = lowerFirst(n)
+	}
+	return ref, strings.Join(names, "."), true
+}
+
+// clientRoot reports whether an expression is a client: a constructor call or a variable set from one.
+func (f *fn) clientRoot(x ast.Expr, cs callSite) (apiRef, bool) {
+	switch v := x.(type) {
+	case *ast.CallExpr:
+		return f.constructorRef(v.Fun)
+	case *ast.Ident:
+		for _, d := range f.reaching(v.Name, cs.call.Pos(), cs.chain) {
+			if call, ok := d.rhs.(*ast.CallExpr); ok {
+				if ref, ok := f.constructorRef(call.Fun); ok {
+					return ref, true
+				}
+			}
+		}
+	}
+	return apiRef{}, false
+}
+
+func (f *fn) constructorRef(fun ast.Expr) (apiRef, bool) {
+	switch v := fun.(type) {
+	case *ast.Ident:
+		ref, ok := f.p.clients[v.Name]
+		return ref, ok
+	case *ast.SelectorExpr:
+		if other := f.otherPackage(identName(v.X)); other != nil {
+			ref, ok := other.clients[v.Sel.Name]
+			return ref, ok
+		}
+	}
+	return apiRef{}, false
+}
+
+func lowerFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToLower(s[:1]) + s[1:]
 }
 
 // scan walks a subtree, recording assignments, calls and the guards around them.
@@ -155,6 +245,15 @@ func (f *fn) scan(node ast.Node, chain []ast.Node, guards []guard) {
 		f.recordDecl(n, chain)
 	case *ast.CallExpr:
 		f.calls = append(f.calls, callSite{call: n, chain: chain, guards: guards})
+	case *ast.ReturnStmt:
+		if f.litDepth == 0 && len(n.Results) > 0 {
+			f.returns = append(f.returns, retSite{expr: n.Results[0], pos: n.Pos(), chain: chain})
+		}
+	case *ast.FuncLit:
+		f.litDepth++
+		f.scan(n.Body, chain, guards)
+		f.litDepth--
+		return
 	case *ast.CompositeLit:
 		if t := identName(compositeType(n)); t != "" {
 			if _, ok := f.p.methods[t+".QueryOp"]; ok {
@@ -297,7 +396,7 @@ func (f *fn) resolveCall(c *ast.CallExpr, pos token.Pos, chain []ast.Node, depth
 		return []string{f.productBase(c.Args[0])}
 	case name == "AddQueryParams" && len(c.Args) >= 1:
 		return f.resolve(c.Args[0], pos, chain, depth+1)
-	case name == "Sprintf" && len(c.Args) >= 1:
+	case name == "Sprintf" && len(c.Args) >= 1 && isFmt(c.Fun):
 		formats := f.resolve(c.Args[0], pos, chain, depth+1)
 		var out []string
 		for _, format := range formats {
@@ -309,7 +408,36 @@ func (f *fn) resolveCall(c *ast.CallExpr, pos token.Pos, chain []ast.Node, depth
 		}
 		return capped(dedupe(out))
 	}
+	// A provider helper that builds the URL: resolve what it returns, with constant arguments bound.
+	cs := callSite{call: c, chain: chain}
+	if callee, calleePkg, calleeRecv := f.w.resolveCallee(f, c); callee != nil {
+		return f.w.returnTemplates(calleePkg, callee, calleeRecv, f.argBindings(cs, callee), depth+1)
+	}
 	return []string{wildcard}
+}
+
+func isFmt(e ast.Expr) bool {
+	s, ok := e.(*ast.SelectorExpr)
+	return ok && identName(s.X) == "fmt"
+}
+
+// returnTemplates resolves the first result of every return statement of a helper.
+func (w *walker) returnTemplates(p *pkg, decl *ast.FuncDecl, recvType string, bindings map[string]string, depth int) []string {
+	key := "ret|" + p.path + "." + recvType + "." + decl.Name.Name + "|" + bindingKey(bindings)
+	if w.stack[key] || depth > 12 {
+		return []string{wildcard}
+	}
+	w.stack[key] = true
+	defer delete(w.stack, key)
+	f := w.newFn(p, decl, recvType, bindings)
+	var out []string
+	for _, r := range f.returns {
+		out = append(out, f.resolve(r.expr, r.pos, r.chain, depth+1)...)
+	}
+	if len(out) == 0 {
+		return []string{wildcard}
+	}
+	return capped(dedupe(out))
 }
 
 // productBase resolves transport_tpg.BaseUrl(<Product>, config).
