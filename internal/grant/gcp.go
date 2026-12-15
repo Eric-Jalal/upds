@@ -75,7 +75,8 @@ type GCPRequest struct {
 	Reason      string
 }
 
-func (r GCPRequest) validate() error {
+// Validate checks the request without contacting Google.
+func (r GCPRequest) Validate() error {
 	switch {
 	case !projectPattern.MatchString(r.Project):
 		return fmt.Errorf("project %q is not a Google Cloud project id", r.Project)
@@ -103,7 +104,7 @@ func (r GCPRequest) validate() error {
 // Grant puts exactly the permissions into the custom role and binds it to the member until the
 // grant expires.
 func (g *GCP) Grant(ctx context.Context, req GCPRequest) (*Record, error) {
-	if err := req.validate(); err != nil {
+	if err := req.Validate(); err != nil {
 		return nil, err
 	}
 	now := g.Now().UTC().Truncate(time.Second)
@@ -270,21 +271,49 @@ func (g *GCP) missing(ctx context.Context, project string, perms []string) ([]st
 	var missing []string
 	for start := 0; start < len(perms); start += 100 { // the API tests at most 100 per call
 		end := min(start+100, len(perms))
-		var resp struct {
-			Permissions []string `json:"permissions"`
-		}
-		if _, err := g.call(ctx, http.MethodPost, g.CRMBase+"projects/"+project+":testIamPermissions",
-			map[string]any{"permissions": perms[start:end]}, &resp); err != nil {
+		batch, err := g.untested(ctx, project, perms[start:end])
+		if err != nil {
 			return nil, err
 		}
-		have := map[string]bool{}
-		for _, p := range resp.Permissions {
-			have[p] = true
-		}
-		for _, p := range perms[start:end] {
-			if !have[p] {
-				missing = append(missing, p)
+		missing = append(missing, batch...)
+	}
+	return missing, nil
+}
+
+// untested returns the permissions of a batch the caller does not hold. A permission that cannot
+// be tested on a project (it applies to another resource type) fails the whole batch with 400;
+// then each is tested alone and the untestable ones are skipped.
+func (g *GCP) untested(ctx context.Context, project string, perms []string) ([]string, error) {
+	var resp struct {
+		Permissions []string `json:"permissions"`
+	}
+	status, err := g.call(ctx, http.MethodPost, g.CRMBase+"projects/"+project+":testIamPermissions",
+		map[string]any{"permissions": perms}, &resp)
+	if status == http.StatusBadRequest && len(perms) > 1 {
+		var missing []string
+		for _, p := range perms {
+			m, err := g.untested(ctx, project, []string{p})
+			if err != nil {
+				return nil, err
 			}
+			missing = append(missing, m...)
+		}
+		return missing, nil
+	}
+	if status == http.StatusBadRequest {
+		return nil, nil // not testable on a project
+	}
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	for _, p := range resp.Permissions {
+		have[p] = true
+	}
+	var missing []string
+	for _, p := range perms {
+		if !have[p] {
+			missing = append(missing, p)
 		}
 	}
 	return missing, nil
