@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -146,21 +147,53 @@ func buildManifest(r *resourceOps, meta resourceMeta, disc *discovery, perms *pe
 		byMethod := map[string][]alternative{}
 		evidence := map[string]map[string]bool{}
 		var order []string
+		addMethod := func(id string, q request) {
+			if _, ok := byMethod[id]; !ok {
+				order = append(order, id)
+				evidence[id] = map[string]bool{}
+			}
+			byMethod[id] = append(byMethod[id], alternative(q.guards))
+			evidence[id][q.evidence] = true
+		}
+		var ambiguous []request
+		var tied [][]string
 		for _, q := range reqs {
 			cov.Requests++
 			ids, err := disc.matchRequest(q)
+			var amb *ambiguousError
+			if errors.As(err, &amb) {
+				ambiguous = append(ambiguous, q)
+				tied = append(tied, amb.candidates)
+				continue
+			}
 			if err != nil {
 				addGap(gapReason(err), describe(q)+" ["+q.evidence+"]")
 				continue
 			}
 			cov.RequestsMatched++
 			for _, id := range ids {
-				if _, ok := byMethod[id]; !ok {
-					order = append(order, id)
-					evidence[id] = map[string]bool{}
+				addMethod(id, q)
+			}
+		}
+		// A tie is broken by the collections the resource's other calls use.
+		collections := map[string]bool{}
+		for _, id := range order {
+			collections[id[:strings.LastIndex(id, ".")]] = true
+		}
+		for i, q := range ambiguous {
+			var pick []string
+			for _, id := range tied[i] {
+				if collections[id[:strings.LastIndex(id, ".")]] {
+					pick = append(pick, id)
 				}
-				byMethod[id] = append(byMethod[id], alternative(q.guards))
-				evidence[id][q.evidence] = true
+			}
+			if len(pick) == 0 || len(pick) > maxAmbiguous {
+				addGap("ambiguous discovery match", describe(q)+" ["+q.evidence+"]")
+				continue
+			}
+			cov.RequestsMatched++
+			for _, id := range pick {
+				addMethod(id, q)
 			}
 		}
 		act := &manifest.Action{}
@@ -283,6 +316,8 @@ func gapReason(err error) string {
 	switch {
 	case strings.HasPrefix(msg, "no discovery document"):
 		return "no discovery document"
+	case strings.HasPrefix(msg, "ambiguous"):
+		return "ambiguous discovery match"
 	case strings.HasPrefix(msg, "no method"), strings.HasSuffix(msg, "method matches"):
 		return "no discovery method matches"
 	case strings.Contains(msg, "URL not recoverable"):
