@@ -34,6 +34,8 @@ var commands = map[string]func(args []string, stdout io.Writer) error{
 	"explain":     cmdExplain,
 	"catalog":     cmdCatalog,
 	"validate":    cmdValidate,
+	"observe":     cmdObserve,
+	"verify":      cmdVerify,
 	"version":     func([]string, io.Writer) error { fmt.Println("upds", version); return nil },
 }
 
@@ -43,6 +45,8 @@ Usage:
   upds permissions <plan.json> [flags]   what the planned change needs, as a PR comment or JSON
   upds role <plan.json> [flags]          a least-privilege Google Cloud custom role or AWS policy
   upds explain <type>                    what upds knows about a resource type
+  upds observe <debug.log>...            API calls a provider actually made (TF_LOG=DEBUG)
+  upds verify <plan.json> <debug.log>... declared versus observed permissions
   upds catalog                           coverage of the built-in catalog
   upds validate [dir]                    check manifests against the UPDS rules
   upds version
