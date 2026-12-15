@@ -1,0 +1,295 @@
+// Package derive turns a plan into the permission set it needs, with the operation chain that
+// justifies every permission.
+package derive
+
+import (
+	"sort"
+	"strings"
+
+	"github.com/Eric-Jalal/upds/internal/cond"
+	"github.com/Eric-Jalal/upds/internal/manifest"
+	"github.com/Eric-Jalal/upds/internal/plan"
+	"github.com/Eric-Jalal/upds/internal/registry"
+	"github.com/Eric-Jalal/upds/internal/risk"
+)
+
+// Record is one operation the runner will perform, and the permissions it needs.
+type Record struct {
+	Address          string   `json:"address"`
+	Type             string   `json:"type"`
+	Resource         string   `json:"resource"`
+	Platform         string   `json:"platform"`
+	Action           string   `json:"action"`
+	Call             string   `json:"call"`
+	Purpose          string   `json:"purpose,omitempty"`
+	Permissions      []string `json:"permissions"`
+	Condition        string   `json:"condition"` // always | met | unknown
+	CrossService     bool     `json:"cross_service,omitempty"`
+	Destructive      bool     `json:"destructive,omitempty"`
+	Risk             string   `json:"risk,omitempty"` // risk category of the most severe permission
+	PermissionSource string   `json:"permission_source,omitempty"`
+}
+
+// Missing is a planned resource with no manifest.
+type Missing struct {
+	Address string   `json:"address"`
+	Type    string   `json:"type"`
+	Actions []string `json:"actions"`
+}
+
+// Gap is a manifest that says part of its behaviour is unknown.
+type Gap struct {
+	Address string   `json:"address"`
+	Type    string   `json:"type"`
+	Gaps    []string `json:"gaps"`
+}
+
+// Report is the derivation result.
+type Report struct {
+	Tool     string    `json:"tool"`
+	Records  []Record  `json:"operations"`
+	Missing  []Missing `json:"missing_manifests,omitempty"`
+	Gaps     []Gap     `json:"incomplete_manifests,omitempty"`
+	Replaced []string  `json:"replacements,omitempty"`
+	Changes  []Change  `json:"changes"`
+}
+
+// Change summarises one planned resource.
+type Change struct {
+	Address string   `json:"address"`
+	Type    string   `json:"type"`
+	Actions []string `json:"actions"` // raw Terraform actions
+}
+
+// Derive maps every planned change to its manifest and evaluates each operation's condition.
+func Derive(p *plan.Plan, reg *registry.Registry) *Report {
+	rep := &Report{Tool: p.Tool}
+	for _, ch := range p.Changes {
+		rep.Changes = append(rep.Changes, Change{Address: ch.Address, Type: ch.Type, Actions: ch.RawActions})
+		m := reg.Lookup(p.Tool, ch.Type)
+		if m == nil {
+			rep.Missing = append(rep.Missing, Missing{Address: ch.Address, Type: ch.Type, Actions: ch.RawActions})
+			continue
+		}
+		if len(m.Gaps) > 0 {
+			rep.Gaps = append(rep.Gaps, Gap{Address: ch.Address, Type: ch.Type, Gaps: m.Gaps})
+		}
+		if ch.Replace {
+			rep.Replaced = append(rep.Replaced, ch.Address)
+		}
+		for _, action := range ch.Actions {
+			for _, op := range m.Operations(action) {
+				result := evaluate(op, action, ch)
+				if result == cond.No {
+					continue
+				}
+				rep.Records = append(rep.Records, record(ch, m, action, op, result))
+			}
+		}
+	}
+	return rep
+}
+
+// evaluate decides an operation's condition. Conditions are evaluated on the planned
+// configuration; a resource being destroyed has none, so delete and its refresh read use the
+// prior state.
+func evaluate(op *manifest.Operation, action string, ch *plan.Change) cond.Result {
+	destroying := ch.After == nil
+	in := cond.Input{After: ch.After, Before: ch.Before, AfterUnknown: ch.AfterUnknown, Configured: ch.Configured}
+	if action == manifest.ActionDelete || destroying {
+		in = cond.Input{After: ch.Before, Before: ch.Before}
+	}
+	r, err := cond.Evaluate(op.When, in)
+	if err != nil {
+		return cond.Unknown // a malformed condition never hides an operation
+	}
+	return r
+}
+
+func record(ch *plan.Change, m *manifest.Manifest, action string, op *manifest.Operation, result cond.Result) Record {
+	condition := "always"
+	if op.When != nil {
+		condition = "met"
+		if result == cond.Unknown {
+			condition = "unknown"
+		}
+	}
+	rec := Record{
+		Address:          ch.Address,
+		Type:             ch.Type,
+		Resource:         m.Resource,
+		Platform:         m.Platform,
+		Action:           action,
+		Call:             op.Call,
+		Purpose:          op.Purpose,
+		Permissions:      append([]string{}, op.Permissions...),
+		Condition:        condition,
+		CrossService:     op.CrossService,
+		Destructive:      op.Destructive || action == manifest.ActionDelete,
+		PermissionSource: op.PermissionSource,
+	}
+	for _, p := range op.Permissions {
+		if c := risk.Classify(m.Platform, p); c != "" && severity(c) > severity(rec.Risk) {
+			rec.Risk = c
+		} else if c == "" && m.Sensitive(p) && rec.Risk == "" {
+			rec.Risk = "sensitive"
+		}
+	}
+	return rec
+}
+
+func severity(category string) int {
+	switch category {
+	case risk.PermissionManagement:
+		return 5
+	case risk.Impersonation:
+		return 4
+	case risk.CodeAsIdentity:
+		return 3
+	case risk.SecretAccess:
+		return 2
+	case "sensitive":
+		return 1
+	}
+	return 0
+}
+
+// Set is a permission set per platform.
+type Set map[string][]string
+
+// Permissions returns the distinct permissions per platform. Unknown operations are included
+// unless certainOnly is set: an undecidable operation may run.
+func (r *Report) Permissions(certainOnly bool) Set {
+	sets := map[string]map[string]bool{}
+	for _, rec := range r.Records {
+		if certainOnly && rec.Condition == "unknown" {
+			continue
+		}
+		if sets[rec.Platform] == nil {
+			sets[rec.Platform] = map[string]bool{}
+		}
+		for _, p := range rec.Permissions {
+			sets[rec.Platform][p] = true
+		}
+	}
+	out := Set{}
+	for platform, set := range sets {
+		out[platform] = manifest.SortedKeys(set)
+	}
+	return out
+}
+
+// ReadPermissions returns what a read-only plan identity needs: the refresh reads.
+func (r *Report) ReadPermissions() Set {
+	sets := map[string]map[string]bool{}
+	for _, rec := range r.Records {
+		if rec.Action != manifest.ActionRead {
+			continue
+		}
+		if sets[rec.Platform] == nil {
+			sets[rec.Platform] = map[string]bool{}
+		}
+		for _, p := range rec.Permissions {
+			sets[rec.Platform][p] = true
+		}
+	}
+	out := Set{}
+	for platform, set := range sets {
+		out[platform] = manifest.SortedKeys(set)
+	}
+	return out
+}
+
+// Usage says which operations need a permission.
+type Usage struct {
+	Permission string   `json:"permission"`
+	Platform   string   `json:"platform"`
+	Write      bool     `json:"write"`
+	Risk       string   `json:"risk,omitempty"`
+	Unknown    bool     `json:"unknown,omitempty"` // only needed by operations undecidable at plan time
+	NeededBy   []string `json:"needed_by"`         // "address: action call"
+}
+
+// Usages lists every permission with the operations that need it, risky ones first.
+func (r *Report) Usages() []Usage {
+	byPerm := map[string]*Usage{}
+	certain := map[string]bool{}
+	for _, rec := range r.Records {
+		for _, p := range rec.Permissions {
+			key := rec.Platform + "|" + p
+			u := byPerm[key]
+			if u == nil {
+				u = &Usage{Permission: p, Platform: rec.Platform, Unknown: true}
+				byPerm[key] = u
+			}
+			if rec.Action != manifest.ActionRead {
+				u.Write = true
+			}
+			if rec.Condition != "unknown" {
+				certain[key] = true
+			}
+			if c := risk.Classify(rec.Platform, p); severity(c) > severity(u.Risk) {
+				u.Risk = c
+			}
+			u.NeededBy = append(u.NeededBy, rec.Address+": "+rec.Action+" "+rec.Call)
+		}
+	}
+	out := make([]Usage, 0, len(byPerm))
+	for key, u := range byPerm {
+		u.Unknown = !certain[key]
+		u.NeededBy = dedupe(u.NeededBy)
+		out = append(out, *u)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if severity(a.Risk) != severity(b.Risk) {
+			return severity(a.Risk) > severity(b.Risk)
+		}
+		if a.Write != b.Write {
+			return a.Write
+		}
+		if a.Platform != b.Platform {
+			return a.Platform < b.Platform
+		}
+		return a.Permission < b.Permission
+	})
+	return out
+}
+
+// Counts summarises the plan's actions.
+func (r *Report) Counts() map[string]int {
+	out := map[string]int{}
+	for _, c := range r.Changes {
+		out[actionLabel(c.Actions)]++
+	}
+	return out
+}
+
+func actionLabel(actions []string) string {
+	s := strings.Join(actions, ",")
+	switch s {
+	case "create":
+		return "create"
+	case "update":
+		return "update"
+	case "delete":
+		return "destroy"
+	case "delete,create", "create,delete":
+		return "replace"
+	case "read":
+		return "read"
+	}
+	return "no-op"
+}
+
+func dedupe(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
