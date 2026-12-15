@@ -1,18 +1,28 @@
+# Atlantis server-side repo config with upds.
+#
+# plan:  the permission report is printed under the plan in the same pull-request comment.
+# apply: the apply identity receives exactly the permissions of the approved plan for one hour,
+#        and loses them after the apply. If the apply fails, Atlantis skips the revoke step and
+#        the grant ends on its own when the hour is over.
+#
+# Environment on the Atlantis server:
+#   GCP_PROJECT      project the stack deploys to
+#   APPLY_SA         e.g. apply@my-project.iam.gserviceaccount.com, holds no write access at rest
+#   GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=$APPLY_SA   so Terraform runs as the apply identity
 repos:
   - id: /.*/
     workflow: upds
-    allowed_overrides: [workflow]
 workflows:
   upds:
     plan:
       steps:
         - init
         - plan
-        - run: terraform show -json $PLANFILE > $PLANFILE.json
-        - run: upds extract $PLANFILE.json --fail-closed --format markdown -o upds-report.md
-        - run: gh pr comment $PULL_NUM --repo $BASE_REPO_OWNER/$BASE_REPO_NAME --body-file upds-report.md
+        - run: terraform show -json $PLANFILE > $SHOWFILE
+        - run: upds permissions $SHOWFILE --title "Permissions for $PROJECT_NAME" --fail-closed
     apply:
       steps:
-        - run: upds-gate check $PULL_NUM
+        - run: upds grant $SHOWFILE --gcp-project $GCP_PROJECT --gcp-member serviceAccount:$APPLY_SA --ttl 1h --reason "$BASE_REPO_OWNER/$BASE_REPO_NAME#$PULL_NUM" -o $DIR/upds-grant.json
+        - run: upds wait $SHOWFILE --gcp-project $GCP_PROJECT --timeout 5m
         - apply
-        - run: upds-gate revoke $PULL_NUM
+        - run: upds revoke --record $DIR/upds-grant.json
