@@ -75,6 +75,9 @@ func runGCP(args []string) error {
 	if err := os.WriteFile(filepath.Join(*out, "gcp-coverage.json"), append(cov, '\n'), 0o644); err != nil {
 		return err
 	}
+	if err := writeJSONL(filepath.Join(*out, "gcp-methods.jsonl.idx"), res.Methods); err != nil {
+		return err
+	}
 	c := res.Coverage
 	fmt.Printf("gcp %s: %d types (%d complete, %d with gaps, %d empty), %d/%d requests matched, %d methods %v\n",
 		c.ProviderVersion, c.Types, c.TypesComplete, c.TypesWithGaps, c.TypesEmpty, c.RequestsMatched, c.Requests, c.Methods, c.MethodsByPerm)

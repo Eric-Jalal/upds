@@ -6,5 +6,5 @@ import "embed"
 
 // Files holds <platform>.jsonl and <platform>-coverage.json.
 //
-//go:embed *.jsonl *-coverage.json
+//go:embed *.jsonl *-coverage.json *.idx
 var Files embed.FS

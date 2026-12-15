@@ -27,6 +27,17 @@ type Options struct {
 type Result struct {
 	Manifests []*manifest.Manifest
 	Coverage  Coverage
+	// Methods indexes the URL patterns of every API method the manifests use, so observed
+	// requests can be mapped back to methods without fetching discovery documents.
+	Methods []MethodPattern
+}
+
+// MethodPattern is one API method and the URL paths it answers.
+type MethodPattern struct {
+	ID       string   `json:"id"`
+	Verb     string   `json:"verb"`
+	Host     string   `json:"host"`
+	Patterns []string `json:"patterns"`
 }
 
 // Coverage counts how much of the provider the catalog explains.
@@ -98,7 +109,40 @@ func Generate(opts Options) (*Result, error) {
 			res.Coverage.Gaps = append(res.Coverage.Gaps, TypeGaps{Type: r.name, Gaps: gaps})
 		}
 	}
+	res.Methods = methodIndex(res.Manifests, disc)
 	return res, nil
+}
+
+// methodIndex collects the patterns of the methods the manifests use.
+func methodIndex(ms []*manifest.Manifest, disc *discovery) []MethodPattern {
+	used := map[string]bool{}
+	for _, m := range ms {
+		for _, a := range m.Actions {
+			for _, op := range a.Operations {
+				used[op.Call] = true
+			}
+		}
+	}
+	var out []MethodPattern
+	seen := map[string]bool{}
+	for _, doc := range disc.docs {
+		if doc == nil {
+			continue
+		}
+		for _, meth := range doc.Methods {
+			if !used[meth.ID] || seen[meth.ID] {
+				continue
+			}
+			seen[meth.ID] = true
+			mp := MethodPattern{ID: meth.ID, Verb: meth.Verb, Host: doc.Host}
+			for _, p := range meth.patterns {
+				mp.Patterns = append(mp.Patterns, strings.Join(p, "/"))
+			}
+			out = append(out, mp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // alternative is one way a method gets called: the guards on that path (empty = always).
