@@ -184,6 +184,7 @@ func buildManifest(r *resourceOps, meta resourceMeta, disc *discovery, perms *pe
 			m.Actions[action] = act
 		}
 	}
+	applyRules(m, meta.Fields, perms.valid)
 	markCrossService(m)
 	m.Risk = riskOf(m)
 	return m, gaps
@@ -342,9 +343,10 @@ func shortRef(ref string) string {
 
 // resourceMeta is the part of a provider *_meta.yaml file the generator uses.
 type resourceMeta struct {
-	Resource       string `yaml:"resource"`
-	GenerationType string `yaml:"generation_type"`
-	APIServiceName string `yaml:"api_service_name"`
+	Resource       string      `yaml:"resource"`
+	GenerationType string      `yaml:"generation_type"`
+	APIServiceName string      `yaml:"api_service_name"`
+	Fields         []metaField `yaml:"fields"`
 }
 
 func (m resourceMeta) generationType() string {
