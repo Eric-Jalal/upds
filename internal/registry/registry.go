@@ -3,6 +3,7 @@
 package registry
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -224,6 +225,27 @@ func union(a, b []string) []string {
 				seen[s] = true
 				out = append(out, s)
 			}
+		}
+	}
+	return out
+}
+
+// CatalogInfo names what each embedded catalog was generated from, per platform.
+func CatalogInfo() map[string]string {
+	out := map[string]string{}
+	names, _ := fs.Glob(catalog.Files, "*-coverage.json")
+	for _, name := range names {
+		b, err := fs.ReadFile(catalog.Files, name)
+		if err != nil {
+			continue
+		}
+		var c struct {
+			Provider        string `json:"provider"`
+			ProviderVersion string `json:"provider_version"`
+			Generated       string `json:"generated"`
+		}
+		if json.Unmarshal(b, &c) == nil {
+			out[strings.TrimSuffix(name, "-coverage.json")] = fmt.Sprintf("%s %s, generated %s", c.Provider, c.ProviderVersion, c.Generated)
 		}
 	}
 	return out
