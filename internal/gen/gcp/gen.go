@@ -243,6 +243,9 @@ func buildManifest(r *resourceOps, meta resourceMeta, disc *discovery, perms *pe
 		act := &manifest.Action{}
 		for _, id := range order {
 			ps, source := perms.permissions(id)
+			if ps == nil {
+				ps = []string{} // the format wants a list, empty when nothing is known
+			}
 			cov.Methods++
 			cov.MethodsByPerm[source]++
 			if source == permNone && !needsNoPermission(id) {
