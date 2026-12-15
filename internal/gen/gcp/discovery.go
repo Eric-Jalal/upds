@@ -248,6 +248,11 @@ func (d *discovery) match(verb, template string) ([]string, error) {
 	if doc == nil {
 		return nil, fmt.Errorf("no discovery document for %s %s", host, version)
 	}
+	if verb == "GET" && isOperationPoll(segs) {
+		if id := operationsGet(doc); id != "" {
+			return []string{id}, nil
+		}
+	}
 	best := -1
 	var ids []string
 	for _, m := range doc.Methods {
@@ -271,7 +276,57 @@ func (d *discovery) match(verb, template string) ([]string, error) {
 		return nil, fmt.Errorf("no %s method matches", verb)
 	}
 	sort.Strings(ids)
+	if len(ids) > maxAmbiguous {
+		return ids, &ambiguousError{verb: verb, candidates: ids}
+	}
 	return ids, nil
+}
+
+// ambiguousError carries the tied candidates so the caller can choose by context.
+type ambiguousError struct {
+	verb       string
+	candidates []string
+}
+
+func (e *ambiguousError) Error() string {
+	return fmt.Sprintf("ambiguous: %d %s methods match equally", len(e.candidates), e.verb)
+}
+
+// maxAmbiguous is the most equally good matches kept (their permissions are all granted); more
+// means the template says too little, and the request is reported as a gap instead.
+const maxAmbiguous = 3
+
+// isOperationPoll recognises GET <base>/<version>/{operation name}: an operation waiter polling
+// the long-running operation a call returned.
+func isOperationPoll(segs []string) bool {
+	for i, s := range segs {
+		if versionSeg.MatchString(s) {
+			rest := segs[i+1:]
+			return len(rest) == 1 && rest[0] == wildcard
+		}
+	}
+	return len(segs) == 1 && segs[0] == wildcard
+}
+
+// operationsGet returns the API's operations.get method, preferring the location-scoped one.
+func operationsGet(doc *apiDoc) string {
+	var found []string
+	for _, m := range doc.Methods {
+		if m.Verb == "GET" && strings.HasSuffix(m.ID, ".operations.get") {
+			found = append(found, m.ID)
+		}
+	}
+	sort.Slice(found, func(i, j int) bool {
+		li, lj := strings.Contains(found[i], ".locations."), strings.Contains(found[j], ".locations.")
+		if li != lj {
+			return li
+		}
+		return found[i] < found[j]
+	})
+	if len(found) == 0 {
+		return ""
+	}
+	return found[0]
 }
 
 // matchTyped finds the discovery method of a typed client call such as storage v1 buckets.insert.
