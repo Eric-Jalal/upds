@@ -1,0 +1,28 @@
+upds
+Copyright 2025-2026 Eric Jalal
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The generated catalogs in catalog/ contain data derived from the following works:
+
+* iann0036/iam-dataset (https://github.com/iann0036/iam-dataset)
+  MIT License, Copyright (c) Ian Mckay.
+  Used: the mapping of Google Cloud API methods to IAM permissions (gcp/map.json) and the list of
+  Google Cloud permissions (gcp/permissions.json). The AWS SDK method map in reference/iam-map.json
+  comes from the same dataset.
+
+* awslabs/iam-policy-autopilot (https://github.com/awslabs/iam-policy-autopilot)
+  Apache License 2.0, Copyright Amazon.com, Inc. or its affiliates.
+  Used: the Terraform model (terraform-crud-map.json, terraform-model.json), the service name
+  configuration and the forward access session maps, from which the AWS catalog is generated.
+
+* hashicorp/terraform-provider-google (https://github.com/hashicorp/terraform-provider-google)
+  Mozilla Public License 2.0.
+  The Google catalog is produced by analysing this source code. No source code is included.
+
+* Google API discovery documents and the Google Cloud IAM roles and permissions index, published
+  by Google LLC, and the AWS Service Reference, published by Amazon Web Services.
+
+* JamesWoolfenden/pike (https://github.com/JamesWoolfenden/pike)
+  Apache License 2.0. Per-resource mappings in reference/pike/ were used as a cross-check when
+  the curated manifests were written.
