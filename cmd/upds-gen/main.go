@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Eric-Jalal/upds/internal/gen/aws"
 	"github.com/Eric-Jalal/upds/internal/gen/gcp"
 )
 
@@ -21,6 +22,8 @@ func main() {
 	switch os.Args[1] {
 	case "gcp":
 		err = runGCP(os.Args[2:])
+	case "aws":
+		err = runAWS(os.Args[2:])
 	case "gcp-dump":
 		if len(os.Args) < 3 {
 			usage()
@@ -38,6 +41,7 @@ func main() {
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   upds-gen gcp -provider <terraform-provider-google checkout> -version <tag> -iam-dataset <commit> [-out catalog]
+  upds-gen aws -autopilot <awslabs/iam-policy-autopilot commit> [-out catalog]
   upds-gen gcp-dump <checkout> [terraform type...]`)
 	os.Exit(2)
 }
@@ -76,6 +80,40 @@ func runGCP(args []string) error {
 		c.ProviderVersion, c.Types, c.TypesComplete, c.TypesWithGaps, c.TypesEmpty, c.RequestsMatched, c.Requests, c.Methods, c.MethodsByPerm)
 	for reason, n := range c.GapReasons {
 		fmt.Printf("  gap %-45s %d\n", reason, n)
+	}
+	return nil
+}
+
+func runAWS(args []string) error {
+	fs := flag.NewFlagSet("aws", flag.ExitOnError)
+	ref := fs.String("autopilot", "", "awslabs/iam-policy-autopilot commit")
+	out := fs.String("out", "catalog", "output directory")
+	generated := fs.String("date", "", "date stamped into provenance (default today, UTC)")
+	_ = fs.Parse(args)
+	if *ref == "" {
+		usage()
+	}
+	res, err := aws.Generate(aws.Options{AutopilotRef: *ref, CacheDir: cacheDir(), Generated: *generated})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		return err
+	}
+	if err := writeJSONL(filepath.Join(*out, "aws.jsonl"), res.Manifests); err != nil {
+		return err
+	}
+	cov, err := json.MarshalIndent(res.Coverage, "", " ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(*out, "aws-coverage.json"), append(cov, '\n'), 0o644); err != nil {
+		return err
+	}
+	c := res.Coverage
+	fmt.Printf("aws %s: %d types (%d complete, %d with gaps), %d operations %v\n", c.ProviderVersion, c.Types, c.TypesComplete, c.TypesWithGaps, c.Operations, c.OperationsBy)
+	for reason, n := range c.GapReasons {
+		fmt.Printf("  gap %-40s %d\n", reason, n)
 	}
 	return nil
 }
