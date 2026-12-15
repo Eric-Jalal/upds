@@ -185,6 +185,13 @@ func buildManifest(r *resourceOps, meta resourceMeta, disc *discovery, perms *pe
 		}
 	}
 	applyRules(m, meta.Fields, perms.valid)
+	if len(m.Actions) == 0 && len(gaps) == 0 {
+		// The resource talks to its API through a client the generator does not analyse
+		// (DCL, gRPC admin clients): say so instead of declaring nothing.
+		gaps = append(gaps, "no requests found: the resource uses a client the generator does not analyse")
+		cov.GapReasons["client not analysed"]++
+	}
+	m.Gaps = gaps
 	markCrossService(m)
 	m.Risk = riskOf(m)
 	return m, gaps
