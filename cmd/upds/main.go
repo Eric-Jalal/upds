@@ -1,0 +1,75 @@
+// Command upds derives the permissions an Infrastructure-as-Code change needs, explains them to
+// reviewers and renders them as a least-privilege role or policy.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+)
+
+// version is set at build time: -ldflags "-X main.version=v1.0.0".
+var version = "dev"
+
+// exitCode errors carry a process exit status.
+type exitCode struct {
+	code int
+	msg  string
+}
+
+func (e exitCode) Error() string { return e.msg }
+
+// Exit statuses.
+const (
+	exitUsage      = 2
+	exitIncomplete = 3 // --fail-closed and a resource has no declaration
+	exitRisky      = 4 // --fail-on-risk and a risky permission is needed
+)
+
+var commands = map[string]func(args []string, stdout io.Writer) error{
+	"permissions": cmdPermissions,
+	"report":      cmdPermissions,
+	"role":        cmdRole,
+	"explain":     cmdExplain,
+	"catalog":     cmdCatalog,
+	"validate":    cmdValidate,
+	"version":     func([]string, io.Writer) error { fmt.Println("upds", version); return nil },
+}
+
+const usage = `upds: permissions for Infrastructure-as-Code changes
+
+Usage:
+  upds permissions <plan.json> [flags]   what the planned change needs, as a PR comment or JSON
+  upds role <plan.json> [flags]          a least-privilege Google Cloud custom role or AWS policy
+  upds explain <type>                    what upds knows about a resource type
+  upds catalog                           coverage of the built-in catalog
+  upds validate [dir]                    check manifests against the UPDS rules
+  upds version
+
+Plan JSON comes from: terraform plan -out tf.plan && terraform show -json tf.plan > plan.json
+Run "upds <command> -h" for the flags of a command.
+`
+
+func main() {
+	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(exitUsage)
+	}
+	cmd, ok := commands[os.Args[1]]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "upds: unknown command %q\n\n%s", os.Args[1], usage)
+		os.Exit(exitUsage)
+	}
+	if err := cmd(os.Args[2:], os.Stdout); err != nil {
+		var ec exitCode
+		if errors.As(err, &ec) {
+			if ec.msg != "" {
+				fmt.Fprintln(os.Stderr, "upds:", ec.msg)
+			}
+			os.Exit(ec.code)
+		}
+		fmt.Fprintln(os.Stderr, "upds:", err)
+		os.Exit(1)
+	}
+}

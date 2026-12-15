@@ -1,0 +1,436 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/manifest"
+	"github.com/Eric-Jalal/upds/internal/plan"
+	"github.com/Eric-Jalal/upds/internal/policy"
+	"github.com/Eric-Jalal/upds/internal/registry"
+	"github.com/Eric-Jalal/upds/internal/report"
+	"gopkg.in/yaml.v3"
+)
+
+// listFlag collects a repeatable string flag.
+type listFlag []string
+
+func (l *listFlag) String() string     { return strings.Join(*l, ",") }
+func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
+
+// common are the flags every plan-reading command shares.
+type common struct {
+	tool        string
+	manifests   listFlag
+	changesOnly bool
+	noCatalog   bool
+}
+
+func (c *common) register(fs *flag.FlagSet) {
+	fs.StringVar(&c.tool, "tool", "terraform", "IaC tool that produced the plan: terraform or opentofu")
+	fs.Var(&c.manifests, "manifests", "directory of extra UPDS manifests (repeatable); they refine the built-in ones")
+	fs.BoolVar(&c.changesOnly, "changes-only", false, "leave out the refresh reads of unchanged resources")
+	fs.BoolVar(&c.noCatalog, "no-catalog", false, "use only curated and --manifests declarations")
+}
+
+// derive reads the plan and derives the report.
+func (c *common) derive(planPath string) (*derive.Report, error) {
+	if c.tool != "terraform" && c.tool != "opentofu" {
+		return nil, exitCode{exitUsage, fmt.Sprintf("--tool %q: want terraform or opentofu", c.tool)}
+	}
+	r, closeFn, err := openInput(planPath)
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
+	p, err := plan.Parse(r, c.tool, !c.changesOnly)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := registry.Load(registry.Options{NoCatalog: c.noCatalog, UserDirs: c.manifests})
+	if err != nil {
+		return nil, err
+	}
+	return derive.Derive(p, reg), nil
+}
+
+// parseArgs parses flags that may come before or after positional arguments.
+func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return positional, nil
+		}
+		if args[0] == "--" {
+			return append(positional, args[1:]...), nil
+		}
+		positional = append(positional, args[0])
+		args = args[1:]
+	}
+}
+
+func openInput(path string) (io.Reader, func(), error) {
+	if path == "-" {
+		return os.Stdin, func() {}, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, func() { f.Close() }, nil
+}
+
+// writeOutput writes to a file, or to stdout when path is empty.
+func writeOutput(path string, stdout io.Writer, write func(io.Writer) error) error {
+	if path == "" {
+		return write(stdout)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := write(f); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func cmdPermissions(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("permissions", flag.ContinueOnError)
+	var c common
+	c.register(fs)
+	format := fs.String("format", "markdown", "markdown (a pull-request comment) or json")
+	output := fs.String("o", "", "write the report to this file instead of stdout")
+	jsonOut := fs.String("json-out", "", "also write the JSON report here (keep it as the next --baseline)")
+	baseline := fs.String("baseline", "", "JSON report of the last approved change: show what is new")
+	title := fs.String("title", "", "heading of the Markdown report")
+	failClosed := fs.Bool("fail-closed", false, "exit 3 if a planned resource has no declaration or an incomplete one")
+	failRisk := fs.Bool("fail-on-risk", false, "exit 4 if the change needs a permission that can widen access")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return exitCode{exitUsage, ""}
+	}
+	if len(pos) != 1 {
+		return exitCode{exitUsage, "permissions: give one plan JSON file (or - for stdin)"}
+	}
+	rep, err := c.derive(pos[0])
+	if err != nil {
+		return err
+	}
+	var base report.Baseline
+	if *baseline != "" {
+		f, err := os.Open(*baseline)
+		if err != nil {
+			return err
+		}
+		base, err = report.ReadBaseline(f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	doc := report.Build(rep, report.Meta{Version: version, Title: *title, Catalog: registry.CatalogInfo()}, base)
+	switch *format {
+	case "markdown", "md":
+		err = writeOutput(*output, stdout, func(w io.Writer) error { return report.WriteMarkdown(w, doc) })
+	case "json":
+		err = writeOutput(*output, stdout, func(w io.Writer) error { return report.WriteJSON(w, doc) })
+	default:
+		return exitCode{exitUsage, fmt.Sprintf("--format %q: want markdown or json", *format)}
+	}
+	if err != nil {
+		return err
+	}
+	if *jsonOut != "" {
+		if err := writeOutput(*jsonOut, stdout, func(w io.Writer) error { return report.WriteJSON(w, doc) }); err != nil {
+			return err
+		}
+	}
+	if *failClosed && (len(doc.Missing) > 0 || len(doc.Incomplete) > 0) {
+		return exitCode{exitIncomplete, fmt.Sprintf("%d resource(s) without a declaration and %d with an incomplete one (--fail-closed)", len(doc.Missing), len(doc.Incomplete))}
+	}
+	if *failRisk && doc.Summary.Risky > 0 {
+		return exitCode{exitRisky, fmt.Sprintf("%d permission(s) can widen access or act as another identity (--fail-on-risk)", doc.Summary.Risky)}
+	}
+	return nil
+}
+
+func cmdRole(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("role", flag.ContinueOnError)
+	var c common
+	c.register(fs)
+	platform := fs.String("platform", "", "gcp or aws (default: the only platform the plan touches)")
+	identity := fs.String("identity", "apply", "apply: everything the apply needs; plan: only the refresh reads a read-only plan identity needs")
+	format := fs.String("format", "", "gcp: yaml (default), json or terraform; aws: json")
+	title := fs.String("title", "", "role title (gcp)")
+	roleID := fs.String("role-id", "upds_deployer", "custom role id (gcp, terraform format)")
+	expires := fs.String("expires", "", "aws: make the policy stop working after a duration (1h) or at an RFC 3339 time")
+	compress := fs.Bool("compress-reads", false, "aws: replace read-only actions with Get*/List*/Describe* to fit a size limit")
+	maxSize := fs.Int("max-size", policy.AWSManagedPolicyLimit, "aws: refuse a policy longer than this (6144 managed, 2048 session)")
+	output := fs.String("o", "", "write to this file instead of stdout")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return exitCode{exitUsage, ""}
+	}
+	if len(pos) != 1 {
+		return exitCode{exitUsage, "role: give one plan JSON file (or - for stdin)"}
+	}
+	rep, err := c.derive(pos[0])
+	if err != nil {
+		return err
+	}
+	if len(rep.Missing) > 0 {
+		fmt.Fprintf(os.Stderr, "upds: warning: %d resource(s) have no declaration, the role cannot cover them\n", len(rep.Missing))
+	}
+	var set derive.Set
+	switch *identity {
+	case "apply":
+		set = rep.Permissions(false)
+	case "plan":
+		set = rep.ReadPermissions()
+	default:
+		return exitCode{exitUsage, fmt.Sprintf("--identity %q: want apply or plan", *identity)}
+	}
+	p, err := pickPlatform(*platform, set)
+	if err != nil {
+		return err
+	}
+	if *title == "" {
+		*title = "upds " + *identity + " identity"
+	}
+	desc := fmt.Sprintf("Generated by upds %s from %s on %s", version, pos[0], time.Now().UTC().Format("2006-01-02"))
+	var out string
+	switch p {
+	case "gcp":
+		out, err = renderGCP(set[p], *title, desc, *format, *roleID)
+	case "aws":
+		out, err = renderAWS(set[p], *format, *expires, *compress, *maxSize)
+	default:
+		return fmt.Errorf("rendering a %s role is not supported yet", p)
+	}
+	if err != nil {
+		return err
+	}
+	return writeOutput(*output, stdout, func(w io.Writer) error { _, err := io.WriteString(w, out); return err })
+}
+
+func pickPlatform(want string, set derive.Set) (string, error) {
+	if want != "" {
+		if len(set[want]) == 0 {
+			return "", fmt.Errorf("the plan needs no %s permissions", want)
+		}
+		return want, nil
+	}
+	var ps []string
+	for p := range set {
+		ps = append(ps, p)
+	}
+	sort.Strings(ps)
+	switch len(ps) {
+	case 0:
+		return "", fmt.Errorf("the plan needs no permissions")
+	case 1:
+		return ps[0], nil
+	}
+	return "", exitCode{exitUsage, fmt.Sprintf("the plan touches %s: choose one with --platform", strings.Join(ps, " and "))}
+}
+
+func renderGCP(perms []string, title, desc, format, roleID string) (string, error) {
+	role, warnings, err := policy.NewGCPRole(perms, title, desc)
+	if err != nil {
+		return "", err
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "upds: warning:", w)
+	}
+	switch format {
+	case "", "yaml":
+		return role.YAML(), nil
+	case "json":
+		return role.JSON()
+	case "terraform", "tf":
+		if !policy.ValidRoleID(roleID) {
+			return "", exitCode{exitUsage, fmt.Sprintf("--role-id %q: 3-64 letters, digits, _ or .", roleID)}
+		}
+		return role.Terraform("upds", roleID), nil
+	}
+	return "", exitCode{exitUsage, fmt.Sprintf("--format %q: want yaml, json or terraform", format)}
+}
+
+func renderAWS(actions []string, format, expires string, compress bool, maxSize int) (string, error) {
+	if format != "" && format != "json" {
+		return "", exitCode{exitUsage, fmt.Sprintf("--format %q: AWS policies are json", format)}
+	}
+	opts := policy.AWSOptions{CompressReads: compress}
+	if expires != "" {
+		t, err := parseExpiry(expires, time.Now())
+		if err != nil {
+			return "", exitCode{exitUsage, err.Error()}
+		}
+		opts.Expires = t
+	}
+	pol, widened, err := policy.NewAWSPolicy(actions, opts)
+	if err != nil {
+		return "", err
+	}
+	if len(widened) > 0 {
+		fmt.Fprintf(os.Stderr, "upds: --compress-reads widened %d read-only actions to service wildcards\n", len(widened))
+	}
+	if size := pol.Size(); size > maxSize {
+		hint := " Try --compress-reads."
+		if compress {
+			hint = " Split the change or grant it as several managed policies."
+		}
+		return "", fmt.Errorf("policy is %d characters, over the limit of %d.%s", size, maxSize, hint)
+	}
+	return pol.JSON()
+}
+
+// parseExpiry accepts a duration from now (1h, 30m) or an RFC 3339 time.
+func parseExpiry(v string, now time.Time) (time.Time, error) {
+	if d, err := time.ParseDuration(v); err == nil {
+		if d <= 0 || d > 12*time.Hour {
+			return time.Time{}, fmt.Errorf("--expires %s: between 1s and 12h", v)
+		}
+		return now.Add(d), nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("--expires %q: a duration (1h) or an RFC 3339 time", v)
+	}
+	if !t.After(now) {
+		return time.Time{}, fmt.Errorf("--expires %s is in the past", v)
+	}
+	return t, nil
+}
+
+func cmdExplain(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
+	tool := fs.String("tool", "terraform", "IaC tool whose type name is given")
+	format := fs.String("format", "yaml", "yaml or json")
+	var dirs listFlag
+	fs.Var(&dirs, "manifests", "directory of extra UPDS manifests (repeatable)")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return exitCode{exitUsage, ""}
+	}
+	if len(pos) != 1 {
+		return exitCode{exitUsage, "explain: give one resource type, e.g. google_pubsub_topic"}
+	}
+	reg, err := registry.Load(registry.Options{UserDirs: dirs})
+	if err != nil {
+		return err
+	}
+	m := reg.Lookup(*tool, pos[0])
+	if m == nil {
+		return exitCode{1, fmt.Sprintf("no declaration for %s type %s", *tool, pos[0])}
+	}
+	switch *format {
+	case "json":
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
+		return enc.Encode(m)
+	case "yaml":
+		fmt.Fprintf(stdout, "# %s\n", m.Origin)
+		enc := yaml.NewEncoder(stdout)
+		enc.SetIndent(2)
+		defer enc.Close()
+		return enc.Encode(m)
+	}
+	return exitCode{exitUsage, fmt.Sprintf("--format %q: want yaml or json", *format)}
+}
+
+func cmdCatalog(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("catalog", flag.ContinueOnError)
+	if _, err := parseArgs(fs, args); err != nil {
+		return exitCode{exitUsage, ""}
+	}
+	reg, err := registry.Load(registry.Options{})
+	if err != nil {
+		return err
+	}
+	type stats struct{ types, complete, gaps, hybrid int }
+	per := map[string]*stats{}
+	for _, m := range reg.Manifests() {
+		s := per[m.Platform]
+		if s == nil {
+			s = &stats{}
+			per[m.Platform] = s
+		}
+		s.types++
+		if len(m.Gaps) > 0 {
+			s.gaps++
+		} else {
+			s.complete++
+		}
+		if m.Provenance.Method == manifest.MethodHybrid {
+			s.hybrid++
+		}
+	}
+	info := registry.CatalogInfo()
+	var platforms []string
+	for p := range per {
+		platforms = append(platforms, p)
+	}
+	sort.Strings(platforms)
+	for _, p := range platforms {
+		s := per[p]
+		fmt.Fprintf(stdout, "%-11s %5d types: %d fully declared, %d with gaps, %d refined by curated manifests", p, s.types, s.complete, s.gaps, s.hybrid)
+		if info[p] != "" {
+			fmt.Fprintf(stdout, " (%s)", info[p])
+		}
+		fmt.Fprintln(stdout)
+	}
+	return nil
+}
+
+func cmdValidate(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return exitCode{exitUsage, ""}
+	}
+	var ms []*manifest.Manifest
+	if len(pos) == 0 {
+		reg, err := registry.Load(registry.Options{})
+		if err != nil {
+			return err
+		}
+		ms = reg.Manifests()
+	}
+	for _, dir := range pos {
+		loaded, err := manifest.LoadDir(os.DirFS(dir), ".")
+		if err != nil {
+			return err
+		}
+		ms = append(ms, loaded...)
+	}
+	bad := 0
+	for _, m := range ms {
+		if errs := manifest.Validate(m); len(errs) > 0 {
+			bad++
+			fmt.Fprintf(stdout, "ERR %s (%s)\n", m.Resource, m.Origin)
+			for _, e := range errs {
+				fmt.Fprintf(stdout, "    %s\n", e)
+			}
+		}
+	}
+	fmt.Fprintf(stdout, "%d manifests, %d with errors\n", len(ms), bad)
+	if bad > 0 {
+		return exitCode{1, ""}
+	}
+	return nil
+}
