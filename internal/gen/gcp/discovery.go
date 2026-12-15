@@ -61,6 +61,10 @@ func hostAndVersion(template string) (host, version string, segs []string, ok bo
 	if i := strings.Index(host, wildcard+"-"); i == 0 {
 		host = host[len(wildcard)+1:] // regional endpoints: {location}-run.googleapis.com
 	}
+	// Locational endpoints: secretmanager.{location}.rep.googleapis.com serves the global API.
+	if svc, rest, ok := strings.Cut(host, "."+wildcard+"."); ok && strings.HasSuffix(rest, "googleapis.com") {
+		host = svc + ".googleapis.com"
+	}
 	if strings.Contains(host, wildcard) {
 		return "", "", nil, false
 	}
