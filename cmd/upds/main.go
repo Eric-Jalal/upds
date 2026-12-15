@@ -36,6 +36,10 @@ var commands = map[string]func(args []string, stdout io.Writer) error{
 	"validate":    cmdValidate,
 	"observe":     cmdObserve,
 	"verify":      cmdVerify,
+	"grant":       cmdGrant,
+	"revoke":      cmdRevoke,
+	"wait":        cmdWait,
+	"exec":        cmdExec,
 	"version":     func([]string, io.Writer) error { fmt.Println("upds", version); return nil },
 }
 
@@ -47,6 +51,10 @@ Usage:
   upds explain <type>                    what upds knows about a resource type
   upds observe <debug.log>...            API calls a provider actually made (TF_LOG=DEBUG)
   upds verify <plan.json> <debug.log>... declared versus observed permissions
+  upds grant <plan.json> [flags]         time-boxed grant of exactly the derived permissions
+  upds wait <plan.json> --gcp-project P  as the apply identity: wait until the grant is in effect
+  upds revoke [--record upds-grant.json] remove a grant (it also expires on its own)
+  upds exec <plan.json> -- terraform apply tf.plan   run with AWS credentials scoped to the plan
   upds catalog                           coverage of the built-in catalog
   upds validate [dir]                    check manifests against the UPDS rules
   upds version
