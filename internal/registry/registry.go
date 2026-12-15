@@ -160,32 +160,53 @@ func Merge(base, over *manifest.Manifest) *manifest.Manifest {
 	return &out
 }
 
+// mergeAction combines a generated (b) and a curated (o) action. The curated side is
+// authoritative for every permission it mentions, with its conditions; the generated side adds
+// the calls and permissions the curated side never mentions. A call can appear several times on
+// the curated side (an API call and the checks made inside it): the first unconditional one
+// absorbs the generated call.
 func mergeAction(b, o *manifest.Action) *manifest.Action {
 	out := &manifest.Action{Notes: o.Notes}
 	if out.Notes == "" {
 		out.Notes = b.Notes
 	}
-	overByCall := map[string]*manifest.Operation{}
-	for _, op := range o.Operations {
-		overByCall[op.Call] = op
+	mentioned := map[string]bool{}
+	primary := map[string]int{} // call -> index in o.Operations
+	for i, op := range o.Operations {
+		for _, p := range op.Permissions {
+			mentioned[p] = true
+		}
+		if _, ok := primary[op.Call]; !ok || (op.When == nil && o.Operations[primary[op.Call]].When != nil) {
+			primary[op.Call] = i
+		}
 	}
-	used := map[string]bool{}
+	extra := map[int][]string{} // curated index -> generated permissions it absorbs
 	for _, op := range b.Operations {
-		if ov, ok := overByCall[op.Call]; ok {
-			merged := *ov
-			merged.Permissions = union(ov.Permissions, op.Permissions)
-			if merged.Evidence == "" {
-				merged.Evidence = op.Evidence
-			}
-			out.Operations = append(out.Operations, &merged)
-			used[op.Call] = true
+		rest := without(op.Permissions, mentioned)
+		if i, ok := primary[op.Call]; ok {
+			extra[i] = union(extra[i], rest)
 			continue
 		}
-		out.Operations = append(out.Operations, op)
+		if len(rest) == 0 && len(op.Permissions) > 0 {
+			continue // every permission is declared, with its condition, on the curated side
+		}
+		kept := *op
+		kept.Permissions = rest
+		out.Operations = append(out.Operations, &kept)
 	}
-	for _, op := range o.Operations {
-		if !used[op.Call] {
-			out.Operations = append(out.Operations, op)
+	for i, op := range o.Operations {
+		merged := *op
+		merged.Permissions = union(op.Permissions, extra[i])
+		out.Operations = append(out.Operations, &merged)
+	}
+	return out
+}
+
+func without(perms []string, drop map[string]bool) []string {
+	var out []string
+	for _, p := range perms {
+		if !drop[p] {
+			out = append(out, p)
 		}
 	}
 	return out
