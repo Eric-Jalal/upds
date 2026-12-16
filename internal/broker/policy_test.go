@@ -462,3 +462,91 @@ func newServerURL(t *testing.T, f *fixture) string {
 	_, c := newServer(t, f)
 	return c.base
 }
+
+// Review finding: a revert to the policy in force must close the proposal it reverted.
+func TestPolicyRevertClosesOpenProposal(t *testing.T) {
+	f := policyFixture(t)
+	ctx := t.Context()
+	added := strings.Replace(testPolicy, "  - name: carol\n    login: carol-gh\n", "  - name: carol\n    login: carol-gh\n  - name: dave\n    login: dave-gh\n", 1)
+	p1 := f.propose(t, added, nil)
+	if r, _, err := f.svc.Propose(ctx, f.proposerToken(map[string]any{"run_id": "901"}), ProposeInput{Policy: testPolicy}); err != nil || r != nil {
+		t.Fatalf("revert: %v %+v", err, r)
+	}
+	if got, _ := f.svc.Get(ctx, p1.ID); got.Status != StatusSuperseded {
+		t.Fatalf("the reverted proposal is still %s", got.Status)
+	}
+	if _, err := approve(f, p1, "alice"); status(err) != 409 {
+		t.Fatalf("approving the reverted proposal: %v", err)
+	}
+}
+
+// Review finding: a pending request lapses when what its target grants or who may ask changes.
+func TestTargetChangeLapsesPendingRequests(t *testing.T) {
+	ctx := context.Background()
+	for name, change := range map[string][2]string{
+		"claims narrowed": {"      ref: refs/heads/*\n", "      ref: refs/heads/release\n"},
+		"project moved":   {"project: my-project", "project: other-project"},
+		"deny risky":      {"    approvals_risky: 1\n", "    approvals_risky: 1\n    deny_risky: true\n"},
+	} {
+		f := policyFixture(t)
+		req, _, err := f.svc.Create(ctx, f.token(map[string]any{"actor": "dave-gh"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SetPolicy(ctx, f.svc.Store, []byte(strings.Replace(testPolicy, change[0], change[1], 1)), name, f.now, false); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		r, err := approve(f, req, "alice")
+		if err != nil || r.Status != StatusSuperseded || !strings.Contains(r.Events[len(r.Events)-1].What, "target prod changed") {
+			t.Errorf("%s: %v %+v", name, err, r)
+		}
+		if len(f.granter.grants) != 0 {
+			t.Errorf("%s: granted under a changed target", name)
+		}
+	}
+	// A removed target: the request lapses instead of waiting for its deadline.
+	f := policyFixture(t)
+	req, _, _ := f.svc.Create(ctx, f.token(map[string]any{"actor": "dave-gh"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	SetPolicy(ctx, f.svc.Store, []byte(strings.Replace(testPolicy, "  - name: prod\n", "  - name: staging\n", 1)), "rename", f.now, false)
+	resp, err := http.Get(newServerURL(t, f) + "/r/" + req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := readAll(t, resp); !strings.Contains(page, "target prod is no longer in the policy") || strings.Contains(page, `id="decide"`) {
+		t.Fatalf("page of a lapsed request:\n%s", page)
+	}
+	if r, err := approve(f, req, "alice"); err != nil || r.Status != StatusSuperseded {
+		t.Fatalf("%v %+v", err, r)
+	}
+}
+
+// Review finding: the sweep finds a proposal applied even after a later version replaced it.
+func TestPolicySweepAfterLaterVersion(t *testing.T) {
+	f := policyFixture(t)
+	ctx := t.Context()
+	a := f.propose(t, testPolicy+"# a\n", nil)
+	approve(f, a, "alice")
+	if a, _ = approve(f, a, "bob"); a.Status != StatusApplied {
+		t.Fatalf("%+v", a)
+	}
+	// As if recording A as applied had failed: it stays applying.
+	update(ctx, f.svc.Store, "requests/"+a.ID+".json", func(x *Request) error { x.Status = StatusGranting; x.Ended = time.Time{}; return nil })
+	b := f.propose(t, testPolicy+"# b\n", nil)
+	approve(f, b, "alice")
+	if b, _ = approve(f, b, "bob"); b.Status != StatusApplied || b.Policy.Version != 3 {
+		t.Fatalf("%+v", b)
+	}
+	f.now = f.now.Add(2 * time.Hour)
+	if err := f.svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.Get(ctx, a.ID); got.Status != StatusApplied || got.Policy.Version != 2 {
+		t.Fatalf("A was version 2: %s %+v", got.Status, got.Policy.Version)
+	}
+	for v := 1; v <= 3; v++ {
+		var rec PolicyRecord
+		if _, err := getJSON(ctx, f.svc.Store, policyVersionKey(v), &rec); err != nil || rec.Version != v {
+			t.Fatalf("history version %d: %v", v, err)
+		}
+	}
+}

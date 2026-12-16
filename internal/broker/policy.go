@@ -115,6 +115,10 @@ func SetPolicy(ctx context.Context, st Store, raw []byte, reason string, now tim
 		return nil, err
 	case first:
 		return nil, fmt.Errorf("a policy exists (version %d): change it with a proposal, or with policy set", cur.Version)
+	default:
+		if err := archive(ctx, st, &cur); err != nil {
+			return nil, err
+		}
 	}
 	rec := &PolicyRecord{Version: cur.Version + 1, YAML: string(raw), SHA256: digest(string(raw)), At: now.UTC(),
 		By: []string{"operator"}, Source: reason}
@@ -123,10 +127,20 @@ func SetPolicy(ctx context.Context, st Store, raw []byte, reason string, now tim
 	} else if err != nil {
 		return nil, err
 	}
-	if _, err := putJSON(ctx, st, policyVersionKey(rec.Version), rec, ""); err != nil && !errors.Is(err, ErrConflict) {
+	if err := archive(ctx, st, rec); err != nil {
 		return rec, fmt.Errorf("version %d is current, but its history copy failed: %w", rec.Version, err)
 	}
 	return rec, nil
+}
+
+// archive keeps a version under policy/versions/. It is written before anything replaces the
+// version (and again after it is written), so the history is complete even when an instance stops
+// half way; writing it twice changes nothing.
+func archive(ctx context.Context, st Store, rec *PolicyRecord) error {
+	if _, err := putJSON(ctx, st, policyVersionKey(rec.Version), rec, ""); err != nil && !errors.Is(err, ErrConflict) {
+		return err
+	}
+	return nil
 }
 
 // CurrentPolicy reads the stored policy record, for the operator's tools.
@@ -175,6 +189,11 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 	}
 	sha := digest(in.Policy)
 	if sha == rec.SHA256 {
+		// The repository holds the policy in force: an undecided proposal it moved on from (a
+		// change that was reverted) must not be approved any more.
+		if err := s.setOpenProposal(ctx, "", "the proposed file became the policy in force again; nothing to change"); err != nil {
+			return nil, "", err
+		}
 		return nil, "", nil
 	}
 	now := s.now()
@@ -195,7 +214,7 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 	if _, err := s.Store.Put(ctx, "open/"+r.ID, []byte("{}"), ""); err != nil {
 		return nil, "", err
 	}
-	if err := s.replaceOpenProposal(ctx, r.ID); err != nil {
+	if err := s.setOpenProposal(ctx, r.ID, "replaced by proposal "+r.ID); err != nil {
 		return nil, "", err
 	}
 	s.Log.Info("policy proposed", "event", "policy.proposed", "request", r.ID, "from", rec.Version,
@@ -206,9 +225,9 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 	return r, poll, nil
 }
 
-// replaceOpenProposal makes id the one undecided proposal: an earlier one is superseded, so an
-// admin never approves an older text by mistake.
-func (s *Service) replaceOpenProposal(ctx context.Context, id string) error {
+// setOpenProposal makes id the one undecided proposal ("" for none): the one before it is
+// superseded with the reason why, so an admin never approves a text the repository moved on from.
+func (s *Service) setOpenProposal(ctx context.Context, id, why string) error {
 	for attempt := 0; attempt < 10; attempt++ {
 		var open struct {
 			ID string `json:"id"`
@@ -222,13 +241,16 @@ func (s *Service) replaceOpenProposal(ctx context.Context, id string) error {
 		if open.ID != "" && open.ID != id {
 			_, err := update(ctx, s.Store, "requests/"+open.ID+".json", func(x *Request) error {
 				if x.Status == StatusPending {
-					x.end(s.now(), StatusSuperseded, "replaced by proposal "+id)
+					x.end(s.now(), StatusSuperseded, why)
 				}
 				return nil
 			})
 			if err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
+		}
+		if open.ID == id {
+			return nil
 		}
 		open.ID = id
 		if _, err := putJSON(ctx, s.Store, policyOpenKey, open, ver); err == nil {
@@ -270,7 +292,7 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 		case login == "" || actor == "":
 			return refuse(403, "cannot tell who proposed this change, so nobody may approve it")
 		case strings.EqualFold(login, actor):
-			return refuse(403, "%s proposed this change and may not approve it", d.Approver)
+			return refuse(403, "%s started the run that proposed this change and may not approve it", d.Approver)
 		case r.Approved(d.Approver):
 			return refuse(409, "%s has already approved", d.Approver)
 		}
@@ -313,22 +335,37 @@ func (s *Service) applyPolicy(ctx context.Context, r *Request) (*Request, error)
 	}
 	rec := &PolicyRecord{Version: r.Policy.From + 1, YAML: r.Policy.YAML, SHA256: r.Policy.SHA256, At: now, By: by,
 		Proposal: r.ID, Source: proposer(r)}
-	_, err := putJSON(ctx, s.Store, policyKey, rec, r.Policy.FromStore)
-	if errors.Is(err, ErrConflict) {
+	lapse := func() (*Request, error) {
 		return update(ctx, s.Store, "requests/"+r.ID+".json", func(x *Request) error {
 			x.end(s.now(), StatusSuperseded, "the policy changed while this proposal was approved; propose again")
 			return nil
 		})
 	}
+	var cur PolicyRecord
+	ver, err := getJSON(ctx, s.Store, policyKey, &cur)
+	if err != nil {
+		return s.fail(ctx, r.ID, fmt.Errorf("reading the policy: %w", err))
+	}
+	if ver != r.Policy.FromStore {
+		return lapse()
+	}
+	if err := archive(ctx, s.Store, &cur); err != nil {
+		return s.fail(ctx, r.ID, fmt.Errorf("keeping version %d in the history: %w", cur.Version, err))
+	}
+	_, err = putJSON(ctx, s.Store, policyKey, rec, r.Policy.FromStore)
+	if errors.Is(err, ErrConflict) {
+		return lapse()
+	}
 	if err != nil {
 		return s.fail(ctx, r.ID, fmt.Errorf("writing the policy: %w", err))
 	}
-	return s.recordApplied(ctx, r.ID, rec)
+	return s.recordApplied(ctx, r.ID, rec, true)
 }
 
-// recordApplied marks a proposal applied once its version is current.
-func (s *Service) recordApplied(ctx context.Context, id string, rec *PolicyRecord) (*Request, error) {
-	if _, err := putJSON(ctx, s.Store, policyVersionKey(rec.Version), rec, ""); err != nil && !errors.Is(err, ErrConflict) {
+// recordApplied marks a proposal applied once its version was written; announce says so to the
+// approvers (not when the sweep finds it later, possibly replaced since).
+func (s *Service) recordApplied(ctx context.Context, id string, rec *PolicyRecord, announce bool) (*Request, error) {
+	if err := archive(ctx, s.Store, rec); err != nil {
 		s.Log.Error("policy history copy failed", "event", "policy.history_failed", "version", rec.Version, "error", err.Error())
 	}
 	out, err := update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
@@ -342,23 +379,31 @@ func (s *Service) recordApplied(ctx context.Context, id string, rec *PolicyRecor
 		return nil, err
 	}
 	s.Log.Info("policy applied", "event", "policy.applied", "request", id, "version", rec.Version, "by", rec.By)
-	if s.Notify != nil {
+	if announce && s.Notify != nil {
 		s.Notify(ctx, out, fmt.Sprintf("upds: policy version %d is in force, approved by %s.", rec.Version, strings.Join(rec.By, ", ")))
 	}
 	return out, nil
 }
 
-// sweepPolicy settles a proposal left applying by an instance that stopped half way.
+// sweepPolicy settles a proposal left applying by an instance that stopped half way: applied if
+// the version it would have become is its own (current, or kept in the history after a later
+// version replaced it), failed otherwise.
 func (s *Service) sweepPolicy(ctx context.Context, r *Request) error {
-	_, rec, _, err := s.currentPolicy(ctx)
-	if err != nil {
+	var rec PolicyRecord
+	if _, err := getJSON(ctx, s.Store, policyKey, &rec); err != nil {
 		return err
 	}
-	if rec != nil && rec.Proposal == r.ID {
-		_, err = s.recordApplied(ctx, r.ID, rec)
+	if rec.Version != r.Policy.From+1 {
+		rec = PolicyRecord{}
+		if _, err := getJSON(ctx, s.Store, policyVersionKey(r.Policy.From+1), &rec); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	if rec.Proposal == r.ID {
+		_, err := s.recordApplied(ctx, r.ID, &rec, false)
 		return err
 	}
-	_, err = s.fail(ctx, r.ID, errors.New("applying the policy did not finish; propose again"))
+	_, err := s.fail(ctx, r.ID, errors.New("applying the policy did not finish; propose again"))
 	return err
 }
 

@@ -63,6 +63,9 @@ type Request struct {
 	Grantee    string `json:"grantee"`
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
 	Tool       string `json:"tool"`
+	// TargetDigest is the target's Digest when the request was made: if what the target grants
+	// or who may ask changes before the decision, the request lapses.
+	TargetDigest string `json:"target_digest,omitempty"`
 
 	Changes     []derive.Change  `json:"changes"`
 	Usages      []derive.Usage   `json:"usages"`
