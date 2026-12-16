@@ -582,29 +582,6 @@ func (p *Policy) Target(name string) *Target {
 	return nil
 }
 
-// adminPool is how many people may approve a policy change: the named admins, or many when a
-// team is among them (its size is known only when it is read).
-func (p *Policy) adminPool() int {
-	if p.Admins == nil {
-		return 0
-	}
-	list := p.Admins.Approvers
-	if len(list) == 0 {
-		if len(p.Teams) > 0 {
-			return 1 << 20
-		}
-		return len(p.Approvers)
-	}
-	n := 0
-	for _, e := range list {
-		if strings.HasPrefix(e, "team:") {
-			return 1 << 20
-		}
-		n++
-	}
-	return n
-}
-
 // Approver returns the approver with this name.
 func (p *Policy) Approver(name string) *ApproverConfig {
 	for i := range p.Approvers {

@@ -264,6 +264,10 @@ func (f *fake) repoHandlers(mux *http.ServeMux) {
 			w.Write([]byte("[]"))
 		}
 	})
+	mux.HandleFunc("GET /repos/acme/limited/commits", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Ratelimit-Remaining", "0")
+		http.Error(w, `{"message":"API rate limit exceeded for installation"}`, 403)
+	})
 	mux.HandleFunc("GET /app/installations/42", func(w http.ResponseWriter, r *http.Request) {
 		if err := f.checkJWT(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
 			http.Error(w, `{"message":"bad jwt"}`, 401)
@@ -281,7 +285,7 @@ func TestFileChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"commits":["eeeeeeeeeeee","dddddddddddd","aaaaaaaaaaaa"],"pull_requests":[13,12],` +
-		`"openers":[{"login":"gail","id":7},{"login":"Erin","id":5}],"direct":["dddddddddddd"],"committers":[{"login":"frank","id":6}]}`
+		`"openers":[{"login":"gail","id":7},{"login":"Erin","id":5}],"direct":["dddddddddddd"],"others":["eeeeeeeeeeee"],"committers":[{"login":"frank","id":6}]}`
 	if got, _ := json.Marshal(ch); string(got) != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
@@ -304,6 +308,11 @@ func TestFileChanges(t *testing.T) {
 	MaxChanges = 200
 	if err != nil || strings.Join(ch.Commits, ",") != "eeeeeeeeeeee,dddddddddddd" || !strings.Contains(ch.Partial, "the newest 2 were checked") {
 		t.Fatalf("too many: %v %+v", err, ch)
+	}
+	// A rate limit is told apart from a missing permission (both are 403).
+	var limited *HTTPError
+	if _, err := a.FileChanges(t.Context(), "acme/limited", "upds/policy.yaml", sha('b'), sha('f')); !errors.As(err, &limited) || !limited.RateLimited {
+		t.Fatalf("rate limit: %v", err)
 	}
 	// The proposed text is checked against the file at the commit.
 	if d, err := a.FileSHA256(t.Context(), "acme/infra", "upds/policy.yaml", sha('f')); err != nil || d != "a72ce13ad1b91864a471afdff1254ea7ef5445f101db288921285df8ae516656" { // sha256 of "approvers: []\n"

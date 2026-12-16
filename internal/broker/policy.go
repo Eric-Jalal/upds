@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -98,9 +99,14 @@ func (s *Service) changesOf(ctx context.Context, run map[string]string, path, sh
 	fail := func(err error) error {
 		s.Log.Warn("policy change history unknown", "event", "policy.history_failed", "repository", repo, "error", err.Error())
 		var he *github.HTTPError
+		var ue *url.Error
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
 			return refuse(503, "GitHub took too long to say who changed the policy: try again")
+		case errors.As(err, &he) && he.RateLimited:
+			return refuse(503, "GitHub is rate-limiting the broker (%v): try again later", err)
+		case errors.As(err, &ue):
+			return refuse(503, "GitHub could not be reached (%v): try again", err)
 		case errors.As(err, &he) && (he.Status == 401 || he.Status == 403):
 			return refuse(424, "the broker's GitHub App cannot read %s (%v): give it Contents: read and Pull requests: read on that repository", repo, err)
 		case errors.As(err, &he) && he.Status == 404:
@@ -142,11 +148,12 @@ func (s *Service) changesOf(ctx context.Context, run map[string]string, path, sh
 const lookupLimit = 90 * time.Second
 
 // needed is how many approvals a proposal needs under a policy: the admins' number, and at least
-// two (when there are two admins to give them) when who changed the file is not known in full,
-// so that at least one approver is not its unknown author.
-func needed(p *Policy, r *Request) int {
+// two when who changed the file is not known in full, so that at least one approver is not its
+// unknown author; but only when two admins who may approve it remain, so it never waits for
+// approvals nobody can give.
+func (s *Service) needed(ctx context.Context, p *Policy, r *Request) int {
 	n := p.Admins.Approvals
-	if r.Policy.uncertain() && n < 2 && p.adminPool() >= 2 {
+	if r.Policy.uncertain() && n < 2 && s.eligibleAdmins(ctx, p, r) >= 2 {
 		n = 2
 	}
 	return n
@@ -154,7 +161,61 @@ func needed(p *Policy, r *Request) int {
 
 // uncertain: who changed the policy file is not known in full.
 func (c *PolicyChange) uncertain() bool {
-	return c.Unchecked != "" || c.Changes != nil && len(c.Changes.Direct) > 0
+	return c.Unchecked != "" || c.Changes != nil && len(c.Changes.Direct)+len(c.Changes.Others) > 0
+}
+
+// eligibleAdmins counts the admins who may approve a proposal: in the admins' pool, neither the
+// run's actor nor an opener of the pull requests that changed the file. Team members are counted
+// from their teams; a team that cannot be read counts nobody.
+func (s *Service) eligibleAdmins(ctx context.Context, p *Policy, r *Request) int {
+	if p.Admins == nil {
+		return 0
+	}
+	pool := p.Admins.Approvers
+	if len(pool) == 0 {
+		for _, a := range p.Approvers {
+			pool = append(pool, a.Name)
+		}
+		for _, team := range p.Teams {
+			pool = append(pool, "team:"+team)
+		}
+	}
+	seen := map[string]bool{}
+	count := func(who *person) int {
+		key := strings.ToLower(who.Login)
+		if key == "" {
+			key = "name:" + who.Name
+		}
+		if seen[key] {
+			return 0
+		}
+		seen[key] = true
+		same, _ := s.startedBy(who, r)
+		if _, opened := changedBy(who, r.Policy.Changes); same || opened {
+			return 0
+		}
+		return 1
+	}
+	n := 0
+	for _, e := range pool {
+		if team, ok := strings.CutPrefix(e, "team:"); ok {
+			if s.Teams == nil {
+				continue
+			}
+			members, err := s.Teams.Members(ctx, team)
+			if err != nil {
+				continue
+			}
+			for id, login := range members {
+				n += count(&person{Name: login, Login: login, ID: id})
+			}
+			continue
+		}
+		if a := p.Approver(e); a != nil {
+			n += count(&person{Name: a.Name, Login: a.Login, ID: a.GitHubID, Named: true})
+		}
+	}
+	return n
 }
 
 // changedBy returns the GitHub account a person is among the openers of the pull requests that
@@ -339,7 +400,7 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		Policy: &PolicyChange{From: rec.Version, FromStore: ver, YAML: in.Policy, SHA256: sha,
 			Notes: policyNotes(cur, next), Diff: lineDiff(rec.YAML, in.Policy), Path: in.Path, Changes: changes, Unchecked: unchecked},
 	}
-	r.Needed = needed(cur, r)
+	r.Needed = s.needed(ctx, cur, r)
 	poll := newToken(32)
 	r.PollHash = digest(poll)
 	r.Hash = hashOf(r)
@@ -443,7 +504,7 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 		}
 		r.Approvals = append(r.Approvals, d)
 		r.event(now, d.Approver+" approved with "+d.Method)
-		r.Needed = needed(p, r)
+		r.Needed = s.needed(ctx, p, r)
 		valid, err := s.countValid(ctx, p, r)
 		if err != nil {
 			return err

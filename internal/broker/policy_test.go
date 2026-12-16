@@ -760,3 +760,47 @@ func TestPolicyUncertainChangeNeedsTwo(t *testing.T) {
 		t.Fatalf("partial: %d %q", r.Needed, r.Policy.Unchecked)
 	}
 }
+
+// Review findings: the second approval is asked only when two admins who may approve remain; a
+// commit in a pull request made by someone besides its opener counts as not known in full; a
+// rate limit or a network failure asks to try again.
+func TestPolicyUncertaintyEdges(t *testing.T) {
+	appConfig := storeConfig + "github: {app_id: \"1\", installation_id: 2, client_id: Iv1.test, actions_issuer: ISSUER}\n"
+	two := strings.Replace(testPolicy, "  approvers: [alice, bob, carol]\n  approvals: 2", "  approvers: [alice, bob]\n  approvals: 1", 1)
+	f := newFixture(t, appConfig)
+	ctx := t.Context()
+	base, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
+	SetPolicy(ctx, f.svc.Store, []byte(two), "first", f.now, true, "acme/policy", base, "upds/policy.yaml")
+	look := &fakeChanges{changes: &github.FileChanges{Commits: []string{"aaaaaaaaaaaa"}, Direct: []string{"aaaaaaaaaaaa"}}, files: map[string]string{}}
+	f.svc.Changes = look
+	propose := func(text string, claims map[string]any) (*Request, error) {
+		look.files["upds/policy.yaml"] = text
+		claims["sha"] = head
+		r, _, err := f.svc.Propose(ctx, f.proposerToken(claims), ProposeInput{Policy: text, Path: "upds/policy.yaml"})
+		return r, err
+	}
+	// alice pushed it directly: she may not approve, bob alone remains, so one approval stays.
+	r, err := propose(two+"# alice's direct push\n", map[string]any{"actor": "alice-gh"})
+	if err != nil || r.Needed != 1 {
+		t.Fatalf("one eligible admin: %v %d", err, r.Needed)
+	}
+	if r, _ = approve(f, r, "bob"); r.Status != StatusApplied {
+		t.Fatalf("bob alone: %s", r.Status)
+	}
+	// A commit in dave's pull request names someone else as maker: two approvals.
+	look.changes = &github.FileChanges{Commits: []string{"aaaaaaaaaaaa"}, PullRequests: []int{5},
+		Openers: []github.Author{{Login: "dave-gh", ID: 44}}, Others: []string{"aaaaaaaaaaaa"}}
+	if r, err = propose(two+"# a commit pushed onto dave's pull request\n", map[string]any{}); err != nil || r.Needed != 2 {
+		t.Fatalf("someone else's commit in a pull request: %v %d", err, r.Needed)
+	}
+	// Rate limits and network failures: try again, not "fix the permissions".
+	for name, e := range map[string]error{
+		"rate limit": &github.HTTPError{Status: 403, Message: "API rate limit exceeded", RateLimited: true},
+		"network":    &url.Error{Op: "Get", URL: "https://api.github.com", Err: errors.New("connection reset")},
+	} {
+		look.err = e
+		if _, err := propose(two+"# "+name+"\n", map[string]any{}); status(err) != 503 {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

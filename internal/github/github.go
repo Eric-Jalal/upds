@@ -228,6 +228,8 @@ type Author struct {
 type HTTPError struct {
 	Status  int
 	Message string
+	// RateLimited: GitHub refused for its rate limits (403 or 429), not for permissions.
+	RateLimited bool
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message) }
@@ -243,6 +245,10 @@ type FileChanges struct {
 	// Direct are the commits that came in through no pull request: who made them is not known
 	// reliably.
 	Direct []string `json:"direct,omitempty"`
+	// Others are commits in pull requests that name someone other than the pull request's opener
+	// as author or committer (or no account at all): someone besides the opener may have made
+	// them, so who changed the file is not known in full.
+	Others []string `json:"others,omitempty"`
 	// Committers are the commits' authors and committers that GitHub links to accounts: git
 	// metadata, chosen by whoever commits. Shown, not proof.
 	Committers []Author `json:"committers,omitempty"`
@@ -438,6 +444,8 @@ func (a *App) whoChanged(ctx context.Context, get func(string, any) error, api s
 		out.Commits = append(out.Commits, c.SHA[:12])
 		if len(pulls[i]) == 0 {
 			out.Direct = append(out.Direct, c.SHA[:12])
+		} else if !madeByOpener(c, pulls[i]) {
+			out.Others = append(out.Others, c.SHA[:12])
 		}
 		for _, pr := range pulls[i] {
 			if !prSeen[pr.Number] {
@@ -498,6 +506,22 @@ func (a *App) repoAPI(repo string) (string, error) {
 type pull struct {
 	Number int     `json:"number"`
 	User   *Author `json:"user"`
+}
+
+// madeByOpener reports whether a commit names only an opener of its pull requests as author and
+// committer (GitHub's own web-flow committer aside). A commit naming nobody GitHub knows does not
+// count as the opener's.
+func madeByOpener(c histCommit, pulls []pull) bool {
+	opener := map[int64]bool{}
+	for _, pr := range pulls {
+		if pr.User != nil {
+			opener[pr.User.ID] = true
+		}
+	}
+	if c.Author == nil || !opener[c.Author.ID] {
+		return false
+	}
+	return c.Commit == nil || c.Commit.Login == webFlow || opener[c.Commit.ID]
 }
 
 func (a *App) retryWait() time.Duration {
@@ -665,7 +689,9 @@ func (a *App) send(req *http.Request, into any) error {
 			Message string `json:"message"`
 		}
 		json.Unmarshal(raw, &e)
-		return &HTTPError{Status: resp.StatusCode, Message: e.Message}
+		limited := resp.StatusCode == 429 || resp.StatusCode == 403 &&
+			(resp.Header.Get("X-Ratelimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" || strings.Contains(strings.ToLower(e.Message), "rate limit"))
+		return &HTTPError{Status: resp.StatusCode, Message: e.Message, RateLimited: limited}
 	}
 	return json.Unmarshal(raw, into)
 }

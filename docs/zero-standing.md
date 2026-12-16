@@ -238,13 +238,20 @@ The rules:
     by whoever commits, so blocking on it would let anyone with a commit keep chosen admins from
     approving;
   * where who changed the file is **not known in full** (commits that came in without a pull
-    request, or a history that could not be read in full), the change needs at least two
-    approvals, so at least one approver is not its unknown author. The page says why.
+    request, commits in a pull request that name someone other than its opener as maker, or a
+    history that could not be read in full), the change needs at least two approvals, so at
+    least one approver is not its unknown author. This applies only when two admins who may
+    approve it remain (not its pusher, not an opener), so a change never waits for approvals
+    nobody can give. The page says why.
+
+  One gap git cannot close: someone who pushes a commit into another person's pull request and
+  writes that person's name into it looks like the opener. With `admins.approvals: 2` every
+  change has a second approver whatever the history says: that is the strict two-person rule.
 
   The file at the proposing commit must hold exactly the proposed text, so the history read is
   the policy file's. If GitHub cannot be asked, the proposal is refused rather than taken without
-  the check: a missing permission is reported as such (424), GitHub being unavailable asks for a
-  retry (503). If the history since the version in force cannot be read in full (no recorded
+  the check: a missing permission is reported as such (424); GitHub being unavailable, rate
+  limiting or unreachable asks for a retry (503). If the history since the version in force cannot be read in full (no recorded
   commit because the operator set it without `--commit`, a rewritten history, a file history of
   more than 3000 commits, more than 200 changes), what could be read is checked (the newest
   changes, or the file's latest change), the page says so and two approvals are needed: a
