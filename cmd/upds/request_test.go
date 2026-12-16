@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -134,11 +135,17 @@ func (l *loop) post(path string, body, into any) {
 	}
 }
 
-// decide waits for the pipeline's request and answers it with the next one-time code.
-func (l *loop) decide(decision string) {
+// decide waits for the pipeline's request and answers it with the next one-time code. If the
+// pipeline's command ends first, its error is the failure.
+func (l *loop) decide(decision string, done chan error) {
 	ctx := context.Background()
 	var id string
 	for deadline := time.Now().Add(time.Minute); id == "" && time.Now().Before(deadline); {
+		select {
+		case err := <-done:
+			l.t.Fatalf("upds request ended before asking: %v", err)
+		default:
+		}
 		keys, _ := l.svc.Store.List(ctx, "open/")
 		if len(keys) > 0 {
 			id = strings.TrimPrefix(keys[0], "open/")
@@ -169,14 +176,17 @@ func (l *loop) decide(decision string) {
 
 func TestRequestApproveDone(t *testing.T) {
 	l := newLoop(t)
-	rec := filepath.Join(t.TempDir(), "req.json")
+	dir := t.TempDir()
+	rec := filepath.Join(dir, "req.json")
+	planFile := filepath.Join(dir, "tf.plan")
+	os.WriteFile(planFile, []byte("a saved plan"), 0o600)
 	var out bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
 		done <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--broker", l.ts.URL, "--target", "prod",
-			"--plan-file", "../../examples/gcp-app/tf.plan", "--wait", "2m", "--wait-iam", "0", "-o", rec}, &out)
+			"--plan-file", planFile, "--wait", "2m", "--wait-iam", "0", "-o", rec}, &out)
 	}()
-	l.decide("approve")
+	l.decide("approve", done)
 	if err := <-done; err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -200,7 +210,7 @@ func TestRequestDenied(t *testing.T) {
 		done <- cmdRequest([]string{"--phase", "plan", "--types-from", "../../examples/gcp-app", "--broker", l.ts.URL, "--target", "prod",
 			"--wait", "2m", "-o", filepath.Join(t.TempDir(), "r.json")}, &out)
 	}()
-	l.decide("deny")
+	l.decide("deny", done)
 	err := <-done
 	var ec exitCode
 	if !errors.As(err, &ec) || ec.code != exitDenied || !strings.Contains(ec.msg, "bob") {
