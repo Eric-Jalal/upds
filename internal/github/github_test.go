@@ -53,6 +53,24 @@ func (f *fake) handler() http.Handler {
 		}
 		json.NewEncoder(w).Encode(out)
 	})
+	mux.HandleFunc("GET /repos/acme/infra/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer inst-token" {
+			http.Error(w, `{"message":"no"}`, 401)
+			return
+		}
+		if r.PathValue("sha") != strings.Repeat("a", 40) {
+			w.Write([]byte("[]"))
+			return
+		}
+		json.NewEncoder(w).Encode([]map[string]any{{"number": 12, "user": map[string]any{"login": "Erin", "id": 5}}})
+	})
+	mux.HandleFunc("GET /repos/acme/infra/pulls/12/commits", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode([]map[string]any{
+			{"author": map[string]any{"login": "Erin", "id": 5}},
+			{"author": map[string]any{"login": "frank", "id": 6}},
+			{"author": nil}, // an email GitHub cannot link to an account
+		})
+	})
 	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
 		sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
@@ -173,5 +191,21 @@ func TestSignIn(t *testing.T) {
 	}
 	if _, err := a.Exchange(t.Context(), "the-code", "wrong-verifier", "x"); err == nil {
 		t.Fatal("a wrong PKCE verifier was accepted")
+	}
+}
+
+func TestChangeAuthors(t *testing.T) {
+	a, _ := newApp(t)
+	authors, prs, err := a.ChangeAuthors(t.Context(), "acme/infra", strings.Repeat("a", 40))
+	if err != nil || len(authors) != 2 || authors[0].ID != 5 || authors[1].Login != "frank" || len(prs) != 1 || prs[0] != 12 {
+		t.Fatalf("%v %+v %v", err, authors, prs)
+	}
+	if authors, prs, err := a.ChangeAuthors(t.Context(), "acme/infra", strings.Repeat("b", 40)); err != nil || len(authors)+len(prs) != 0 {
+		t.Fatalf("a commit pushed without a pull request: %v %+v", err, authors)
+	}
+	for _, bad := range [][2]string{{"acme", strings.Repeat("a", 40)}, {"acme/infra", "main"}, {"acme/infra/x", strings.Repeat("a", 40)}} {
+		if _, _, err := a.ChangeAuthors(t.Context(), bad[0], bad[1]); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
 	}
 }

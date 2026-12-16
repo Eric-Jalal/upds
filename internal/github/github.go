@@ -216,6 +216,77 @@ func (a *App) Members(ctx context.Context, teamRef string) (map[int64]string, er
 	return members, nil
 }
 
+// Author is a GitHub user who wrote part of a change.
+type Author struct {
+	Login string `json:"login"`
+	ID    int64  `json:"id"`
+}
+
+// ChangeAuthors returns who wrote the change a commit came from, with the pull requests it came
+// through: the authors of the pull requests that introduced the commit ("owner/repo"), and the
+// authors of their commits (those GitHub can link to an account). A commit pushed without a pull
+// request has none. It needs the repository permission "Pull requests: read".
+func (a *App) ChangeAuthors(ctx context.Context, repo, sha string) ([]Author, []int, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || name == "" || strings.ContainsAny(name, "/?#%") || !hexSHA(sha) {
+		return nil, nil, fmt.Errorf("change %s@%s: want owner/repo and a commit SHA", repo, sha)
+	}
+	tok, err := a.installationToken(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	base := fmt.Sprintf("%s/repos/%s/%s", a.api(), url.PathEscape(owner), url.PathEscape(name))
+	var pulls []struct {
+		Number int     `json:"number"`
+		User   *Author `json:"user"`
+	}
+	if err := a.do(ctx, http.MethodGet, base+"/commits/"+sha+"/pulls?per_page=100", "Bearer "+tok, nil, &pulls); err != nil {
+		return nil, nil, fmt.Errorf("pull requests of %s: %w", sha, err)
+	}
+	seen := map[int64]bool{}
+	var authors []Author
+	add := func(u *Author) {
+		if u != nil && u.ID != 0 && !seen[u.ID] {
+			seen[u.ID] = true
+			authors = append(authors, Author{Login: u.Login, ID: u.ID})
+		}
+	}
+	var numbers []int
+	for _, pr := range pulls {
+		numbers = append(numbers, pr.Number)
+		add(pr.User)
+		// A pull request lists at most 250 commits.
+		for page := 1; page <= 3; page++ {
+			var commits []struct {
+				Author *Author `json:"author"`
+			}
+			u := fmt.Sprintf("%s/pulls/%d/commits?per_page=100&page=%d", base, pr.Number, page)
+			if err := a.do(ctx, http.MethodGet, u, "Bearer "+tok, nil, &commits); err != nil {
+				return nil, nil, fmt.Errorf("commits of pull request %d: %w", pr.Number, err)
+			}
+			for _, c := range commits {
+				add(c.Author)
+			}
+			if len(commits) < 100 {
+				break
+			}
+		}
+	}
+	return authors, numbers, nil
+}
+
+func hexSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // PKCE returns a random verifier and its S256 challenge.
 func PKCE() (verifier, challenge string) {
 	b := make([]byte, 32)
