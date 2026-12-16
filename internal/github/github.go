@@ -47,7 +47,7 @@ type App struct {
 }
 
 type team struct {
-	members map[string]bool
+	members map[int64]string
 	at      time.Time
 }
 
@@ -159,18 +159,20 @@ func SplitTeam(ref string) (org, slug string, ok bool) {
 	return org, slug, ok && org != "" && slug != "" && !strings.ContainsAny(slug, "/?#%") && !strings.ContainsAny(org, "?#%")
 }
 
-// IsMember reports whether a GitHub login is in a team ("org/slug"), child teams included. The
-// list is read at most once a TeamTTL; an error means "not known", and callers refuse.
-func (a *App) IsMember(ctx context.Context, teamRef, login string) (bool, error) {
+// IsMember reports whether a GitHub user (by ID, which a rename does not change) is in a team
+// ("org/slug"), child teams included. The list is read at most once a TeamTTL; an error means
+// "not known", and callers refuse.
+func (a *App) IsMember(ctx context.Context, teamRef string, id int64) (bool, error) {
 	members, err := a.Members(ctx, teamRef)
 	if err != nil {
 		return false, err
 	}
-	return members[strings.ToLower(login)], nil
+	_, ok := members[id]
+	return ok, nil
 }
 
-// Members returns the logins (lower case) in a team, child teams included.
-func (a *App) Members(ctx context.Context, teamRef string) (map[string]bool, error) {
+// Members returns a team's members, child teams included: GitHub user ID to login (lower case).
+func (a *App) Members(ctx context.Context, teamRef string) (map[int64]string, error) {
 	org, slug, ok := SplitTeam(teamRef)
 	if !ok {
 		return nil, fmt.Errorf("team %q: want org/team-slug", teamRef)
@@ -186,17 +188,20 @@ func (a *App) Members(ctx context.Context, teamRef string) (map[string]bool, err
 	if err != nil {
 		return nil, err
 	}
-	members := map[string]bool{}
+	members := map[int64]string{}
 	for page := 1; page <= 50; page++ {
 		var list []struct {
 			Login string `json:"login"`
+			ID    int64  `json:"id"`
 		}
 		u := fmt.Sprintf("%s/orgs/%s/teams/%s/members?per_page=100&page=%d", a.api(), url.PathEscape(org), url.PathEscape(slug), page)
 		if err := a.do(ctx, http.MethodGet, u, "Bearer "+tok, nil, &list); err != nil {
 			return nil, fmt.Errorf("github team %s: %w", teamRef, err)
 		}
 		for _, m := range list {
-			members[strings.ToLower(m.Login)] = true
+			if m.ID != 0 {
+				members[m.ID] = strings.ToLower(m.Login)
+			}
 		}
 		if len(list) < 100 {
 			break

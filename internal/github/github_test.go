@@ -47,9 +47,9 @@ func (f *fake) handler() http.Handler {
 		f.reads.Add(1)
 		var page int
 		fmt.Sscan(r.URL.Query().Get("page"), &page)
-		out := []map[string]string{}
+		out := []map[string]any{}
 		for i := (page - 1) * 100; i < len(f.members) && i < page*100; i++ {
-			out = append(out, map[string]string{"login": f.members[i]})
+			out = append(out, map[string]any{"login": f.members[i], "id": 1000 + i})
 		}
 		json.NewEncoder(w).Encode(out)
 	})
@@ -125,14 +125,14 @@ func TestTeamMembers(t *testing.T) {
 	a, f := newApp(t)
 	now := time.Now()
 	a.Now = func() time.Time { return now }
-	ok, err := a.IsMember(t.Context(), "acme/approvers", "alice-gh")
+	ok, err := a.IsMember(t.Context(), "acme/approvers", 1150) // Alice-GH
 	if err != nil || !ok {
 		t.Fatalf("%v %v", ok, err)
 	}
-	if ok, _ := a.IsMember(t.Context(), "acme/approvers", "user149"); !ok {
-		t.Fatal("second page not read")
+	if m, _ := a.Members(t.Context(), "acme/approvers"); m[1150] != "alice-gh" || m[1149] != "user149" {
+		t.Fatal("second page not read, or logins not lower case")
 	}
-	if ok, _ := a.IsMember(t.Context(), "acme/approvers", "mallory"); ok {
+	if ok, _ := a.IsMember(t.Context(), "acme/approvers", 99); ok {
 		t.Fatal("stranger is a member")
 	}
 	if f.reads.Load() != 2 || f.tokens.Load() != 1 {
@@ -141,13 +141,13 @@ func TestTeamMembers(t *testing.T) {
 	// Someone leaves the team: within TeamTTL they are gone.
 	f.members = f.members[:150]
 	now = now.Add(TeamTTL + time.Second)
-	if ok, _ := a.IsMember(t.Context(), "acme/approvers", "alice-gh"); ok {
+	if ok, _ := a.IsMember(t.Context(), "acme/approvers", 1150); ok {
 		t.Fatal("removal not seen after the TTL")
 	}
-	if _, err := a.IsMember(t.Context(), "acme/other", "alice-gh"); err == nil {
+	if _, err := a.IsMember(t.Context(), "acme/other", 1150); err == nil {
 		t.Fatal("an unknown team must be an error, not an empty team")
 	}
-	if _, err := a.IsMember(t.Context(), "acme", "x"); err == nil {
+	if _, err := a.IsMember(t.Context(), "acme", 1); err == nil {
 		t.Fatal("bad team reference")
 	}
 }
