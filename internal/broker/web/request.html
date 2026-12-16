@@ -14,7 +14,7 @@
   <h1>{{.R.Repository}} asks for {{len .R.Permissions}} {{plural (len .R.Permissions) "permission" "permissions"}}</h1>
 
   <p class="status status-{{.R.Status}}" role="status">
-    {{- if eq .R.Status "pending"}}Waiting for {{.R.Needed}} {{plural .R.Needed "approval" "approvals"}}{{if .R.Approvals}} ({{len .R.Approvals}} given){{end}} until {{when .R.Deadline}}
+    {{- if eq .R.Status "pending"}}Waiting for {{.R.Needed}} {{plural .R.Needed "approval" "approvals"}}{{if .R.Approvals}} ({{len .R.Approvals}} given){{end}}, {{left .R.Deadline}} left
     {{- else if eq .R.Status "granted"}}Granted until {{when .R.Grant.Expires}}
     {{- else if eq .R.Status "denied"}}Denied by {{.R.Denial.Approver}}
     {{- else if eq .R.Status "failed"}}Approved, but the grant failed: {{.R.Error}}
@@ -24,11 +24,11 @@
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 
   <dl class="facts">
-    <dt>Run</dt><dd>{{if .RunURL}}<a href="{{.RunURL}}" rel="noreferrer">{{or .R.Run.run_id .R.Run.pipeline_id}}</a>{{else}}{{.R.Run.sub}}{{end}}{{with .R.Actor}} by {{.}}{{end}}</dd>
+    <dt>Run</dt><dd>{{if .RunURL}}<a href="{{.RunURL}}" rel="noreferrer">{{or .R.Run.run_id .R.Run.pipeline_id}}</a>{{else}}{{or .R.Run.run_id .R.Run.pipeline_id .R.Run.sub}}{{end}}{{with .R.Actor}} by {{.}}{{end}}</dd>
     {{with .R.Run.ref}}<dt>Ref</dt><dd>{{.}}{{with $.R.Run.sha}} at <code>{{short .}}</code>{{end}}</dd>{{end}}
     {{with .R.Run.workflow}}<dt>Workflow</dt><dd>{{.}}</dd>{{end}}
     <dt>Granted to</dt><dd><code>{{.R.Grantee}}</code></dd>
-    <dt>For</dt><dd>{{dur .R.TTL}} after approval, then it expires on its own</dd>
+    <dt>For</dt><dd>{{dur .R.TTL}} from approval, then it expires on its own</dd>
     {{if .R.PlanSHA256}}<dt>Plan</dt><dd><code>{{short .R.PlanSHA256}}</code> (SHA-256 of the saved plan)</dd>{{end}}
     <dt>Changes</dt><dd>{{range $i, $c := .Counts}}{{if $i}}, {{end}}{{$c}}{{end}}</dd>
   </dl>
@@ -127,7 +127,7 @@
   {{range .}}
   <li>
     <details>
-      <summary><code>{{.Permission}}</code>{{if .Risk}} <span class="tag">{{.Risk}}</span>{{end}}{{if .Unknown}} <span class="tag soft">if needed</span>{{end}}</summary>
+      <summary><code>{{dots .Permission}}</code>{{if .Risk}} <span class="tag">{{.Risk}}</span>{{end}}{{if .Unknown}} <span class="tag soft">if needed</span>{{end}}</summary>
       <ul class="why">{{range .NeededBy}}<li>{{.}}</li>{{end}}</ul>
     </details>
   </li>

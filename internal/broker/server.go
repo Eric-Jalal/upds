@@ -55,7 +55,22 @@ func NewServer(svc *Service, keys *Keys) (*Server, error) {
 			return s
 		},
 		"when": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
-		"dur":  func(sec int64) string { return (time.Duration(sec) * time.Second).String() },
+		"dur":  func(sec int64) string { return human(time.Duration(sec) * time.Second) },
+		"left": func(t time.Time) string {
+			d := time.Until(t).Round(time.Minute)
+			if d <= 0 {
+				return "no time"
+			}
+			return human(d)
+		},
+		// dots lets long permission names wrap after a dot rather than inside a word.
+		"dots": func(s string) template.HTML {
+			parts := strings.Split(s, ".")
+			for i := range parts {
+				parts[i] = template.HTMLEscapeString(parts[i])
+			}
+			return template.HTML(strings.Join(parts, ".<wbr>"))
+		},
 		"plural": func(n int, one, many string) string {
 			if n == 1 {
 				return one
@@ -67,6 +82,19 @@ func NewServer(svc *Service, keys *Keys) (*Server, error) {
 		return nil, err
 	}
 	return &Server{Svc: svc, Keys: keys, wa: wa, tmpl: tmpl}, nil
+}
+
+// human writes a duration for people: "30 min", "1 h 15 min".
+func human(d time.Duration) string {
+	d = d.Round(time.Minute)
+	h, m := int(d.Hours()), int(d.Minutes())%60
+	switch {
+	case h == 0:
+		return fmt.Sprintf("%d min", m)
+	case m == 0:
+		return fmt.Sprintf("%d h", h)
+	}
+	return fmt.Sprintf("%d h %d min", h, m)
 }
 
 // Handler returns the broker's routes.

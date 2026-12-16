@@ -56,10 +56,12 @@ a { color: var(--accent); }
 .risky h2 { color: var(--bad); }
 ul.perms { list-style: none; padding: 0; margin: 0; }
 ul.perms > li { padding: 6px 0; border-top: 1px solid var(--line); }
+ul.perms summary { padding-left: 1.1em; text-indent: -1.1em; }
+ul.perms code { overflow-wrap: normal; }
 ul.perms > li:first-child { border-top: 0; }
 ul.why { margin: 6px 0 2px; padding-left: 18px; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
 summary { cursor: pointer; }
-.tag { display: inline-block; font-size: 0.75rem; padding: 0 6px; border-radius: 6px; background: var(--bad-bg); color: var(--bad); }
+.tag { display: inline-block; text-indent: 0; margin-left: 4px; font-size: 0.75rem; padding: 0 6px; border-radius: 6px; background: var(--bad-bg); color: var(--bad); }
 .tag.soft { background: var(--line); color: var(--muted); }
 .decide { position: sticky; bottom: 0; }
 button {
@@ -78,7 +80,8 @@ input, select {
   border-radius: 10px; padding: 12px; min-height: 48px;
 }
 input[name="code"] { font-size: 1.4rem; letter-spacing: 0.3em; }
-.hint { color: var(--muted); min-height: 1.5em; }
+.hint { color: var(--muted); margin: 4px 0; }
+.hint:empty { display: none; }
 .secret { font-size: 1.1rem; letter-spacing: 0.08em; }
 .events { padding-left: 18px; color: var(--muted); font-size: 0.9rem; }
 footer { color: var(--muted); font-size: 0.8rem; margin-top: 24px; overflow-wrap: anywhere; }

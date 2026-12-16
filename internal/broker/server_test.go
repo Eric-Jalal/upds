@@ -216,7 +216,7 @@ func TestPasskeyEnrollAndApprove(t *testing.T) {
 	if created["approve_url"] != "https://broker.example/r/"+id {
 		t.Fatalf("approve url %v", created["approve_url"])
 	}
-	if code, out := c.do("GET", "/r/"+id, "", "", nil); code != 200 || !strings.Contains(out["body"].(string), "pubsub.topics.create") || !strings.Contains(out["body"].(string), "Approve with passkey") {
+	if code, out := c.do("GET", "/r/"+id, "", "", nil); code != 200 || !strings.Contains(out["body"].(string), "pubsub.<wbr>topics.<wbr>create") || !strings.Contains(out["body"].(string), "Approve with passkey") {
 		t.Fatalf("page: %d", code)
 	}
 	r, _ := f.svc.Get(t.Context(), id)
