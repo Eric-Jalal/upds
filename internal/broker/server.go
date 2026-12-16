@@ -190,6 +190,9 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	if r.Grant != nil {
 		doc["expires"] = r.Grant.Expires
 		doc["granted"] = r.Grant.Permissions
+		if r.Grant.Project != "" {
+			doc["project"] = r.Grant.Project
+		}
 		if len(r.Grant.NotGranted) > 0 {
 			doc["not_granted"] = r.Grant.NotGranted
 		}

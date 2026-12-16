@@ -40,6 +40,8 @@ var commands = map[string]func(args []string, stdout io.Writer) error{
 	"revoke":      cmdRevoke,
 	"wait":        cmdWait,
 	"exec":        cmdExec,
+	"request":     cmdRequest,
+	"done":        cmdDone,
 	"version":     func([]string, io.Writer) error { fmt.Println("upds", version); return nil },
 }
 
@@ -55,6 +57,9 @@ Usage:
   upds wait <plan.json> --gcp-project P  as the apply identity: wait until the grant is in effect
   upds revoke [--record upds-grant.json] remove a grant (it also expires on its own)
   upds exec <plan.json> -- terraform apply tf.plan   run with AWS credentials scoped to the plan
+  upds request <plan.json> --broker URL --target T   ask the approval broker; wait for the phone approval
+  upds request --phase plan --broker URL --target T  the reads a plan needs, before planning
+  upds done                              end the run's grant at the broker
   upds catalog                           coverage of the built-in catalog
   upds validate [dir]                    check manifests against the UPDS rules
   upds version
