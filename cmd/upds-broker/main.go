@@ -24,6 +24,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/Eric-Jalal/upds/internal/broker"
+	"github.com/Eric-Jalal/upds/internal/github"
 	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/oidc"
 	"github.com/Eric-Jalal/upds/internal/registry"
@@ -230,6 +231,13 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 		verifiers[is.Issuer] = &oidc.Verifier{Issuer: is.Issuer, Audience: is.Audience, AllowHTTP: strings.HasPrefix(is.Issuer, "http://")}
 	}
 	svc := &broker.Service{Config: cfg, Store: store, Registry: reg, Granter: c, Verifiers: verifiers, Log: log}
+	if cfg.GitHub != nil {
+		app, err := githubApp(cfg.GitHub)
+		if err != nil {
+			return nil, err
+		}
+		svc.Teams = app
+	}
 	n := &broker.Notifier{Config: cfg.Notify, Log: log, ApproveURL: svc.ApproveURL}
 	svc.Notify = n.Send
 	return svc, nil
@@ -262,6 +270,9 @@ func serve(args []string) error {
 	srv, err := broker.NewServer(svc, k)
 	if err != nil {
 		return err
+	}
+	if app, ok := svc.Teams.(*github.App); ok {
+		srv.SignIn = app
 	}
 	targets := 0
 	if p, err := svc.Policy(ctx); err != nil {
@@ -308,6 +319,21 @@ func serve(args []string) error {
 	shut, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return hs.Shutdown(shut)
+}
+
+// githubApp builds the GitHub App client from the configuration and its secrets in the
+// environment.
+func githubApp(g *broker.GitHubConfig) (*github.App, error) {
+	pemKey, secret := os.Getenv("UPDS_GITHUB_APP_KEY"), os.Getenv("UPDS_GITHUB_CLIENT_SECRET")
+	if pemKey == "" || secret == "" {
+		return nil, errors.New("github: UPDS_GITHUB_APP_KEY (the app's private key, PEM) and UPDS_GITHUB_CLIENT_SECRET are required")
+	}
+	key, err := github.ParseKey([]byte(pemKey))
+	if err != nil {
+		return nil, err
+	}
+	return &github.App{ID: g.AppID, InstallationID: g.InstallationID, Key: key, ClientID: g.ClientID, ClientSecret: secret,
+		API: g.API, Web: g.Web}, nil
 }
 
 // checkClouds makes the cloud clients the policy's targets need, so missing credentials show at
@@ -524,6 +550,13 @@ func policyCmd(args []string) error {
 	case "init", "set":
 		raw, err := os.ReadFile(*file)
 		if err != nil {
+			return err
+		}
+		p, err := broker.ParsePolicy(raw)
+		if err != nil {
+			return err
+		}
+		if err := cfg.Accepts(p); err != nil {
 			return err
 		}
 		rec, err := broker.SetPolicy(ctx, store, raw, *reason, time.Now(), sub == "init")

@@ -184,6 +184,9 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		return nil, "", refuse(413, "policy: larger than %d KiB", maxPolicySize>>10)
 	}
 	next, err := ParsePolicy([]byte(in.Policy))
+	if err == nil {
+		err = s.Config.Accepts(next)
+	}
 	if err != nil {
 		return nil, "", refuse(422, "%v", err)
 	}
