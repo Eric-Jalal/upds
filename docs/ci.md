@@ -77,6 +77,12 @@ upds role full.json --identity apply --format terraform --role-id terraform_appl
 
 ## 3. Time-boxed grants
 
+> [!TIP]
+> The recommended setup is the [approval broker](zero-standing.md): the pipeline holds nothing,
+> an approver confirms the exact permission set on their phone, and only the broker may grant.
+> The jobs below do the same with GitHub's environment approval instead of a phone, and with a
+> grant identity inside your CI.
+
 The apply identity holds nothing at rest. When a change is approved, upds grants it exactly the
 permissions of that change, the apply runs, and the grant is revoked. Every grant also carries an
 expiry condition, so a run that dies before revoking leaves nothing behind.
