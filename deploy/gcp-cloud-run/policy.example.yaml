@@ -2,8 +2,12 @@
 # repository (upds/policy.yaml). After the first version (upds-broker policy init), a change is
 # merged there and proposed by .github/workflows/upds-policy.yml (upds policy propose); the
 # admins approve it on their phones and it applies with no restart.
+# With the broker's GitHub App configured, members of these teams are approvers too, and enroll
+# themselves at https://<broker>/enroll. Targets and admins name a team as "team:org/slug".
+# teams: [acme/infra-approvers]
+
 approvers:
-  - name: alex        # enroll with: upds-broker enroll-link --approver alex
+  - name: alex        # enroll with: upds-broker enroll-link --approver alex (or sign in at /enroll)
     login: alex-gh    # GitHub login: nobody approves their own run or their own policy change
   - name: sam
     login: sam-gh

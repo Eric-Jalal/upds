@@ -471,6 +471,9 @@ func check(args []string) error {
 
 // describe prints what a policy grants and who approves.
 func describe(p *broker.Policy) {
+	if len(p.Teams) > 0 {
+		fmt.Printf("approver teams (GitHub): %s\n", strings.Join(p.Teams, ", "))
+	}
 	for _, t := range p.Targets {
 		grantee := ""
 		if t.GCP != nil {

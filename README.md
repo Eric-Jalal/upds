@@ -61,7 +61,9 @@ it cannot change, and its IAM edits are conditioned to the `upds_*` roles.
 
 Who may approve and what may be granted is a policy file in the infrastructure repository. A
 merge proposes it to the broker (`upds policy propose`), the policy's admins approve it on their
-phones, and it applies at once: no image to rebuild, no restart. See
+phones, and it applies at once: no image to rebuild, no restart. Approvers can also come from
+GitHub teams: adding someone is a team membership change, and they enroll their own passkey by
+signing in with GitHub. See
 [changing approvers and targets](docs/zero-standing.md#changing-approvers-and-targets-without-a-restart).
 
 ## Useful before providers adopt it

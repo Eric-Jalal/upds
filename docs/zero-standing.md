@@ -248,6 +248,63 @@ only the broker and the project's owners have.
 With `policy: file` (the default), approvers and targets are written in the configuration file
 itself, and a change needs a new secret version and a restart.
 
+## Approvers from GitHub teams
+
+Instead of listing every approver by name, the policy can name GitHub teams. Their members are
+approvers while they are in the team. Adding someone becomes a team membership change, made
+where the organisation already manages people, and they enroll their own passkey.
+
+```yaml
+# upds/policy.yaml
+teams: [acme/infra-approvers, acme/sre]
+approvers:                    # named approvers still work alongside teams
+  - name: alex
+    login: alex-gh
+admins:
+  approvers: ["team:acme/infra-approvers"]
+  proposers: { repository: acme/infra, ref: refs/heads/main }
+targets:
+  - name: prod
+    approvers: ["team:acme/sre", alex]   # empty: every approver
+    # ...
+```
+
+**Enrolling.** A new approver opens `https://<broker>/enroll` on their phone and signs in with
+GitHub. If they are named in the policy (by `login`) or are in one of its teams, they create a
+passkey (or add a code app) right there. This works for the first factor only. Adding another
+device takes an operator's link (`upds-broker enroll-link`), so someone who takes over a GitHub
+account cannot quietly add their own passkey to an approver who already has one. Every
+enrollment is announced to the notification channels.
+
+**How membership is checked.** The broker records the GitHub user ID at enrollment, and at every
+decision checks that this ID is still in one of the teams, so a renamed or reused login changes
+nothing. Team lists are read at most once a minute: someone removed from the team loses the
+right to decide within a minute, and approvals they gave to pending requests stop counting. If
+GitHub cannot be read, team members cannot decide (named approvers still can). Members of child
+teams count as members, as GitHub lists them. `distinct_approver` compares the GitHub user ID
+with the run's `actor_id`.
+
+**Setting it up.** Create a GitHub App on the organisation with:
+
+* the organisation permission **Members: read**, and nothing else;
+* the callback URL `https://<broker>/enroll/github/callback`;
+* no webhook.
+
+Install it on the organisation. Then add its IDs to the configuration, and its private key and
+client secret as secrets (with `github_app = true` in [deploy/gcp-cloud-run](../deploy/gcp-cloud-run)):
+
+```yaml
+# broker.yaml
+github:
+  app_id: "123456"
+  installation_id: 7890123
+  client_id: Iv23liEXAMPLE
+```
+
+The broker reads the private key from `UPDS_GITHUB_APP_KEY` and the client secret from
+`UPDS_GITHUB_CLIENT_SECRET`. It uses the app to read team members and to sign people in. The
+user token from a sign-in is used once, to read who signed in, and then revoked.
+
 ## AWS
 
 The target names an IAM role the pipeline assumes through GitHub's OIDC provider, with no
@@ -280,6 +337,8 @@ the role before the grant.
 | phishes an approver | a passkey works only on the broker's own domain. One-time codes can be phished, so prefer passkeys and keep codes as the fallback. |
 | replays an approval | every ceremony is single use, its challenge covers the request digest and the decision, and a code is accepted once. |
 | approves their own change | `distinct_approver: true` refuses it. |
+| takes over an approver's GitHub account | the sign-in enrolls a first factor only, so an approver who already has a passkey is not affected, and every enrollment is announced. |
+| leaves the approver team | within a minute they can decide nothing, and their approvals on pending requests stop counting. |
 | gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. |
 | proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. An author whose change someone else merged can, so `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
