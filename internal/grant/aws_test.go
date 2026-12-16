@@ -3,6 +3,8 @@ package grant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -12,10 +14,20 @@ import (
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
+
+	"github.com/Eric-Jalal/upds/internal/policy"
 )
 
 type fakeIAM struct {
 	policies map[string]string
+}
+
+func (f *fakeIAM) GetRolePolicy(_ context.Context, in *iam.GetRolePolicyInput, _ ...func(*iam.Options)) (*iam.GetRolePolicyOutput, error) {
+	doc, ok := f.policies[*in.RoleName+"/"+*in.PolicyName]
+	if !ok {
+		return nil, &iamtypes.NoSuchEntityException{Message: aws.String("none")}
+	}
+	return &iam.GetRolePolicyOutput{PolicyDocument: aws.String(url.QueryEscape(doc))}, nil
 }
 
 func (f *fakeIAM) PutRolePolicy(_ context.Context, in *iam.PutRolePolicyInput, _ ...func(*iam.Options)) (*iam.PutRolePolicyOutput, error) {
@@ -111,23 +123,23 @@ func TestAWSGrantRefusesBadInput(t *testing.T) {
 
 func TestScopedCredentials(t *testing.T) {
 	a, _, fs := newAWS()
-	c, err := a.Scoped(context.Background(), []string{"s3:GetBucketPolicy", "s3:GetBucketAcl", "s3:CreateBucket"}, 15*time.Minute, "")
+	c, widened, err := a.Scoped(context.Background(), []string{"s3:GetBucketPolicy", "s3:GetBucketAcl", "s3:CreateBucket"}, 15*time.Minute, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !fs.scoped || c.AccessKeyID != "ASIAEXAMPLE" {
 		t.Fatalf("current session not scoped: %+v", fs)
 	}
-	if !strings.Contains(fs.lastPolicy, `"s3:Get*"`) || !strings.Contains(fs.lastPolicy, `"s3:CreateBucket"`) {
-		t.Errorf("session policy should compress reads and keep writes exact: %s", fs.lastPolicy)
+	if strings.Contains(fs.lastPolicy, "Get*") || len(widened) > 0 || !strings.Contains(fs.lastPolicy, `"s3:GetBucketAcl"`) {
+		t.Errorf("a policy that fits must list the actions exactly: %s (widened %v)", fs.lastPolicy, widened)
 	}
-	if _, err := a.Scoped(context.Background(), []string{"s3:CreateBucket"}, 15*time.Minute, "arn:aws:iam::123456789012:role/terraform-apply"); err != nil {
+	if _, _, err := a.Scoped(context.Background(), []string{"s3:CreateBucket"}, 15*time.Minute, "arn:aws:iam::123456789012:role/terraform-apply"); err != nil {
 		t.Fatal(err)
 	}
 	if fs.assumed != "arn:aws:iam::123456789012:role/terraform-apply" {
 		t.Errorf("role not assumed: %q", fs.assumed)
 	}
-	if _, err := a.Scoped(context.Background(), []string{"s3:CreateBucket"}, 15*time.Minute, "not-an-arn"); err == nil {
+	if _, _, err := a.Scoped(context.Background(), []string{"s3:CreateBucket"}, 15*time.Minute, "not-an-arn"); err == nil {
 		t.Error("expected a refusal for a malformed role ARN")
 	}
 }
@@ -146,5 +158,55 @@ func TestScopedEnvRemovesOtherCredentials(t *testing.T) {
 		if !strings.Contains(joined, kept) {
 			t.Errorf("%s missing", kept)
 		}
+	}
+}
+
+func TestAWSGrantRefusedWhileLiveAndRevokeLeavesNewerGrant(t *testing.T) {
+	a, fi, _ := newAWS()
+	req := AWSRequest{Role: "terraform-apply", PolicyName: "upds-grant", Actions: []string{"sqs:CreateQueue"}, TTL: time.Hour}
+	first, err := a.Grant(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Grant(context.Background(), req); err == nil || !strings.Contains(err.Error(), "live grant") {
+		t.Fatalf("second grant must be refused while the first is live, got %v", err)
+	}
+	// The first grant expires, a second run grants again, then a late revoke of the first runs.
+	a.Now = func() time.Time { return time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC) }
+	second, err := a.Grant(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Revoke(context.Background(), first); err == nil {
+		t.Fatal("revoking the old record must not delete the newer live grant")
+	}
+	if _, ok := fi.policies["terraform-apply/upds-grant"]; !ok {
+		t.Fatal("the newer grant was deleted")
+	}
+	if err := a.Revoke(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionPolicyNeverWidensDataReads(t *testing.T) {
+	var actions []string
+	for _, a := range []string{"GetObject", "GetBucketAcl", "GetBucketPolicy", "GetBucketTagging", "GetBucketVersioning"} {
+		actions = append(actions, "s3:"+a)
+	}
+	for _, a := range []string{"GetSecretValue", "DescribeSecret", "GetResourcePolicy"} {
+		actions = append(actions, "secretsmanager:"+a)
+	}
+	for i := 0; i < 60; i++ { // enough ordinary reads to force compression
+		actions = append(actions, fmt.Sprintf("elasticloadbalancing:DescribeThing%02d", i))
+	}
+	doc, widened, err := policyDocument(actions, policy.AWSOptions{CompressReads: true}, policy.AWSSessionPolicyLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(doc, `"s3:Get*"`) || strings.Contains(doc, `"secretsmanager:Get*"`) {
+		t.Errorf("data reads widened: %s", doc)
+	}
+	if !strings.Contains(doc, `"elasticloadbalancing:Describe*"`) || len(widened) != 60 {
+		t.Errorf("ordinary reads should be compressed (widened %d)", len(widened))
 	}
 }

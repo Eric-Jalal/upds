@@ -2,8 +2,10 @@ package grant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -19,6 +21,7 @@ import (
 
 // IAMAPI is the part of the IAM client grants use.
 type IAMAPI interface {
+	GetRolePolicy(ctx context.Context, in *iam.GetRolePolicyInput, opts ...func(*iam.Options)) (*iam.GetRolePolicyOutput, error)
 	PutRolePolicy(ctx context.Context, in *iam.PutRolePolicyInput, opts ...func(*iam.Options)) (*iam.PutRolePolicyOutput, error)
 	DeleteRolePolicy(ctx context.Context, in *iam.DeleteRolePolicyInput, opts ...func(*iam.Options)) (*iam.DeleteRolePolicyOutput, error)
 }
@@ -87,7 +90,15 @@ func (a *AWS) Grant(ctx context.Context, req AWSRequest) (*Record, error) {
 	now := a.Now().UTC().Truncate(time.Second)
 	rec := &Record{ID: newID(), Platform: "aws", Role: req.Role, PolicyName: req.PolicyName,
 		Permissions: sorted(req.Actions), Created: now, Expires: now.Add(req.TTL), Reason: req.Reason}
-	doc, err := policyDocument(rec.Permissions, rec.Expires, false, policy.AWSInlineRoleLimit)
+	existing, err := a.current(ctx, req.Role, req.PolicyName)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil && existing.expires.After(now) {
+		return nil, fmt.Errorf("role %s already holds a live grant in %s until %s; revoke it or wait for it to expire",
+			req.Role, req.PolicyName, existing.expires.Format(time.RFC3339))
+	}
+	doc, _, err := policyDocument(rec.Permissions, policy.AWSOptions{Expires: rec.Expires, SidSuffix: grantMark(rec.ID)}, policy.AWSInlineRoleLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -99,12 +110,21 @@ func (a *AWS) Grant(ctx context.Context, req AWSRequest) (*Record, error) {
 	return rec, nil
 }
 
-// Revoke deletes the inline policy. A policy that is already gone is not an error.
+// Revoke deletes the inline policy if this grant wrote it, or if it has expired. A newer live
+// grant under the same name is left alone; a policy that is already gone is not an error.
 func (a *AWS) Revoke(ctx context.Context, rec *Record) error {
 	if !roleNamePattern.MatchString(rec.Role) || !policyNamePattern.MatchString(rec.PolicyName) {
 		return errors.New("grant record has no valid role or policy name")
 	}
-	_, err := a.IAM.DeleteRolePolicy(ctx, &iam.DeleteRolePolicyInput{RoleName: aws.String(rec.Role), PolicyName: aws.String(rec.PolicyName)})
+	existing, err := a.current(ctx, rec.Role, rec.PolicyName)
+	if err != nil || existing == nil {
+		return err
+	}
+	if !existing.marks[grantMark(rec.ID)] && existing.expires.After(a.Now()) {
+		return fmt.Errorf("%s on %s belongs to another grant that is live until %s; not deleting it",
+			rec.PolicyName, rec.Role, existing.expires.Format(time.RFC3339))
+	}
+	_, err = a.IAM.DeleteRolePolicy(ctx, &iam.DeleteRolePolicyInput{RoleName: aws.String(rec.Role), PolicyName: aws.String(rec.PolicyName)})
 	var gone *iamtypes.NoSuchEntityException
 	if errors.As(err, &gone) {
 		return nil
@@ -112,19 +132,82 @@ func (a *AWS) Revoke(ctx context.Context, rec *Record) error {
 	return err
 }
 
-// Scoped returns credentials that can do no more than the actions: the current session scoped
-// down (GetScopedCredentials), or, with a role ARN, that role assumed with a session policy.
-func (a *AWS) Scoped(ctx context.Context, actions []string, ttl time.Duration, roleARN string) (aws.Credentials, error) {
+// grantMark is the suffix every statement id of a grant's policy carries.
+func grantMark(id string) string {
+	_, h, _ := strings.Cut(id, "-")
+	return "G" + h
+}
+
+// inlineGrant is what an existing upds inline policy says about itself.
+type inlineGrant struct {
+	expires time.Time
+	marks   map[string]bool
+}
+
+// current reads the role's inline policy of that name, or nil when there is none.
+func (a *AWS) current(ctx context.Context, role, name string) (*inlineGrant, error) {
+	out, err := a.IAM.GetRolePolicy(ctx, &iam.GetRolePolicyInput{RoleName: aws.String(role), PolicyName: aws.String(name)})
+	var gone *iamtypes.NoSuchEntityException
+	if errors.As(err, &gone) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %s on role %s: %w", name, role, err)
+	}
+	raw := aws.ToString(out.PolicyDocument)
+	if decoded, err := url.QueryUnescape(raw); err == nil {
+		raw = decoded // IAM returns the document URL-encoded
+	}
+	var doc struct {
+		Statement []struct {
+			Sid       string                       `json:"Sid"`
+			Condition map[string]map[string]string `json:"Condition"`
+		} `json:"Statement"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return nil, fmt.Errorf("%s on role %s is not a policy upds can read: %w", name, role, err)
+	}
+	g := &inlineGrant{marks: map[string]bool{}}
+	for _, st := range doc.Statement {
+		if i := strings.LastIndex(st.Sid, "G"); i > 0 {
+			g.marks[st.Sid[i:]] = true
+		}
+		if t, err := time.Parse(time.RFC3339, st.Condition["DateLessThan"]["aws:CurrentTime"]); err == nil && t.After(g.expires) {
+			g.expires = t
+		}
+	}
+	if g.expires.IsZero() {
+		g.expires = farFuture // a policy without expiry is treated as live: someone else's, not ours
+	}
+	return g, nil
+}
+
+var farFuture = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// Scoped returns credentials limited to the actions: the current session scoped down
+// (GetScopedCredentials), or, with a role ARN, that role assumed with a session policy. The
+// session policy lists the actions exactly when it fits AWS's 2,048-character limit; otherwise the
+// reads of services whose reads return no data are widened to Get*/List*/Describe*, and the
+// widened actions are returned so the caller can say so.
+func (a *AWS) Scoped(ctx context.Context, actions []string, ttl time.Duration, roleARN string) (aws.Credentials, []string, error) {
 	if err := validateActions(actions); err != nil {
-		return aws.Credentials{}, err
+		return aws.Credentials{}, nil, err
 	}
 	if ttl < 15*time.Minute || ttl > MaxTTL {
-		return aws.Credentials{}, fmt.Errorf("ttl %s: between 15m and %s", ttl, MaxTTL)
+		return aws.Credentials{}, nil, fmt.Errorf("ttl %s: between 15m and %s", ttl, MaxTTL)
 	}
-	doc, err := policyDocument(sorted(actions), time.Time{}, true, policy.AWSSessionPolicyLimit)
+	doc, widened, err := policyDocument(sorted(actions), policy.AWSOptions{}, policy.AWSSessionPolicyLimit)
 	if err != nil {
-		return aws.Credentials{}, err
+		doc, widened, err = policyDocument(sorted(actions), policy.AWSOptions{CompressReads: true}, policy.AWSSessionPolicyLimit)
 	}
+	if err != nil {
+		return aws.Credentials{}, nil, fmt.Errorf("%w: the change is too large for a session policy, use upds grant", err)
+	}
+	creds, err := a.assume(ctx, doc, ttl, roleARN)
+	return creds, widened, err
+}
+
+func (a *AWS) assume(ctx context.Context, doc string, ttl time.Duration, roleARN string) (aws.Credentials, error) {
 	seconds := aws.Int32(int32(ttl / time.Second))
 	if roleARN == "" {
 		out, err := a.STS.GetScopedCredentials(ctx, &sts.GetScopedCredentialsInput{Policy: aws.String(doc), DurationSeconds: seconds,
@@ -156,16 +239,16 @@ func credsOf(id, secret, token *string, exp *time.Time) (aws.Credentials, error)
 	return c, nil
 }
 
-func policyDocument(actions []string, expires time.Time, compress bool, limit int) (string, error) {
-	p, _, err := policy.NewAWSPolicy(actions, policy.AWSOptions{Expires: expires, CompressReads: compress})
+func policyDocument(actions []string, opts policy.AWSOptions, limit int) (string, []string, error) {
+	p, widened, err := policy.NewAWSPolicy(actions, opts)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if size := p.Size(); size > limit {
-		return "", fmt.Errorf("the policy is %d characters, over AWS's limit of %d for this kind of policy", size, limit)
+		return "", nil, fmt.Errorf("the policy is %d characters, over AWS's limit of %d for this kind of policy", size, limit)
 	}
 	doc, err := p.JSON()
-	return strings.TrimSpace(doc), err
+	return strings.TrimSpace(doc), widened, err
 }
 
 // credentialVars are environment variables through which a child process could reach broader
