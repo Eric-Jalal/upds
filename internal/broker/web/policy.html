@@ -44,12 +44,13 @@
     <p>{{len .Commits}} {{plural (len .Commits) "commit" "commits"}} changed <code>{{$.R.Policy.Path}}</code> since version {{$.R.Policy.From}}{{if .PullRequests}}, through pull {{plural (len .PullRequests) "request" "requests"}}{{range .PullRequests}} #{{.}}{{end}}{{end}}.</p>
     <ul class="notes">
       {{if .Openers}}<li>Opened by {{range $i, $a := .Openers}}{{if $i}}, {{end}}{{$a.Login}}{{end}}: they may not approve it</li>{{end}}
-      {{if .Direct}}<li>{{len .Direct}} {{plural (len .Direct) "commit" "commits"}} came in without a pull request ({{range .Direct}}<code>{{.}}</code> {{end}}){{with .DirectBy}}, made by {{range $i, $a := .}}{{if $i}}, {{end}}{{$a.Login}}{{end}}: they may not approve it{{end}}</li>{{end}}
-      {{if .Committers}}<li>The commits in the pull requests name {{range $i, $a := .Committers}}{{if $i}}, {{end}}{{$a.Login}}{{end}} as authors (git metadata, which whoever commits chooses: shown, not blocking)</li>{{end}}
+      {{if .Direct}}<li>{{len .Direct}} {{plural (len .Direct) "commit" "commits"}} came in without a pull request ({{range .Direct}}<code>{{.}}</code> {{end}}): who made {{plural (len .Direct) "it" "them"}} is not known reliably</li>{{end}}
+      {{if .Committers}}<li>The commits name {{range $i, $a := .Committers}}{{if $i}}, {{end}}{{$a.Login}}{{end}} as authors (git metadata, which whoever commits chooses: shown, not blocking)</li>{{end}}
     </ul>
   </section>
   {{end}}
   {{with .R.Policy.Unchecked}}<section class="warn"><h2>Checked in part</h2><p>{{.}}</p></section>{{end}}
+  {{if and .R.Policy.Changes (or .R.Policy.Unchecked .R.Policy.Changes.Direct)}}{{if ge .R.Needed 2}}<p class="hint">Who changed the file is not known in full, so this change needs at least two approvals.</p>{{end}}{{end}}
 
   {{if .Pending}}{{template "decide" .}}{{end}}
 

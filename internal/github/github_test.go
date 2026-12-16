@@ -281,23 +281,29 @@ func TestFileChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"commits":["eeeeeeeeeeee","dddddddddddd","aaaaaaaaaaaa"],"pull_requests":[13,12],` +
-		`"openers":[{"login":"gail","id":7},{"login":"Erin","id":5}],"direct":["dddddddddddd"],"direct_by":[{"login":"frank","id":6}]}`
+		`"openers":[{"login":"gail","id":7},{"login":"Erin","id":5}],"direct":["dddddddddddd"],"committers":[{"login":"frank","id":6}]}`
 	if got, _ := json.Marshal(ch); string(got) != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
-	// A pull request GitHub links to its commit only on the second ask.
-	if ch, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('c'), sha('9')); err != nil || len(ch.PullRequests) != 1 || ch.PullRequests[0] != 14 || len(ch.Direct) != 0 {
-		t.Fatalf("late link: %v %+v", err, ch)
+	// A pull request merged a moment ago, beside a direct push: every commit with no pull request
+	// is asked again, so the direct one cannot use up the retry the new one needs.
+	ch, err = a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('b'), sha('9'))
+	if err != nil || strings.Join(ch.Direct, ",") != "dddddddddddd" || ch.PullRequests[0] != 14 || ch.Partial != "" {
+		t.Fatalf("late link beside a direct push: %v %+v", err, ch)
 	}
-	// No base: the latest change only.
-	if ch, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", "", sha('f')); err != nil || strings.Join(ch.Commits, ",") != "eeeeeeeeeeee" {
-		t.Fatalf("latest change: %v %+v", err, ch)
-	}
-	// A rewritten history, or a base GitHub does not know: partial, for the caller to say.
-	for _, base := range []byte{'2', '7'} {
-		if _, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha(base), sha('f')); !errors.Is(err, ErrPartial) {
-			t.Fatalf("base %c: %v", base, err)
+	// No base, a rewritten history, a base GitHub does not know: the latest change, and why.
+	for base, why := range map[string]string{"": "no commit", sha('2'): "not in the history", sha('7'): "does not know"} {
+		ch, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", base, sha('f'))
+		if err != nil || strings.Join(ch.Commits, ",") != "eeeeeeeeeeee" || !strings.Contains(ch.Partial, why) {
+			t.Fatalf("base %q: %v %+v", base, err, ch)
 		}
+	}
+	// More changes than are looked up: the newest, and why.
+	MaxChanges = 2
+	ch, err = a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('b'), sha('f'))
+	MaxChanges = 200
+	if err != nil || strings.Join(ch.Commits, ",") != "eeeeeeeeeeee,dddddddddddd" || !strings.Contains(ch.Partial, "the newest 2 were checked") {
+		t.Fatalf("too many: %v %+v", err, ch)
 	}
 	// The proposed text is checked against the file at the commit.
 	if d, err := a.FileSHA256(t.Context(), "acme/infra", "upds/policy.yaml", sha('f')); err != nil || d != "a72ce13ad1b91864a471afdff1254ea7ef5445f101db288921285df8ae516656" { // sha256 of "approvers: []\n"

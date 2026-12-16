@@ -3,7 +3,6 @@ package broker
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -564,10 +563,17 @@ type fakeChanges struct {
 
 func (f *fakeChanges) FileChanges(_ context.Context, repo, path, base, head string) (*github.FileChanges, error) {
 	f.calls = append(f.calls, repo+" "+path+" "+base+"..."+head)
-	if f.notAncestor && base != "" {
-		return nil, fmt.Errorf("%w: rewritten", github.ErrPartial)
+	if f.err != nil {
+		return nil, f.err
 	}
-	return f.changes, f.err
+	c := *f.changes
+	switch {
+	case base == "":
+		c.Partial = "there is no commit to read the change from"
+	case f.notAncestor:
+		c.Partial = "the change bbbbbbbbbbbb is not in the history (rewritten, or another branch)"
+	}
+	return &c, nil
 }
 
 func (f *fakeChanges) FileSHA256(_ context.Context, repo, path, ref string) (string, error) {
@@ -589,8 +595,8 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	look := &fakeChanges{changes: &github.FileChanges{Commits: []string{"aaaaaaaaaaaa", "cccccccccccc"}, PullRequests: []int{12},
-		Openers: []github.Author{{Login: "Alice-GH", ID: 11}}, Direct: []string{"cccccccccccc"}, DirectBy: []github.Author{{Login: "carol-gh", ID: 33}},
-		Committers: []github.Author{{Login: "bob-gh", ID: 22}}},
+		Openers: []github.Author{{Login: "Alice-GH", ID: 11}}, Direct: []string{"cccccccccccc"},
+		Committers: []github.Author{{Login: "bob-gh", ID: 22}, {Login: "carol-gh", ID: 33}}},
 		files: map[string]string{}}
 	f.svc.Changes = look
 	propose := func(text, sha, path string) (*Request, error) {
@@ -605,23 +611,20 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 	if look.calls[0] != "acme/policy upds/policy.yaml "+base+"..."+head || r.Policy.Unchecked != "" {
 		t.Fatalf("lookup %v, unchecked %q", look.calls, r.Policy.Unchecked)
 	}
-	for _, who := range []string{"alice", "carol"} {
-		if _, err := approve(f, r, who); status(err) != 403 || !strings.Contains(err.Error(), "changed the policy file") {
-			t.Fatalf("%s: %v", who, err)
-		}
+	if _, err := approve(f, r, "alice"); status(err) != 403 || !strings.Contains(err.Error(), "changed the policy file") {
+		t.Fatalf("the opener: %v", err)
 	}
 	resp, err := http.Get(newServerURL(t, f) + "/r/" + r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	page := readAll(t, resp)
-	for _, want := range []string{"Who changed the file", "pull request #12", "Opened by Alice-GH", "made by carol-gh", "1 commit came in without a pull request", "name bob-gh as authors"} {
+	for _, want := range []string{"Who changed the file", "pull request #12", "Opened by Alice-GH", "1 commit came in without a pull request", "not known reliably", "name bob-gh, carol-gh as authors", "needs at least two approvals"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	// bob is named only as an author of commits in the pull request (git metadata anyone can
-	// write): shown, not blocking.
+	// bob is named only as a commit author (git metadata anyone can write): shown, not blocking.
 	if r, err := approve(f, r, "bob"); err != nil || r.Status != StatusPending {
 		t.Fatalf("bob: %v %+v", err, r)
 	}
@@ -645,7 +648,7 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 	}
 	// Another path than the version in force recorded: the range is unknown, said on the page.
 	r, _ = propose(testPolicy+"# moved\n", head, "policy/upds.yaml")
-	if !strings.Contains(r.Policy.Unchecked, "only the file's latest change was checked") || !strings.HasSuffix(look.calls[len(look.calls)-1], " ..."+head) {
+	if !strings.Contains(r.Policy.Unchecked, "could not be read in full") || !strings.HasSuffix(look.calls[len(look.calls)-1], " ..."+head) {
 		t.Fatalf("unknown range: %q %v", r.Policy.Unchecked, look.calls)
 	}
 	// The text must be the file's content at the commit: another path (or a doctored text) is
@@ -660,7 +663,7 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 	// The recorded commit is not behind this one (history rewritten): the latest change only, said.
 	look.notAncestor = true
 	r, err = propose(testPolicy+"# after a force push\n", head, "upds/policy.yaml")
-	if err != nil || !strings.Contains(r.Policy.Unchecked, "could not be read in full") || !strings.HasSuffix(look.calls[len(look.calls)-1], " ..."+head) {
+	if err != nil || !strings.Contains(r.Policy.Unchecked, "not in the history") || r.Needed < 2 {
 		t.Fatalf("not an ancestor: %v %q", err, r.Policy.Unchecked)
 	}
 	look.notAncestor = false
@@ -713,5 +716,47 @@ func TestPolicyRecordsBranchCommitsOnly(t *testing.T) {
 	}
 	if rec, _ := CurrentPolicy(ctx, f.svc.Store); rec.Commit != "" || rec.Path != "upds/policy.yaml" {
 		t.Fatalf("a merge ref's commit was recorded: %+v", rec)
+	}
+}
+
+// Review finding: where who changed the file is not known in full (a commit without a pull
+// request, a partial history), a policy whose admins need one approval needs two, so at least
+// one approver is not the unknown author.
+func TestPolicyUncertainChangeNeedsTwo(t *testing.T) {
+	appConfig := storeConfig + "github: {app_id: \"1\", installation_id: 2, client_id: Iv1.test, actions_issuer: ISSUER}\n"
+	one := strings.Replace(testPolicy, "  approvals: 2\n  proposers", "  approvals: 1\n  proposers", 1)
+	f := newFixture(t, appConfig)
+	ctx := t.Context()
+	base, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
+	SetPolicy(ctx, f.svc.Store, []byte(one), "first", f.now, true, "acme/policy", base, "upds/policy.yaml")
+	look := &fakeChanges{changes: &github.FileChanges{Commits: []string{"aaaaaaaaaaaa"}, PullRequests: []int{3}, Openers: []github.Author{{Login: "dave-gh", ID: 44}}},
+		files: map[string]string{}}
+	f.svc.Changes = look
+	propose := func(text string) *Request {
+		look.files["upds/policy.yaml"] = text
+		r, _, err := f.svc.Propose(ctx, f.proposerToken(map[string]any{"sha": head}), ProposeInput{Policy: text, Path: "upds/policy.yaml"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := propose(one + "# known\n"); r.Needed != 1 {
+		t.Fatalf("all known: %d", r.Needed)
+	}
+	look.changes.Direct = []string{"aaaaaaaaaaaa"}
+	r := propose(one + "# a direct push\n")
+	if r.Needed != 2 {
+		t.Fatalf("a direct push: %d", r.Needed)
+	}
+	if r, _ = approve(f, r, "alice"); r.Status != StatusPending {
+		t.Fatalf("one approval applied an uncertain change: %s", r.Status)
+	}
+	if r, _ = approve(f, r, "bob"); r.Status != StatusApplied {
+		t.Fatalf("%s", r.Status)
+	}
+	look.changes.Direct = nil
+	look.notAncestor = true
+	if r := propose(one + "# rewritten history\n"); r.Needed != 2 || r.Policy.Unchecked == "" {
+		t.Fatalf("partial: %d %q", r.Needed, r.Policy.Unchecked)
 	}
 }

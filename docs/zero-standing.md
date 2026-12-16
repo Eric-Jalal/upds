@@ -234,19 +234,22 @@ The rules:
   it). For those commits:
   * whoever **opened** the pull requests they came through cannot approve. This is reliable: it
     is the GitHub account that opened them;
-  * commits that came in **without a pull request** are listed, and their authors and committers
-    cannot approve (for such a commit, git metadata is all there is);
-  * the authors named in the pull requests' commits are shown, not blocked: git metadata is
-    chosen by whoever commits, so blocking on it would let anyone with a merged commit keep
-    chosen admins from approving.
+  * the authors and committers the commits name are shown, not blocked: git metadata is chosen
+    by whoever commits, so blocking on it would let anyone with a commit keep chosen admins from
+    approving;
+  * where who changed the file is **not known in full** (commits that came in without a pull
+    request, or a history that could not be read in full), the change needs at least two
+    approvals, so at least one approver is not its unknown author. The page says why.
 
   The file at the proposing commit must hold exactly the proposed text, so the history read is
   the policy file's. If GitHub cannot be asked, the proposal is refused rather than taken without
   the check: a missing permission is reported as such (424), GitHub being unavailable asks for a
   retry (503). If the history since the version in force cannot be read in full (no recorded
   commit because the operator set it without `--commit`, a rewritten history, a file history of
-  more than 3000 commits), the file's latest change is checked and the page says so: a proposal
-  is never blocked for good. Only commits on a branch are recorded as the next base, not a pull
+  more than 3000 commits, more than 200 changes), what could be read is checked (the newest
+  changes, or the file's latest change), the page says so and two approvals are needed: a
+  proposal is never blocked for good. The lookup is bounded to 90 seconds; past that the
+  pipeline is asked to try again. Only commits on a branch are recorded as the next base, not a pull
   request's merge ref. Without the app, GitHub's token names
   only who pushed or merged, so keep `admins.approvals` at 2 (the default with two or more
   admins): a second admin always looks.
@@ -373,7 +376,7 @@ the role before the grant.
 | takes over an approver's GitHub account | the sign-in enrolls a first factor only, so an approver who already has a passkey is not affected, and every enrollment is announced. |
 | leaves the approver team | within a minute they can decide nothing, and their approvals on pending requests stop counting. |
 | gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. With the GitHub App, whoever opened the pull requests that changed the file since the version in force cannot approve it, even if someone else merged it. |
-| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. With the GitHub App, neither can whoever opened a pull request that changed the file since the version in force, nor the makers of commits that came in without one. Two people who collude (one opens, the other approves) are not stopped: `admins.approvals: 2` keeps a second admin in every change. |
+| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. With the GitHub App, neither can whoever opened a pull request that changed the file since the version in force, and where that is not known in full (direct pushes, a partial history) the change needs a second approver. Two people who collude (one opens, the other approves) are not stopped: `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 

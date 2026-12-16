@@ -21,7 +21,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -241,26 +240,22 @@ type FileChanges struct {
 	// account that opened the pull request: reliable.
 	PullRequests []int    `json:"pull_requests,omitempty"`
 	Openers      []Author `json:"openers,omitempty"`
-	// Direct are the commits that came in through no pull request, and DirectBy their authors
-	// and committers that GitHub links to accounts (from git metadata, chosen by whoever commits;
-	// for such a commit it is all there is).
-	Direct   []string `json:"direct,omitempty"`
-	DirectBy []Author `json:"direct_by,omitempty"`
-	// Committers are the authors and committers of the commits that came through pull requests:
-	// git metadata, shown for information.
+	// Direct are the commits that came in through no pull request: who made them is not known
+	// reliably.
+	Direct []string `json:"direct,omitempty"`
+	// Committers are the commits' authors and committers that GitHub links to accounts: git
+	// metadata, chosen by whoever commits. Shown, not proof.
 	Committers []Author `json:"committers,omitempty"`
+	// Partial says why the range could not be read in full ("" when it was): then Commits are the
+	// newest that could be read, or the file's latest change only.
+	Partial string `json:"partial,omitempty"`
 }
-
-// ErrPartial: the range cannot be read in full (the file's history was rewritten, or is too
-// long); the caller may read the file's latest change only, and say so.
-var ErrPartial = errors.New("the change history cannot be read in full")
 
 // Limits of FileChanges: commits read in each of the file's two histories, and commits in the
 // range whose pull requests are looked up.
-const (
-	MaxFileHistory = 3000
-	MaxChanges     = 200
-)
+const MaxFileHistory = 3000
+
+var MaxChanges = 200
 
 // webFlow is the account GitHub commits merges made on its website as.
 const webFlow = "web-flow"
@@ -273,8 +268,10 @@ type histCommit struct {
 
 // FileChanges returns the commits that changed path in repo ("owner/repo") since base, up to
 // head, with the pull requests they came through and who opened them: the commits in the file's
-// history from head that are not in its history from base. With base "", only the file's latest
-// change is read. It needs the repository permissions Contents: read and Pull requests: read.
+// history from head that are not in its history from base. When that cannot be read in full,
+// Partial says why and the newest changes that could be read are returned (with base "", or a
+// history rewritten since base, the file's latest change). It needs the repository permissions
+// Contents: read and Pull requests: read.
 func (a *App) FileChanges(ctx context.Context, repo, path, base, head string) (*FileChanges, error) {
 	api, err := a.repoAPI(repo)
 	if err != nil || base != "" && !hexSHA(base) || !hexSHA(head) || !cleanPath(path) {
@@ -285,53 +282,66 @@ func (a *App) FileChanges(ctx context.Context, repo, path, base, head string) (*
 		return nil, err
 	}
 	get := func(u string, into any) error { return a.do(ctx, http.MethodGet, u, "Bearer "+tok, nil, into) }
-
-	var touching []histCommit
+	latest := func(why string) (*FileChanges, error) {
+		list, _, err := a.history(get, api, path, head, 1)
+		if err != nil {
+			return nil, err
+		}
+		out, err := a.whoChanged(ctx, get, api, list)
+		if out != nil {
+			out.Partial = why
+		}
+		return out, err
+	}
 	if base == "" {
-		latest, _, err := a.history(get, api, path, head, 1)
-		if err != nil {
-			return nil, err
-		}
-		touching = latest
-	} else {
-		fromHead, full, err := a.history(get, api, path, head, MaxFileHistory)
-		if err != nil {
-			return nil, err
-		}
-		fromBase, fullBase, err := a.history(get, api, path, base, MaxFileHistory)
-		var he *HTTPError
-		if errors.As(err, &he) && (he.Status == 404 || he.Status == 422) {
-			return nil, fmt.Errorf("%w: GitHub does not know %s", ErrPartial, base[:12])
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !full || !fullBase {
-			return nil, fmt.Errorf("%w: the history of %s is longer than %d commits", ErrPartial, path, MaxFileHistory)
-		}
-		old := map[string]bool{}
-		for _, c := range fromBase {
-			old[c.SHA] = true
-		}
-		inHead := map[string]bool{}
-		for _, c := range fromHead {
-			inHead[c.SHA] = true
-		}
-		// The file's history at base must still be in its history at head; if its latest
-		// change is not, the history was rewritten (or base is on another branch).
-		if len(fromBase) > 0 && !inHead[fromBase[0].SHA] {
-			return nil, fmt.Errorf("%w: %s's change %.12s is not in the history at %.12s (rewritten, or another branch)", ErrPartial, path, fromBase[0].SHA, head)
-		}
-		for _, c := range fromHead {
-			if !old[c.SHA] {
-				touching = append(touching, c)
-			}
-		}
-		if len(touching) > MaxChanges {
-			return nil, fmt.Errorf("%w: %d commits changed %s since %.12s", ErrPartial, len(touching), path, base)
+		return latest("there is no commit to read the change from")
+	}
+	fromHead, full, err := a.history(get, api, path, head, MaxFileHistory)
+	if err != nil {
+		return nil, err
+	}
+	fromBase, fullBase, err := a.history(get, api, path, base, MaxFileHistory)
+	var he *HTTPError
+	if errors.As(err, &he) && (he.Status == 404 || he.Status == 422) {
+		return latest(fmt.Sprintf("GitHub does not know commit %.12s", base))
+	}
+	if err != nil {
+		return nil, err
+	}
+	old := map[string]bool{}
+	for _, c := range fromBase {
+		old[c.SHA] = true
+	}
+	inHead := map[string]bool{}
+	for _, c := range fromHead {
+		inHead[c.SHA] = true
+	}
+	// The file's history at base must still be in its history at head; if its latest change is
+	// not, the history was rewritten (or base is on another branch).
+	if len(fromBase) > 0 && !inHead[fromBase[0].SHA] {
+		return latest(fmt.Sprintf("the change %.12s is not in the history at %.12s (rewritten, or another branch)", fromBase[0].SHA, head))
+	}
+	var touching []histCommit
+	for _, c := range fromHead {
+		if !old[c.SHA] {
+			touching = append(touching, c)
 		}
 	}
-	return a.whoChanged(ctx, get, api, touching)
+	partial := ""
+	if !full || !fullBase {
+		// Commits past the window of either history may show as changes: more people kept from
+		// approving, never fewer.
+		partial = fmt.Sprintf("the history of %s is longer than %d commits", path, MaxFileHistory)
+	}
+	if len(touching) > MaxChanges {
+		partial = fmt.Sprintf("%d commits changed %s since %.12s; the newest %d were checked", len(touching), path, base, MaxChanges)
+		touching = touching[:MaxChanges]
+	}
+	out, err := a.whoChanged(ctx, get, api, touching)
+	if out != nil {
+		out.Partial = partial
+	}
+	return out, err
 }
 
 // history lists the commits that changed path, newest first, from ref, up to max. full is false
@@ -361,26 +371,59 @@ func (a *App) history(get func(string, any) error, api, path, ref string, max in
 	}
 }
 
+// pullRetries is how many times every commit that showed no pull request is asked again (all
+// together, after a pause): GitHub links a commit to its pull request a moment after the merge.
+const pullRetries = 2
+
 // whoChanged looks up the pull requests of the commits (eight at a time) and sorts out who
 // opened, authored and committed them.
 func (a *App) whoChanged(ctx context.Context, get func(string, any) error, api string, touching []histCommit) (*FileChanges, error) {
 	pulls := make([][]pull, len(touching))
-	errs := make([]error, len(touching))
-	var retries atomic.Int32
-	retries.Store(3) // asks again for a missing pull request, shared by the whole range
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
-	for i, c := range touching {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			pulls[i], errs[i] = a.pullsOf(ctx, get, api, c.SHA, &retries)
-		}()
+	ask := func(idx []int) error {
+		errs := make([]error, len(touching))
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		for _, i := range idx {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer func() { <-sem; wg.Done() }()
+				var list []pull
+				if err := get(api+"/commits/"+touching[i].SHA+"/pulls?per_page=100", &list); err != nil {
+					errs[i] = fmt.Errorf("pull requests of %.12s: %w", touching[i].SHA, err)
+					return
+				}
+				pulls[i] = list
+			}()
+		}
+		wg.Wait()
+		return errors.Join(errs...)
 	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
+	all := make([]int, len(touching))
+	for i := range all {
+		all[i] = i
+	}
+	if err := ask(all); err != nil {
 		return nil, err
+	}
+	for round := 0; round < pullRetries; round++ {
+		var none []int
+		for i := range touching {
+			if len(pulls[i]) == 0 {
+				none = append(none, i)
+			}
+		}
+		if len(none) == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(a.retryWait()):
+		}
+		if err := ask(none); err != nil {
+			return nil, err
+		}
 	}
 	out := &FileChanges{}
 	seen := map[int64]bool{}
@@ -393,6 +436,9 @@ func (a *App) whoChanged(ctx context.Context, get func(string, any) error, api s
 	prSeen := map[int]bool{}
 	for i, c := range touching {
 		out.Commits = append(out.Commits, c.SHA[:12])
+		if len(pulls[i]) == 0 {
+			out.Direct = append(out.Direct, c.SHA[:12])
+		}
 		for _, pr := range pulls[i] {
 			if !prSeen[pr.Number] {
 				prSeen[pr.Number] = true
@@ -401,18 +447,9 @@ func (a *App) whoChanged(ctx context.Context, get func(string, any) error, api s
 			add(&out.Openers, pr.User)
 		}
 	}
-	for i, c := range touching {
-		if len(pulls[i]) == 0 {
-			out.Direct = append(out.Direct, c.SHA[:12])
-			add(&out.DirectBy, c.Author)
-			add(&out.DirectBy, c.Commit)
-		}
-	}
-	for i, c := range touching {
-		if len(pulls[i]) > 0 {
-			add(&out.Committers, c.Author)
-			add(&out.Committers, c.Commit)
-		}
+	for _, c := range touching {
+		add(&out.Committers, c.Author)
+		add(&out.Committers, c.Commit)
 	}
 	return out, nil
 }
@@ -461,26 +498,6 @@ func (a *App) repoAPI(repo string) (string, error) {
 type pull struct {
 	Number int     `json:"number"`
 	User   *Author `json:"user"`
-}
-
-// pullsOf returns the pull requests that brought a commit in. GitHub links a commit to its pull
-// request a moment after the merge, so an empty answer is asked again, while retries (shared by
-// the range) last, before it is believed.
-func (a *App) pullsOf(ctx context.Context, get func(string, any) error, api, sha string, retries *atomic.Int32) ([]pull, error) {
-	for {
-		var pulls []pull
-		if err := get(api+"/commits/"+sha+"/pulls?per_page=100", &pulls); err != nil {
-			return nil, fmt.Errorf("pull requests of %s: %w", sha[:12], err)
-		}
-		if len(pulls) > 0 || retries.Add(-1) < 0 {
-			return pulls, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(a.retryWait()):
-		}
-	}
 }
 
 func (a *App) retryWait() time.Duration {

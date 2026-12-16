@@ -62,9 +62,10 @@ type PolicyChange struct {
 	// Version is the version it became when applied.
 	Version int `json:"version,omitempty"`
 	// Path is the policy file in the proposing repository. Changes are the commits that changed
-	// it since the version in force, the pull requests they came through and who opened and made
-	// them (looked up with the broker's GitHub App): none of those people may approve the change.
-	// Unchecked says why that could be checked only in part.
+	// it since the version in force, the pull requests they came through and who opened them
+	// (looked up with the broker's GitHub App): the openers may not approve the change. Unchecked
+	// says why that could be checked only in part; then, or when commits came in without a pull
+	// request, the change needs at least two approvals.
 	Path      string              `json:"path,omitempty"`
 	Changes   *github.FileChanges `json:"changes,omitempty"`
 	Unchecked string              `json:"unchecked,omitempty"`
@@ -98,6 +99,8 @@ func (s *Service) changesOf(ctx context.Context, run map[string]string, path, sh
 		s.Log.Warn("policy change history unknown", "event", "policy.history_failed", "repository", repo, "error", err.Error())
 		var he *github.HTTPError
 		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return refuse(503, "GitHub took too long to say who changed the policy: try again")
 		case errors.As(err, &he) && (he.Status == 401 || he.Status == 403):
 			return refuse(424, "the broker's GitHub App cannot read %s (%v): give it Contents: read and Pull requests: read on that repository", repo, err)
 		case errors.As(err, &he) && he.Status == 404:
@@ -107,6 +110,8 @@ func (s *Service) changesOf(ctx context.Context, run map[string]string, path, sh
 		}
 		return refuse(422, "cannot check who changed the policy: %v", err)
 	}
+	ctx, cancel := context.WithTimeout(ctx, lookupLimit)
+	defer cancel()
 	got, err := s.Changes.FileSHA256(ctx, repo, path, head)
 	if err != nil {
 		return nil, "", fail(err)
@@ -114,39 +119,56 @@ func (s *Service) changesOf(ctx context.Context, run map[string]string, path, sh
 	if got != sha {
 		return nil, "", refuse(422, "the proposed text is not the content of %s at commit %s in %s", path, head, repo)
 	}
-	base, unchecked := rec.Commit, ""
-	if base == "" || rec.Repo != repo || rec.Path != path {
-		base = ""
-		unchecked = fmt.Sprintf("version %d has no recorded commit of %s in %s (set by the operator without --commit, or from elsewhere): only the file's latest change was checked", rec.Version, path, repo)
+	base := rec.Commit
+	if rec.Repo != repo || rec.Path != path {
+		base = "" // the version in force came from elsewhere: no range to read
 	}
 	ch, err := s.Changes.FileChanges(ctx, repo, path, base, head)
-	if errors.Is(err, github.ErrPartial) {
-		// The range cannot be read in full (a rewritten history, another branch, a history too
-		// long): a proposal is never blocked for that; the latest change is checked, and the
-		// page says so.
-		unchecked = fmt.Sprintf("who changed %s since version %d could not be read in full (%v): only the file's latest change was checked", path, rec.Version, err)
-		ch, err = s.Changes.FileChanges(ctx, repo, path, "", head)
-	}
 	if err != nil {
 		return nil, "", fail(err)
+	}
+	unchecked := ""
+	if ch.Partial != "" {
+		// A proposal is never blocked for this: what could be read is checked, the page says
+		// so, and the change needs a second approval.
+		unchecked = fmt.Sprintf("who changed %s since version %d could not be read in full: %s", path, rec.Version, ch.Partial)
 	}
 	return ch, unchecked, nil
 }
 
-// changedBy returns the GitHub account a person is among those who changed the policy file, if
-// they are: openers of the pull requests, and the authors and committers of commits that came in
-// without one (for those, git metadata is all there is). The authors of commits that came through
-// a pull request are shown, not blocked: their emails are chosen by whoever commits, so blocking
-// on them would let anyone with a merged commit keep chosen admins from approving.
+// lookupLimit bounds the check of who changed the policy file, below the server's write
+// timeout, so a slow GitHub gives the pipeline an answer (try again) rather than a dropped
+// connection.
+const lookupLimit = 90 * time.Second
+
+// needed is how many approvals a proposal needs under a policy: the admins' number, and at least
+// two (when there are two admins to give them) when who changed the file is not known in full,
+// so that at least one approver is not its unknown author.
+func needed(p *Policy, r *Request) int {
+	n := p.Admins.Approvals
+	if r.Policy.uncertain() && n < 2 && p.adminPool() >= 2 {
+		n = 2
+	}
+	return n
+}
+
+// uncertain: who changed the policy file is not known in full.
+func (c *PolicyChange) uncertain() bool {
+	return c.Unchecked != "" || c.Changes != nil && len(c.Changes.Direct) > 0
+}
+
+// changedBy returns the GitHub account a person is among the openers of the pull requests that
+// changed the policy file, if they are. Commit authors and committers are shown, not blocked:
+// git metadata is chosen by whoever commits, so blocking on it would let anyone with a commit
+// keep chosen admins from approving. Where the openers are not known in full (commits without a
+// pull request, a partial history), the change needs a second approval instead (needed).
 func changedBy(who *person, ch *github.FileChanges) (github.Author, bool) {
 	if ch == nil {
 		return github.Author{}, false
 	}
-	for _, list := range [][]github.Author{ch.Openers, ch.DirectBy} {
-		for _, a := range list {
-			if who.ID != 0 && who.ID == a.ID || who.Login != "" && strings.EqualFold(who.Login, a.Login) {
-				return a, true
-			}
+	for _, a := range ch.Openers {
+		if who.ID != 0 && who.ID == a.ID || who.Login != "" && strings.EqualFold(who.Login, a.Login) {
+			return a, true
 		}
 	}
 	return github.Author{}, false
@@ -317,6 +339,7 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		Policy: &PolicyChange{From: rec.Version, FromStore: ver, YAML: in.Policy, SHA256: sha,
 			Notes: policyNotes(cur, next), Diff: lineDiff(rec.YAML, in.Policy), Path: in.Path, Changes: changes, Unchecked: unchecked},
 	}
+	r.Needed = needed(cur, r)
 	poll := newToken(32)
 	r.PollHash = digest(poll)
 	r.Hash = hashOf(r)
@@ -420,7 +443,7 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 		}
 		r.Approvals = append(r.Approvals, d)
 		r.event(now, d.Approver+" approved with "+d.Method)
-		r.Needed = p.Admins.Approvals
+		r.Needed = needed(p, r)
 		valid, err := s.countValid(ctx, p, r)
 		if err != nil {
 			return err
