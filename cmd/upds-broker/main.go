@@ -37,8 +37,8 @@ const usage = `upds-broker: approve and grant the permissions a pipeline's plan 
   upds-broker enroll-link  --config broker.yaml --approver NAME [--method passkey|totp] [--ttl 15m]
   upds-broker reset        --config broker.yaml --approver NAME
   upds-broker check        --config broker.yaml
-  upds-broker policy init  --config broker.yaml --file policy.yaml --reason TEXT
-  upds-broker policy set   --config broker.yaml --file policy.yaml --reason TEXT
+  upds-broker policy init  --config broker.yaml --file policy.yaml --reason TEXT [--repo O/R --commit SHA --path P]
+  upds-broker policy set   --config broker.yaml --file policy.yaml --reason TEXT [--repo O/R --commit SHA --path P]
   upds-broker policy show  --config broker.yaml
   upds-broker policy check --file policy.yaml
 
@@ -237,7 +237,7 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 			return nil, err
 		}
 		svc.Teams = app
-		svc.Authors = app
+		svc.Changes = app
 	}
 	n := &broker.Notifier{Config: cfg.Notify, Log: log, ApproveURL: svc.ApproveURL}
 	svc.Notify = n.Send
@@ -292,6 +292,7 @@ func serve(args []string) error {
 		}
 		warnCustomRoles(ctx, p, svc, log)
 	}
+	warnGitHubApp(ctx, cfg, svc, log)
 	go func() {
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
@@ -335,6 +336,30 @@ func githubApp(g *broker.GitHubConfig) (*github.App, error) {
 	}
 	return &github.App{ID: g.AppID, InstallationID: g.InstallationID, Key: key, ClientID: g.ClientID, ClientSecret: secret,
 		API: g.API, Web: g.Web}, nil
+}
+
+// warnGitHubApp logs what the GitHub App's installation lacks: Members: read for approver teams,
+// Contents: read and Pull requests: read for checking who changed a policy proposal (without
+// them, proposals from its GitHub are refused).
+func warnGitHubApp(ctx context.Context, cfg *broker.Config, svc *broker.Service, log *slog.Logger) {
+	app, ok := svc.Teams.(*github.App)
+	if !ok {
+		return
+	}
+	perms, err := app.Permissions(ctx)
+	if err != nil {
+		log.Warn("cannot read the GitHub App's permissions", "event", "github.permissions", "error", err.Error())
+		return
+	}
+	for _, need := range []struct{ perm, why string }{
+		{"members", "approver teams cannot be read"},
+		{"contents", "policy proposals from GitHub are refused: the history of the policy file cannot be read"},
+		{"pull_requests", "policy proposals from GitHub are refused: who opened the pull requests cannot be read"},
+	} {
+		if perms[need.perm] != "read" && perms[need.perm] != "write" {
+			log.Warn("the GitHub App lacks a permission", "event", "github.permissions", "permission", need.perm+": read", "effect", need.why)
+		}
+	}
 }
 
 // checkClouds makes the cloud clients the policy's targets need, so missing credentials show at
@@ -525,6 +550,9 @@ func policyCmd(args []string) error {
 	fs := flag.NewFlagSet("policy "+sub, flag.ExitOnError)
 	file := fs.String("file", "", "policy file (YAML)")
 	reason := fs.String("reason", "", "why: kept with the version")
+	repo := fs.String("repo", "", "where the file is in git (owner/repo), with --commit and --path: the next proposal is checked for who changed it since")
+	commit := fs.String("commit", "", "the commit the file's text is from (full SHA)")
+	path := fs.String("path", "", "the file's path in the repository")
 	if sub == "check" {
 		if err := fs.Parse(args); err != nil {
 			return err
@@ -577,7 +605,7 @@ func policyCmd(args []string) error {
 		if err := cfg.Accepts(p); err != nil {
 			return err
 		}
-		rec, err := broker.SetPolicy(ctx, store, raw, *reason, time.Now(), sub == "init")
+		rec, err := broker.SetPolicy(ctx, store, raw, *reason, time.Now(), sub == "init", *repo, *commit, *path)
 		if err != nil {
 			return err
 		}

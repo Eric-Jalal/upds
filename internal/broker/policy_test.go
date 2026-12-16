@@ -553,57 +553,100 @@ func TestPolicySweepAfterLaterVersion(t *testing.T) {
 	}
 }
 
-type fakeAuthors struct {
-	authors []github.Author
-	prs     []int
+type fakeChanges struct {
+	changes *github.FileChanges
 	err     error
-	calls   int
+	calls   []string
 }
 
-func (f *fakeAuthors) ChangeAuthors(_ context.Context, repo, sha string) ([]github.Author, []int, error) {
-	f.calls++
-	return f.authors, f.prs, f.err
+func (f *fakeChanges) FileChanges(_ context.Context, repo, path, base, head string) (*github.FileChanges, error) {
+	f.calls = append(f.calls, repo+" "+path+" "+base+"..."+head)
+	return f.changes, f.err
 }
 
-// Review finding 3 of #2: someone who wrote a change that another person merged cannot approve it.
-func TestPolicyAuthorsMayNotApprove(t *testing.T) {
+// Review findings of #4: everyone who changed the policy file since the version in force (pull
+// request openers, commit authors and committers) is kept from approving, whoever merged it.
+func TestPolicyChangersMayNotApprove(t *testing.T) {
 	appConfig := storeConfig + "github: {app_id: \"1\", installation_id: 2, client_id: Iv1.test, actions_issuer: ISSUER}\n"
 	f := newFixture(t, appConfig)
-	if _, err := SetPolicy(t.Context(), f.svc.Store, []byte(testPolicy), "first", f.now, true); err != nil {
+	ctx := t.Context()
+	base, head, head2 := strings.Repeat("b", 40), strings.Repeat("a", 40), strings.Repeat("e", 40)
+	if _, err := SetPolicy(ctx, f.svc.Store, []byte(testPolicy), "first", f.now, true, "acme/policy", base, "upds/policy.yaml"); err != nil {
 		t.Fatal(err)
 	}
-	look := &fakeAuthors{authors: []github.Author{{Login: "Alice-GH", ID: 11}}, prs: []int{12}}
-	f.svc.Authors = look
-	r := f.propose(t, testPolicy+"# alice wrote this, dave merged it\n", nil)
-	if len(r.Policy.Authors) != 1 || r.Policy.PullRequests[0] != 12 {
-		t.Fatalf("%+v", r.Policy)
+	look := &fakeChanges{changes: &github.FileChanges{Commits: []string{"aaaaaaaaaaaa", "cccccccccccc"}, PullRequests: []int{12},
+		Openers: []github.Author{{Login: "Alice-GH", ID: 11}}, Committers: []github.Author{{Login: "carol-gh", ID: 33}}, Direct: []string{"cccccccccccc"}}}
+	f.svc.Changes = look
+	propose := func(text, sha, path string) (*Request, error) {
+		r, _, err := f.svc.Propose(ctx, f.proposerToken(map[string]any{"sha": sha}), ProposeInput{Policy: text, Path: path})
+		return r, err
 	}
-	if _, err := approve(f, r, "alice"); status(err) != 403 || !strings.Contains(err.Error(), "wrote part of this change") {
-		t.Fatalf("author approving: %v", err)
+	r, err := propose(testPolicy+"# alice and carol changed this, dave merged it\n", head, "upds/policy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if look.calls[0] != "acme/policy upds/policy.yaml "+base+"..."+head || r.Policy.Unchecked != "" {
+		t.Fatalf("lookup %v, unchecked %q", look.calls, r.Policy.Unchecked)
+	}
+	for _, who := range []string{"alice", "carol"} {
+		if _, err := approve(f, r, who); status(err) != 403 || !strings.Contains(err.Error(), "changed the policy file") {
+			t.Fatalf("%s: %v", who, err)
+		}
 	}
 	resp, err := http.Get(newServerURL(t, f) + "/r/" + r.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page := readAll(t, resp); !strings.Contains(page, "Alice-GH in pull request #12") {
-		t.Fatalf("page does not name the author:\n%s", page)
+	page := readAll(t, resp)
+	for _, want := range []string{"Who changed the file", "pull request #12", "Opened by Alice-GH", "Committed by carol-gh", "1 commit came in without a pull request"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	// A change by nobody among the admins: applied, and its commit becomes the next base.
+	look.changes = &github.FileChanges{Commits: []string{"eeeeeeeeeeee"}, PullRequests: []int{13}, Openers: []github.Author{{Login: "dave-gh", ID: 44}}}
+	r, err = propose(testPolicy+"# dave's\n", head2, "upds/policy.yaml")
+	if err != nil {
+		t.Fatal(err)
 	}
 	approve(f, r, "bob")
 	if r, _ = approve(f, r, "carol"); r.Status != StatusApplied {
 		t.Fatalf("%+v", r)
 	}
-	// Without the lookup the rule cannot hold: the proposal is refused, not taken without it.
-	look.err = errors.New("Resource not accessible by integration")
-	if _, _, err := f.svc.Propose(t.Context(), f.proposerToken(nil), ProposeInput{Policy: testPolicy + "# two\n"}); status(err) != 503 {
-		t.Fatalf("lookup failed: %v", err)
+	rec, _ := CurrentPolicy(ctx, f.svc.Store)
+	if rec.Commit != head2 || rec.Repo != "acme/policy" || rec.Path != "upds/policy.yaml" {
+		t.Fatalf("record: %+v", rec)
 	}
-	// A run from another CI system is not looked up on GitHub.
+	propose(testPolicy+"# next\n", head, "upds/policy.yaml")
+	if last := look.calls[len(look.calls)-1]; last != "acme/policy upds/policy.yaml "+head2+"..."+head {
+		t.Fatalf("next proposal's base: %s", last)
+	}
+	// Another path than the version in force recorded: the range is unknown, said on the page.
+	r, _ = propose(testPolicy+"# moved\n", head, "policy/upds.yaml")
+	if !strings.Contains(r.Policy.Unchecked, "only the file's latest change was checked") || !strings.HasSuffix(look.calls[len(look.calls)-1], " ..."+head) {
+		t.Fatalf("unknown range: %q %v", r.Policy.Unchecked, look.calls)
+	}
+	// No path, or the lookup failing: refused, never taken without the check.
+	if _, err := propose(testPolicy+"# no path\n", head, ""); status(err) != 422 {
+		t.Fatalf("no path: %v", err)
+	}
+	for st, want := range map[int]int{403: 424, 404: 424, 502: 503} {
+		look.err = &github.HTTPError{Status: st, Message: "x"}
+		if _, err := propose(testPolicy+"# failing\n", head, "upds/policy.yaml"); status(err) != want {
+			t.Errorf("GitHub %d: want %d, got %v", st, want, err)
+		}
+	}
+	look.err = errors.New("ffffffffffff is not an ancestor")
+	if _, err := propose(testPolicy+"# rewritten\n", head, "upds/policy.yaml"); status(err) != 422 {
+		t.Errorf("rewritten history: %v", err)
+	}
+	// A run from another GitHub is not looked up.
 	g := newFixture(t, strings.Replace(appConfig, "actions_issuer: ISSUER", "actions_issuer: https://ghe.example/_services/token", 1))
-	SetPolicy(t.Context(), g.svc.Store, []byte(testPolicy), "first", g.now, true)
-	other := &fakeAuthors{}
-	g.svc.Authors = other
+	SetPolicy(ctx, g.svc.Store, []byte(testPolicy), "first", g.now, true)
+	other := &fakeChanges{}
+	g.svc.Changes = other
 	g.propose(t, testPolicy+"# from elsewhere\n", nil)
-	if other.calls != 0 {
-		t.Fatal("looked up authors for a run from another GitHub")
+	if len(other.calls) != 0 {
+		t.Fatal("looked up a run from another GitHub")
 	}
 }

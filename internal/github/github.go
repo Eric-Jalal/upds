@@ -18,7 +18,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +38,8 @@ type App struct {
 	Web    string
 	Client *http.Client
 	Now    func() time.Time
+	// RetryWait is the pause before asking again for a commit's pull request (default 2s).
+	RetryWait time.Duration
 
 	mu       sync.Mutex
 	token    string
@@ -216,63 +217,210 @@ func (a *App) Members(ctx context.Context, teamRef string) (map[int64]string, er
 	return members, nil
 }
 
-// Author is a GitHub user who wrote part of a change.
+// Author is a GitHub account.
 type Author struct {
 	Login string `json:"login"`
 	ID    int64  `json:"id"`
 }
 
-// ChangeAuthors returns who wrote the change a commit came from, with the pull requests it came
-// through: the authors of the pull requests that introduced the commit ("owner/repo"), and the
-// authors of their commits (those GitHub can link to an account). A commit pushed without a pull
-// request has none. It needs the repository permission "Pull requests: read".
-func (a *App) ChangeAuthors(ctx context.Context, repo, sha string) ([]Author, []int, error) {
+// HTTPError is an answer from GitHub other than success.
+type HTTPError struct {
+	Status  int
+	Message string
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message) }
+
+// FileChanges says who changed a file between two commits, as far as GitHub knows.
+type FileChanges struct {
+	// Commits changed the file in the range (short SHAs, newest first).
+	Commits []string `json:"commits"`
+	// PullRequests brought those commits in; Openers opened them. An opener is the GitHub
+	// account that opened the pull request: reliable.
+	PullRequests []int    `json:"pull_requests,omitempty"`
+	Openers      []Author `json:"openers,omitempty"`
+	// Committers are the commits' authors and committers that GitHub links to accounts. They
+	// come from git metadata, which whoever makes a commit chooses: an addition, not a proof.
+	Committers []Author `json:"committers,omitempty"`
+	// Direct are the commits that came in through no pull request.
+	Direct []string `json:"direct,omitempty"`
+}
+
+// Limits of FileChanges: commits between the two, and commits in the file's history read.
+const (
+	MaxRange       = 1000
+	MaxFileHistory = 1000
+)
+
+// webFlow is the account GitHub commits merges made on its website as.
+const webFlow = "web-flow"
+
+// FileChanges returns the commits that changed path in repo ("owner/repo") after base and up to
+// head, with the pull requests they came through and who opened them. base must be an ancestor
+// of head. With base "", only the file's latest change up to head is read (the range is not
+// known). It needs the repository permissions Contents: read and Pull requests: read.
+func (a *App) FileChanges(ctx context.Context, repo, path, base, head string) (*FileChanges, error) {
 	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || owner == "" || name == "" || strings.ContainsAny(name, "/?#%") || !hexSHA(sha) {
-		return nil, nil, fmt.Errorf("change %s@%s: want owner/repo and a commit SHA", repo, sha)
+	if !ok || owner == "" || name == "" || strings.ContainsAny(name, "/?#%") || base != "" && !hexSHA(base) || !hexSHA(head) || !cleanPath(path) {
+		return nil, fmt.Errorf("changes of %s in %s %s...%s: want owner/repo, a file path and commit SHAs", path, repo, base, head)
 	}
 	tok, err := a.installationToken(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	base := fmt.Sprintf("%s/repos/%s/%s", a.api(), url.PathEscape(owner), url.PathEscape(name))
-	var pulls []struct {
-		Number int     `json:"number"`
-		User   *Author `json:"user"`
+	api := fmt.Sprintf("%s/repos/%s/%s", a.api(), url.PathEscape(owner), url.PathEscape(name))
+	get := func(u string, into any) error { return a.do(ctx, http.MethodGet, u, "Bearer "+tok, nil, into) }
+
+	// The commits in the range.
+	inRange := map[string]bool{}
+	for page := 1; base != ""; page++ {
+		var cmp struct {
+			Status       string `json:"status"`
+			TotalCommits int    `json:"total_commits"`
+			Commits      []struct {
+				SHA string `json:"sha"`
+			} `json:"commits"`
+		}
+		if err := get(fmt.Sprintf("%s/compare/%s...%s?per_page=100&page=%d", api, base, head, page), &cmp); err != nil {
+			return nil, fmt.Errorf("comparing %s...%s: %w", base, head, err)
+		}
+		switch {
+		case cmp.Status != "ahead" && cmp.Status != "identical":
+			return nil, fmt.Errorf("%s is not an ancestor of %s (%s): the history was rewritten or the branch is another", base[:12], head[:12], cmp.Status)
+		case cmp.TotalCommits > MaxRange:
+			return nil, fmt.Errorf("%d commits since %s: more than %d to check", cmp.TotalCommits, base[:12], MaxRange)
+		}
+		for _, c := range cmp.Commits {
+			inRange[c.SHA] = true
+		}
+		if len(cmp.Commits) < 100 || len(inRange) >= cmp.TotalCommits {
+			break
+		}
 	}
-	if err := a.do(ctx, http.MethodGet, base+"/commits/"+sha+"/pulls?per_page=100", "Bearer "+tok, nil, &pulls); err != nil {
-		return nil, nil, fmt.Errorf("pull requests of %s: %w", sha, err)
+	out := &FileChanges{}
+	if base != "" && len(inRange) == 0 {
+		return out, nil
 	}
+
+	// The file's history from head, kept where it is in the range.
+	type commit struct {
+		SHA       string  `json:"sha"`
+		Author    *Author `json:"author"`
+		Committer *Author `json:"committer"`
+	}
+	var touching []commit
+	for page := 1; ; page++ {
+		var list []commit
+		u := fmt.Sprintf("%s/commits?sha=%s&path=%s&per_page=100&page=%d", api, head, url.QueryEscape(path), page)
+		if err := get(u, &list); err != nil {
+			return nil, fmt.Errorf("history of %s: %w", path, err)
+		}
+		if base == "" {
+			touching = list[:min(1, len(list))]
+			break
+		}
+		for _, c := range list {
+			if inRange[c.SHA] {
+				touching = append(touching, c)
+			}
+		}
+		if len(list) < 100 {
+			break
+		}
+		if page*100 >= MaxFileHistory {
+			return nil, fmt.Errorf("the history of %s is longer than %d commits", path, MaxFileHistory)
+		}
+	}
+
 	seen := map[int64]bool{}
-	var authors []Author
-	add := func(u *Author) {
-		if u != nil && u.ID != 0 && !seen[u.ID] {
+	add := func(list *[]Author, u *Author) {
+		if u != nil && u.ID != 0 && u.Login != webFlow && !seen[u.ID] {
 			seen[u.ID] = true
-			authors = append(authors, Author{Login: u.Login, ID: u.ID})
+			*list = append(*list, Author{Login: u.Login, ID: u.ID})
 		}
 	}
-	var numbers []int
-	for _, pr := range pulls {
-		numbers = append(numbers, pr.Number)
-		add(pr.User)
-		// A pull request lists at most 250 commits.
-		for page := 1; page <= 3; page++ {
-			var commits []struct {
-				Author *Author `json:"author"`
+	prSeen := map[int]bool{}
+	for _, c := range touching {
+		out.Commits = append(out.Commits, c.SHA[:12])
+		pulls, err := a.pullsOf(ctx, get, api, c.SHA)
+		if err != nil {
+			return nil, err
+		}
+		if len(pulls) == 0 {
+			out.Direct = append(out.Direct, c.SHA[:12])
+		}
+		for _, pr := range pulls {
+			if !prSeen[pr.Number] {
+				prSeen[pr.Number] = true
+				out.PullRequests = append(out.PullRequests, pr.Number)
 			}
-			u := fmt.Sprintf("%s/pulls/%d/commits?per_page=100&page=%d", base, pr.Number, page)
-			if err := a.do(ctx, http.MethodGet, u, "Bearer "+tok, nil, &commits); err != nil {
-				return nil, nil, fmt.Errorf("commits of pull request %d: %w", pr.Number, err)
-			}
-			for _, c := range commits {
-				add(c.Author)
-			}
-			if len(commits) < 100 {
-				break
-			}
+			add(&out.Openers, pr.User)
 		}
 	}
-	return authors, numbers, nil
+	// Committers after openers, so a person appears once, as the more reliable kind.
+	for _, c := range touching {
+		add(&out.Committers, c.Author)
+		add(&out.Committers, c.Committer)
+	}
+	return out, nil
+}
+
+type pull struct {
+	Number int     `json:"number"`
+	User   *Author `json:"user"`
+}
+
+// pullsOf returns the pull requests that brought a commit in. GitHub links a commit to its pull
+// request a moment after the merge, so an empty answer is asked again before it is believed.
+func (a *App) pullsOf(ctx context.Context, get func(string, any) error, api, sha string) ([]pull, error) {
+	for attempt := 0; ; attempt++ {
+		var pulls []pull
+		if err := get(api+"/commits/"+sha+"/pulls?per_page=100", &pulls); err != nil {
+			return nil, fmt.Errorf("pull requests of %s: %w", sha[:12], err)
+		}
+		if len(pulls) > 0 || attempt == 3 {
+			return pulls, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(a.retryWait()):
+		}
+	}
+}
+
+func (a *App) retryWait() time.Duration {
+	if a.RetryWait > 0 {
+		return a.RetryWait
+	}
+	return 2 * time.Second
+}
+
+// Permissions returns the permissions of the app's installation, to check its setup.
+func (a *App) Permissions(ctx context.Context) (map[string]string, error) {
+	j, err := a.jwt()
+	if err != nil {
+		return nil, err
+	}
+	var inst struct {
+		Permissions map[string]string `json:"permissions"`
+	}
+	if err := a.do(ctx, http.MethodGet, fmt.Sprintf("%s/app/installations/%d", a.api(), a.InstallationID), "Bearer "+j, nil, &inst); err != nil {
+		return nil, err
+	}
+	return inst.Permissions, nil
+}
+
+func cleanPath(p string) bool {
+	if p == "" || len(p) > 512 || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\x00?#") {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func hexSHA(s string) bool {
@@ -406,7 +554,7 @@ func (a *App) send(req *http.Request, into any) error {
 			Message string `json:"message"`
 		}
 		json.Unmarshal(raw, &e)
-		return fmt.Errorf("HTTP %s: %s", strconv.Itoa(resp.StatusCode), e.Message)
+		return &HTTPError{Status: resp.StatusCode, Message: e.Message}
 	}
 	return json.Unmarshal(raw, into)
 }

@@ -77,7 +77,9 @@ Per target, the broker's configuration can require:
 3. **Write the first policy**: copy [policy.example.yaml](../deploy/gcp-cloud-run/policy.example.yaml)
    (approvers, targets, and the admins who approve later changes) into the infrastructure
    repository, then `upds-broker policy init --config broker.yaml --file upds/policy.yaml
-   --reason "first policy"`. Every later change goes through a proposal (below).
+   --reason "first policy" --repo acme/infra --commit <the commit's full SHA> --path
+   upds/policy.yaml`. The git location lets the first proposal be checked for who changed the
+   file since. Every later change goes through a proposal (below).
 4. **Enroll the approvers.** For each person, `upds-broker enroll-link --config broker.yaml
    --approver alex` prints a link that works once, for 15 minutes. Open it on that person's phone
    and create the passkey. `--method totp` enrolls an authenticator app instead.
@@ -226,11 +228,21 @@ The rules:
 * A newer proposal replaces an undecided older one, and proposing the policy in force (a revert)
   closes the undecided one.
 * The person whose push or merge started the proposing run cannot approve it (every admin needs
-  a `login`). With the broker's GitHub App (below), the broker also looks up the pull request the
-  change came through, and its author and the authors of its commits cannot approve it either; if
-  the lookup fails, the proposal is refused rather than taken without it. Without the app, GitHub's
-  token names only who pushed or merged, so keep `admins.approvals` at 2 (the default with two or
-  more admins): a second admin always looks.
+  a `login`). With the broker's GitHub App (below), the broker also reads every commit that
+  changed the policy file since the version in force (each version records the commit it came
+  from), and the pull requests they came through:
+  * whoever **opened** those pull requests cannot approve. This is reliable: it is the GitHub
+    account that opened them;
+  * the commits' **authors and committers** cannot approve either. This is best effort: git
+    metadata is chosen by whoever makes the commit;
+  * commits that came in **without a pull request** are listed on the page.
+
+  If the history cannot be read, the proposal is refused rather than taken without the check: a
+  missing permission is reported once (424), GitHub being unavailable asks for a retry (503). If
+  the version in force has no recorded commit (set by the operator without `--commit`), only the
+  file's latest change is checked and the page says so. Without the app, GitHub's token names
+  only who pushed or merged, so keep `admins.approvals` at 2 (the default with two or more
+  admins): a second admin always looks.
 * A change is decided under the rules in force. Lowering `admins.approvals` from 2 to 1 still
   takes two approvals.
 * It applies at once. An approver who is removed cannot decide any more, and approvals they gave
@@ -296,8 +308,10 @@ the app.
 **Setting it up.** Create a GitHub App on the organisation with:
 
 * the organisation permission **Members: read**, to read the approver teams;
-* the repository permission **Pull requests: read**, installed on the repository that proposes
-  policy changes, to find who wrote a change (nothing else in that repository is read);
+* the repository permissions **Contents: read** and **Pull requests: read**, installed on the
+  repository that proposes policy changes, to read who changed the policy file (its history and
+  pull requests; the broker reads nothing else there). The broker warns at start about any
+  permission the installation lacks;
 * the callback URL `https://<broker>/enroll/github/callback`;
 * no webhook.
 
@@ -351,8 +365,8 @@ the role before the grant.
 | approves their own change | `distinct_approver: true` refuses it. |
 | takes over an approver's GitHub account | the sign-in enrolls a first factor only, so an approver who already has a passkey is not affected, and every enrollment is announced. |
 | leaves the approver team | within a minute they can decide nothing, and their approvals on pending requests stop counting. |
-| gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. With the GitHub App, nobody who wrote the change can approve it, even if someone else merged it. |
-| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it, and with the GitHub App neither can the authors of the pull request and its commits. Without the app an author whose change someone else merged can, so `admins.approvals: 2` keeps a second admin in every change. |
+| gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. With the GitHub App, whoever opened the pull requests that changed the file since the version in force cannot approve it, even if someone else merged it. |
+| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. With the GitHub App, neither can whoever opened a pull request that changed the file, nor (best effort, from git metadata) the commits' authors. Two people who collude (one opens, the other approves) are not stopped: `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 

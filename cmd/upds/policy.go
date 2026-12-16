@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -41,6 +42,19 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The broker checks who changed this file since the policy in force: it needs its path in
+	// the repository, which is the path from the job's directory (the repository's root).
+	path := ""
+	if abs, err := filepath.Abs(pos[0]); err == nil {
+		if wd, err := os.Getwd(); err == nil {
+			if rel, err := filepath.Rel(wd, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				path = filepath.ToSlash(rel)
+			}
+		}
+	}
+	if path == "" {
+		fmt.Fprintln(os.Stderr, "upds: the policy file is outside this directory, so its path in the repository is not sent; a broker with a GitHub App refuses the proposal (run from the repository's root)")
+	}
 	aud := *audience
 	if aud == "" {
 		aud = base
@@ -52,7 +66,7 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 		return err
 	}
 	var created map[string]any
-	if err := call(ctx, http.MethodPost, base+"/api/v1/policy/proposals", token, map[string]string{"policy": string(raw)}, &created); err != nil {
+	if err := call(ctx, http.MethodPost, base+"/api/v1/policy/proposals", token, map[string]string{"policy": string(raw), "path": path}, &created); err != nil {
 		return err
 	}
 	if str(created["status"]) == "unchanged" {

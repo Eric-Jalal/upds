@@ -27,7 +27,6 @@
     <dt>Run</dt><dd>{{if .RunURL}}<a href="{{.RunURL}}" rel="noreferrer">{{or .R.Run.run_id .R.Run.pipeline_id}}</a>{{else}}{{or .R.Run.run_id .R.Run.pipeline_id .R.Run.sub}}{{end}}{{with .R.Actor}} by {{.}}{{end}}</dd>
     {{with .R.Run.ref}}<dt>Ref</dt><dd>{{.}}{{with $.R.Run.sha}} at <code>{{short .}}</code>{{end}}</dd>{{end}}
     {{with .R.Run.workflow}}<dt>Workflow</dt><dd>{{.}}</dd>{{end}}
-    {{if .R.Policy.PullRequests}}<dt>Written by</dt><dd>{{range $i, $a := .R.Policy.Authors}}{{if $i}}, {{end}}{{$a.Login}}{{end}} in pull request{{range .R.Policy.PullRequests}} #{{.}}{{end}}; they may not approve it</dd>{{end}}
     <dt>Text</dt><dd><code>{{short .R.Policy.SHA256}}</code> (SHA-256 of the proposed file)</dd>
     <dt>Applies to</dt><dd>version {{.R.Policy.From}} only: if the policy changes first, this proposal lapses</dd>
   </dl>
@@ -38,6 +37,19 @@
       {{range .R.Policy.Notes}}<li>{{.Text}}{{if .Weakens}} <span class="tag">loosens</span>{{end}}</li>{{end}}
     </ul>
   </section>
+
+  {{with .R.Policy.Changes}}
+  <section{{if .Direct}} class="warn"{{end}}>
+    <h2>Who changed the file</h2>
+    <p>{{len .Commits}} {{plural (len .Commits) "commit" "commits"}} changed <code>{{$.R.Policy.Path}}</code> since version {{$.R.Policy.From}}{{if .PullRequests}}, through pull {{plural (len .PullRequests) "request" "requests"}}{{range .PullRequests}} #{{.}}{{end}}{{end}}. None of these people may approve it.</p>
+    <ul class="notes">
+      {{if .Openers}}<li>Opened by {{range $i, $a := .Openers}}{{if $i}}, {{end}}{{$a.Login}}{{end}}</li>{{end}}
+      {{if .Committers}}<li>Committed by {{range $i, $a := .Committers}}{{if $i}}, {{end}}{{$a.Login}}{{end}} (from git metadata, which whoever commits chooses)</li>{{end}}
+      {{if .Direct}}<li>{{len .Direct}} {{plural (len .Direct) "commit" "commits"}} came in without a pull request: {{range .Direct}}<code>{{.}}</code> {{end}}</li>{{end}}
+    </ul>
+  </section>
+  {{end}}
+  {{with .R.Policy.Unchecked}}<section class="warn"><h2>Checked in part</h2><p>{{.}}</p></section>{{end}}
 
   {{if .Pending}}{{template "decide" .}}{{end}}
 

@@ -14,9 +14,10 @@ issuers:
 policy: store
 
 # Approvers from GitHub teams (teams: in the policy), the sign-in with GitHub at /enroll, and
-# keeping the authors of a policy change from approving it: a GitHub App with the organisation
-# permission "Members: read" and, on the policy repository, "Pull requests: read". Its private key
-# and client secret come from the upds-broker-github-* secrets (github_app = true in main.tf).
+# keeping whoever changed the policy file from approving the change: a GitHub App with the
+# organisation permission "Members: read" and, on the policy repository, "Contents: read" and
+# "Pull requests: read". Its private key and client secret come from the upds-broker-github-*
+# secrets (github_app = true in main.tf).
 # github:
 #   app_id: "123456"
 #   installation_id: 7890123

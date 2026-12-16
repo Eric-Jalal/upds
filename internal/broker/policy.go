@@ -42,6 +42,11 @@ type PolicyRecord struct {
 	Proposal string   `json:"proposal,omitempty"`
 	// Source is the proposing run (repository, ref, commit, actor) or the operator's reason.
 	Source string `json:"source,omitempty"`
+	// Repo, Commit and Path say where this version's text was in git (from the proposing run, or
+	// given to policy init/set): the next proposal is checked for who changed the file since.
+	Repo   string `json:"repo,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Path   string `json:"path,omitempty"`
 }
 
 // PolicyChange is what a policy proposal carries.
@@ -56,39 +61,65 @@ type PolicyChange struct {
 	Diff  []DiffLine   `json:"diff"`
 	// Version is the version it became when applied.
 	Version int `json:"version,omitempty"`
-	// Authors wrote the change, through the pull requests PullRequests (looked up with the
-	// broker's GitHub App); none of them may approve it.
-	Authors      []github.Author `json:"authors,omitempty"`
-	PullRequests []int           `json:"pull_requests,omitempty"`
+	// Path is the policy file in the proposing repository. Changes are the commits that changed
+	// it since the version in force, the pull requests they came through and who opened and made
+	// them (looked up with the broker's GitHub App): none of those people may approve the change.
+	// Unchecked says why that could be checked only in part.
+	Path      string              `json:"path,omitempty"`
+	Changes   *github.FileChanges `json:"changes,omitempty"`
+	Unchecked string              `json:"unchecked,omitempty"`
 }
 
-// AuthorLookup says who wrote the change a commit came from (github.App).
-type AuthorLookup interface {
-	ChangeAuthors(ctx context.Context, repo, sha string) ([]github.Author, []int, error)
+// ChangeLookup says who changed a file between two commits (github.App).
+type ChangeLookup interface {
+	FileChanges(ctx context.Context, repo, path, base, head string) (*github.FileChanges, error)
 }
 
-// authorsOf looks up who wrote the change a run proposes, when the run comes from the GitHub the
-// broker's app belongs to. Without the app, or from another CI, there is nothing to look up.
-func (s *Service) authorsOf(ctx context.Context, run map[string]string) ([]github.Author, []int, error) {
-	if s.Authors == nil || !s.sameGitHub(run["iss"]) {
-		return nil, nil, nil
+// changesOf looks up who changed the policy file since the version in force, when the run comes
+// from the GitHub the broker's app belongs to. Without the app, or from another CI system, there
+// is nothing to look up and only the run's actor is kept from approving.
+func (s *Service) changesOf(ctx context.Context, run map[string]string, path string, rec *PolicyRecord) (*github.FileChanges, string, error) {
+	if s.Changes == nil || !s.sameGitHub(run["iss"]) {
+		return nil, "", nil
 	}
-	if run["repository"] == "" || run["sha"] == "" {
-		return nil, nil, refuse(422, "the run's token names no repository and commit, so who wrote the change cannot be looked up")
+	repo, head := run["repository"], run["sha"]
+	switch {
+	case repo == "" || head == "":
+		return nil, "", refuse(422, "the run's token names no repository and commit, so who changed the policy cannot be looked up")
+	case path == "":
+		return nil, "", refuse(422, "the proposal names no file path: update upds (upds policy propose sends it)")
 	}
-	authors, prs, err := s.Authors.ChangeAuthors(ctx, run["repository"], run["sha"])
+	base, unchecked := rec.Commit, ""
+	if base == "" || rec.Repo != repo || rec.Path != path {
+		base = ""
+		unchecked = fmt.Sprintf("version %d has no recorded commit of %s in %s (set by the operator without --commit, or from elsewhere): only the file's latest change was checked", rec.Version, path, repo)
+	}
+	ch, err := s.Changes.FileChanges(ctx, repo, path, base, head)
 	if err != nil {
-		s.Log.Warn("change authors unknown", "event", "policy.authors_failed", "repository", run["repository"], "error", err.Error())
-		return nil, nil, refuse(503, "cannot look up who wrote this change, so it cannot be kept from approving it (the GitHub App needs Pull requests: read on %s): try again", run["repository"])
+		s.Log.Warn("policy change history unknown", "event", "policy.history_failed", "repository", repo, "error", err.Error())
+		var he *github.HTTPError
+		if errors.As(err, &he) && (he.Status == 401 || he.Status == 403 || he.Status == 404) {
+			return nil, "", refuse(424, "the broker's GitHub App cannot read the history of %s in %s (%v): give it Contents: read and Pull requests: read on that repository", path, repo, err)
+		}
+		if errors.As(err, &he) {
+			return nil, "", refuse(503, "cannot look up who changed the policy (%v): try again", err)
+		}
+		return nil, "", refuse(422, "cannot check who changed the policy: %v", err)
 	}
-	return authors, prs, nil
+	return ch, unchecked, nil
 }
 
-// wrote returns the author a person is, if they wrote part of the change.
-func wrote(who *person, authors []github.Author) (github.Author, bool) {
-	for _, a := range authors {
-		if who.ID != 0 && who.ID == a.ID || who.Login != "" && strings.EqualFold(who.Login, a.Login) {
-			return a, true
+// changedBy returns the GitHub account a person is among those who changed the policy file, if
+// they are: openers of the pull requests, or the commits' authors and committers.
+func changedBy(who *person, ch *github.FileChanges) (github.Author, bool) {
+	if ch == nil {
+		return github.Author{}, false
+	}
+	for _, list := range [][]github.Author{ch.Openers, ch.Committers} {
+		for _, a := range list {
+			if who.ID != 0 && who.ID == a.ID || who.Login != "" && strings.EqualFold(who.Login, a.Login) {
+				return a, true
+			}
 		}
 	}
 	return github.Author{}, false
@@ -134,7 +165,10 @@ func (s *Service) currentPolicy(ctx context.Context) (*Policy, *PolicyRecord, st
 // SetPolicy writes a policy into the store with the operator's own access to the store, without
 // approvals: the first policy (first true: refused if one exists), or a way back when no admin
 // can approve. It is recorded as set by "operator" with the reason given.
-func SetPolicy(ctx context.Context, st Store, raw []byte, reason string, now time.Time, first bool) (*PolicyRecord, error) {
+//
+// at, when given, says where the text is in git (repository, commit, path), so the next proposal
+// can be checked for who changed the file since.
+func SetPolicy(ctx context.Context, st Store, raw []byte, reason string, now time.Time, first bool, at ...string) (*PolicyRecord, error) {
 	if len(raw) > maxPolicySize {
 		return nil, fmt.Errorf("policy: larger than %d KiB", maxPolicySize>>10)
 	}
@@ -160,6 +194,12 @@ func SetPolicy(ctx context.Context, st Store, raw []byte, reason string, now tim
 	}
 	rec := &PolicyRecord{Version: cur.Version + 1, YAML: string(raw), SHA256: digest(string(raw)), At: now.UTC(),
 		By: []string{"operator"}, Source: reason}
+	if len(at) == 3 && at[1] != "" {
+		if !hexCommit(at[1]) || !strings.Contains(at[0], "/") || at[2] == "" {
+			return nil, errors.New("the git location needs owner/repo, a full commit SHA and the file's path")
+		}
+		rec.Repo, rec.Commit, rec.Path = at[0], at[1], at[2]
+	}
 	if _, err := putJSON(ctx, st, policyKey, rec, ver); errors.Is(err, ErrConflict) {
 		return nil, errors.New("the policy changed while it was written; run the command again")
 	} else if err != nil {
@@ -193,6 +233,8 @@ func CurrentPolicy(ctx context.Context, st Store) (*PolicyRecord, error) {
 // ProposeInput is a pipeline's proposal of a new policy.
 type ProposeInput struct {
 	Policy string `json:"policy"`
+	// Path is the policy file's path in the repository, for the check of who changed it.
+	Path string `json:"path,omitempty"`
 }
 
 // Propose verifies the pipeline's token against the current policy's proposers, checks the new
@@ -237,7 +279,7 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		}
 		return nil, "", nil
 	}
-	authors, prs, err := s.authorsOf(ctx, run)
+	changes, unchecked, err := s.changesOf(ctx, run, in.Path, rec)
 	if err != nil {
 		return nil, "", err
 	}
@@ -246,7 +288,7 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		ID: newToken(16), Kind: KindPolicy, Status: StatusPending, Created: now,
 		Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), Run: run, Needed: cur.Admins.Approvals,
 		Policy: &PolicyChange{From: rec.Version, FromStore: ver, YAML: in.Policy, SHA256: sha,
-			Notes: policyNotes(cur, next), Diff: lineDiff(rec.YAML, in.Policy), Authors: authors, PullRequests: prs},
+			Notes: policyNotes(cur, next), Diff: lineDiff(rec.YAML, in.Policy), Path: in.Path, Changes: changes, Unchecked: unchecked},
 	}
 	poll := newToken(32)
 	r.PollHash = digest(poll)
@@ -342,8 +384,8 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 		case same:
 			return refuse(403, "%s started the run that proposed this change and may not approve it", d.Approver)
 		}
-		if a, ok := wrote(who, r.Policy.Authors); ok {
-			return refuse(403, "%s wrote part of this change (as GitHub user %s) and may not approve it", d.Approver, a.Login)
+		if a, ok := changedBy(who, r.Policy.Changes); ok {
+			return refuse(403, "%s changed the policy file in this change (as GitHub user %s) and may not approve it", d.Approver, a.Login)
 		}
 		switch {
 		case r.Approved(d.Approver):
@@ -385,7 +427,10 @@ func (s *Service) applyPolicy(ctx context.Context, r *Request) (*Request, error)
 		by = append(by, d.Approver)
 	}
 	rec := &PolicyRecord{Version: r.Policy.From + 1, YAML: r.Policy.YAML, SHA256: r.Policy.SHA256, At: now, By: by,
-		Proposal: r.ID, Source: proposer(r)}
+		Proposal: r.ID, Source: proposer(r), Repo: r.Run["repository"], Path: r.Policy.Path}
+	if hexCommit(r.Run["sha"]) {
+		rec.Commit = r.Run["sha"]
+	}
 	lapse := func() (*Request, error) {
 		return update(ctx, s.Store, "requests/"+r.ID+".json", func(x *Request) error {
 			x.end(s.now(), StatusSuperseded, "the policy changed while this proposal was approved; propose again")
@@ -456,6 +501,18 @@ func (s *Service) sweepPolicy(ctx context.Context, r *Request) error {
 	}
 	_, err := s.fail(ctx, r.ID, errors.New("applying the policy did not finish; propose again"))
 	return err
+}
+
+func hexCommit(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func proposer(r *Request) string {
