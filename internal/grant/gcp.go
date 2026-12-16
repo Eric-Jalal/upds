@@ -362,6 +362,15 @@ func (g *GCP) Wait(ctx context.Context, project string, perms []string, timeout 
 	}
 }
 
+// Missing returns the project-level permissions the calling identity does not hold. Permissions
+// that cannot be tested on a project are left out.
+func (g *GCP) Missing(ctx context.Context, project string, perms []string) ([]string, error) {
+	if !projectPattern.MatchString(project) {
+		return nil, fmt.Errorf("project %q is not a Google Cloud project id", project)
+	}
+	return g.missing(ctx, project, perms)
+}
+
 func (g *GCP) missing(ctx context.Context, project string, perms []string) ([]string, error) {
 	var missing []string
 	for start := 0; start < len(perms); start += 100 { // the API tests at most 100 per call

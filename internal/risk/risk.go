@@ -95,6 +95,20 @@ func Classify(platform, permission string) string {
 				}
 			}
 		}
+	case "azure":
+		lower := strings.ToLower(permission)
+		if strings.HasPrefix(lower, "microsoft.authorization/roleassignments/") || strings.HasPrefix(lower, "microsoft.authorization/roledefinitions/") {
+			if !strings.HasSuffix(lower, "/read") {
+				return PermissionManagement
+			}
+		}
+	default:
+		// Any other platform: the common names for editing who may do what.
+		lower := strings.ToLower(permission)
+		last := lower[strings.LastIndexAny(lower, ".:/")+1:]
+		if strings.HasPrefix(last, "setiampolicy") || strings.Contains(lower, "rolebindings") && !strings.HasSuffix(lower, "get") && !strings.HasSuffix(lower, "list") {
+			return PermissionManagement
+		}
 	}
 	return ""
 }

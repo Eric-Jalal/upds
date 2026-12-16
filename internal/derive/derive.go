@@ -276,7 +276,7 @@ func IsReadPermission(platform, permission string) bool {
 		_, verb, _ = strings.Cut(permission, ":")
 		return verb == "get" || verb == "list" || verb == "watch"
 	default:
-		return false
+		verb = permission[strings.LastIndexAny(permission, ".:/")+1:]
 	}
 	lower := strings.ToLower(verb)
 	if strings.HasSuffix(lower, "iampolicy") && strings.HasPrefix(lower, "set") {

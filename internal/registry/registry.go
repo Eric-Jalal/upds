@@ -295,3 +295,20 @@ func CatalogInfo() map[string]string {
 	}
 	return out
 }
+
+// FromManifests builds a registry from manifests alone (a provider's own declarations), in order:
+// later manifests refine earlier ones.
+func FromManifests(ms []*manifest.Manifest) *Registry {
+	r := &Registry{byType: map[string]*manifest.Manifest{}}
+	for _, m := range ms {
+		r.add(m)
+	}
+	return r
+}
+
+// AddManifests refines the registry with more manifests, such as those a provider ships.
+func (r *Registry) AddManifests(ms []*manifest.Manifest) {
+	for _, m := range ms {
+		r.add(m)
+	}
+}
