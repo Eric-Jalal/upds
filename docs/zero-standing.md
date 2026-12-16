@@ -260,6 +260,7 @@ teams: [acme/infra-approvers, acme/sre]
 approvers:                    # named approvers still work alongside teams
   - name: alex
     login: alex-gh
+    github_id: 1234567        # optional: lets alex enroll by signing in (a login alone proves nothing)
 admins:
   approvers: ["team:acme/infra-approvers"]
   proposers: { repository: acme/infra, ref: refs/heads/main }
@@ -270,8 +271,10 @@ targets:
 ```
 
 **Enrolling.** A new approver opens `https://<broker>/enroll` on their phone and signs in with
-GitHub. If they are named in the policy (by `login`) or are in one of its teams, they create a
-passkey (or add a code app) right there. This works for the first factor only. Adding another
+GitHub. If they are in one of the policy's teams, or named in it with their `github_id`, they
+create a passkey (or add a code app) right there. A named approver without `github_id` enrolls
+with an operator's link, as before: a login can be freed by a rename and claimed by someone else,
+so it does not prove who signed in. This works for the first factor only. Adding another
 device takes an operator's link (`upds-broker enroll-link`), so someone who takes over a GitHub
 account cannot quietly add their own passkey to an approver who already has one. Every
 enrollment is announced to the notification channels.
@@ -280,9 +283,12 @@ enrollment is announced to the notification channels.
 decision checks that this ID is still in one of the teams, so a renamed or reused login changes
 nothing. Team lists are read at most once a minute: someone removed from the team loses the
 right to decide within a minute, and approvals they gave to pending requests stop counting. If
-GitHub cannot be read, team members cannot decide (named approvers still can). Members of child
-teams count as members, as GitHub lists them. `distinct_approver` compares the GitHub user ID
-with the run's `actor_id`.
+GitHub cannot be read, team members cannot decide and their approvals do not count until it can;
+named approvers still decide. A team that cannot be read (deleted, renamed) does not stop the
+members of the other teams. Members of child teams count as members, as GitHub lists them.
+`distinct_approver` and the policy's self-approval rule refuse a person whose login is the run's
+actor, or whose GitHub user ID is the run's `actor_id` when the run comes from the same GitHub as
+the app.
 
 **Setting it up.** Create a GitHub App on the organisation with:
 
@@ -302,7 +308,8 @@ github:
 ```
 
 The broker reads the private key from `UPDS_GITHUB_APP_KEY` and the client secret from
-`UPDS_GITHUB_CLIENT_SECRET`. It uses the app to read team members and to sign people in. The
+`UPDS_GITHUB_CLIENT_SECRET`. For GitHub Enterprise Server, set `api`, `web` and, if its Actions
+issuer is not `https://HOST/_services/token`, `actions_issuer`. It uses the app to read team members and to sign people in. The
 user token from a sign-in is used once, to read who signed in, and then revoked.
 
 ## AWS

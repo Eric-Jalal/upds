@@ -71,6 +71,10 @@ type GitHubConfig struct {
 	// API and Web for GitHub Enterprise; default https://api.github.com and https://github.com.
 	API string `yaml:"api"`
 	Web string `yaml:"web"`
+	// ActionsIssuer is the OIDC issuer of this GitHub's Actions, whose actor_id claims are the
+	// same users' IDs: default https://token.actions.githubusercontent.com on github.com, and
+	// https://HOST/_services/token on GitHub Enterprise Server.
+	ActionsIssuer string `yaml:"actions_issuer"`
 }
 
 func (g *GitHubConfig) check() error {
@@ -135,6 +139,10 @@ type ApproverConfig struct {
 	// Login is the person's user name at the CI system (the token's actor claim), used to keep
 	// people from approving their own runs where a target asks for that.
 	Login string `yaml:"login"`
+	// GitHubID pins the approver's GitHub user ID (a login can be renamed and claimed by someone
+	// else). With it, the approver may enroll by signing in with GitHub; without it, only with an
+	// operator's enrollment link.
+	GitHubID int64 `yaml:"github_id,omitempty"`
 }
 
 // NotifyConfig says where new requests are announced, with the approval link.
@@ -324,6 +332,7 @@ func (p *Policy) check(inStore bool) error {
 		p.Teams[i] = team
 	}
 	approvers := map[string]string{} // name -> login
+	ids := map[int64]string{}        // github_id -> name
 	for _, a := range p.Approvers {
 		if !namePattern.MatchString(a.Name) {
 			return fmt.Errorf("approver name %q: lower-case letters, digits and dashes", a.Name)
@@ -333,6 +342,12 @@ func (p *Policy) check(inStore bool) error {
 		}
 		if a.Name == "policy" || a.Name == "operator" {
 			return fmt.Errorf("approver name %q is reserved (automatic plan_reads grants, policy set by the operator)", a.Name)
+		}
+		if a.GitHubID < 0 || a.GitHubID > 0 && ids[a.GitHubID] != "" {
+			return fmt.Errorf("approver %s: github_id %d is %s's already", a.Name, a.GitHubID, ids[a.GitHubID])
+		}
+		if a.GitHubID > 0 {
+			ids[a.GitHubID] = a.Name
 		}
 		approvers[a.Name] = a.Login
 	}

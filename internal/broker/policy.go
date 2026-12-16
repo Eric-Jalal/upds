@@ -294,7 +294,7 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
 			return nil
 		}
-		switch same, unknown := startedBy(who, r); {
+		switch same, unknown := s.startedBy(who, r); {
 		case unknown:
 			return refuse(403, "cannot tell who proposed this change, so nobody may approve it")
 		case same:

@@ -701,7 +701,10 @@ func (s *Server) enrollment(ctx context.Context, token string) (*Enrollment, err
 		if err := s.firstFactor(ctx, e.Approver, e.GitHubID); err != nil {
 			return nil, err
 		}
-	} else if p.Approver(e.Approver) == nil {
+	} else if who, err := s.Svc.person(ctx, p, e.Approver); err != nil {
+		return nil, err
+	} else if who == nil {
+		// A named approver, or an enrolled member of an approver team (adding a device).
 		return nil, refuse(403, "%s is not an approver of the policy in force", e.Approver)
 	}
 	if _, _, err := s.Svc.Store.Get(ctx, "enroll-used/"+e.Nonce); err == nil {

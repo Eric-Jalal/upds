@@ -50,22 +50,31 @@ func policyNotes(old, next *Policy) []PolicyNote {
 }
 
 func approverNotes(n *notes, old, next *Policy) {
-	before := map[string]string{}
+	before := map[string]ApproverConfig{}
 	for _, a := range old.Approvers {
-		before[a.Name] = a.Login
+		before[a.Name] = a
 	}
 	for _, a := range next.Approvers {
-		login, ok := before[a.Name]
+		o, ok := before[a.Name]
 		switch {
 		case !ok:
 			n.add(true, "approver %s added (login %s)", a.Name, orNone(a.Login))
-		case login != a.Login:
-			n.add(true, "approver %s: login %s → %s", a.Name, orNone(login), orNone(a.Login))
+		case o.Login != a.Login:
+			n.add(true, "approver %s: login %s → %s", a.Name, orNone(o.Login), orNone(a.Login))
+		}
+		if ok && o.GitHubID != a.GitHubID {
+			n.add(a.GitHubID != 0, "approver %s: github_id %d → %d (who may enroll as them by signing in)", a.Name, o.GitHubID, a.GitHubID)
 		}
 		delete(before, a.Name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(before)) {
 		n.add(false, "approver %s removed: their approvals stop counting at once", name)
+	}
+	for _, team := range minus(next.Teams, old.Teams) {
+		n.add(true, "approver team %s added: every member of it is an approver (wherever the policy allows every approver)", team)
+	}
+	for _, team := range minus(old.Teams, next.Teams) {
+		n.add(false, "approver team %s removed: its members' approvals stop counting at once", team)
 	}
 }
 

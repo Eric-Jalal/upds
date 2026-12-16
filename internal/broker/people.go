@@ -40,13 +40,18 @@ func (s *Service) person(ctx context.Context, p *Policy, name string) (*person, 
 	}
 	if a := p.Approver(name); a != nil {
 		// The factors under this name were enrolled by a GitHub user: if the policy now gives the
-		// name to another login, they are not this approver's (reset the name to hand it over).
-		if rec.GitHubID != 0 && !strings.EqualFold(rec.GitHubLogin, a.Login) {
+		// name to another login or user, they are not this approver's (reset the name to hand it
+		// over).
+		if rec.GitHubID != 0 && (!strings.EqualFold(rec.GitHubLogin, a.Login) || a.GitHubID != 0 && a.GitHubID != rec.GitHubID) {
 			s.Log.Warn("approver name held by another GitHub user", "event", "approver.mismatch", "approver", name,
 				"enrolled_as", rec.GitHubLogin, "policy_login", a.Login)
 			return nil, nil
 		}
-		return &person{Name: name, Login: a.Login, ID: rec.GitHubID, Named: true}, nil
+		id := a.GitHubID
+		if id == 0 {
+			id = rec.GitHubID
+		}
+		return &person{Name: name, Login: a.Login, ID: id, Named: true}, nil
 	}
 	if len(p.Teams) == 0 || rec.GitHubID == 0 {
 		return nil, nil
@@ -55,7 +60,8 @@ func (s *Service) person(ctx context.Context, p *Policy, name string) (*person, 
 }
 
 // teamMember returns the person with this GitHub user ID if they are in one of the policy's
-// teams, else nil.
+// teams, else nil. A team that cannot be read is skipped; if the person is in no team that could
+// be read and one could not, that is an error (503): they may be in it.
 func (s *Service) teamMember(ctx context.Context, p *Policy, name string, id int64) (*person, error) {
 	if len(p.Teams) == 0 {
 		return nil, nil
@@ -64,32 +70,52 @@ func (s *Service) teamMember(ctx context.Context, p *Policy, name string, id int
 		return nil, refuse(503, "the policy names GitHub teams, and this broker has no GitHub App configured")
 	}
 	who := &person{Name: name, ID: id, Teams: map[string]bool{}}
+	var unread []string
 	for _, team := range p.Teams {
 		members, err := s.Teams.Members(ctx, team)
 		if err != nil {
 			s.Log.Warn("github team unreadable", "event", "github.team_failed", "team", team, "error", err.Error())
-			return nil, refuse(503, "cannot read GitHub team %s now, so nobody can be checked against it; try again shortly", team)
+			unread = append(unread, team)
+			continue
 		}
 		if login, ok := members[id]; ok {
 			who.Teams[team] = true
 			who.Login = login
 		}
 	}
-	if len(who.Teams) == 0 {
-		return nil, nil
+	switch {
+	case len(who.Teams) > 0:
+		// Unreadable teams count as not containing them: fewer rights, never more.
+		return who, nil
+	case len(unread) > 0:
+		return nil, refuse(503, "cannot read GitHub team %s now, so %s cannot be checked; try again shortly", strings.Join(unread, ", "), name)
 	}
-	return who, nil
+	return nil, nil
 }
 
 // approverForGitHub returns the approver name a GitHub user signs in as: the named approver with
 // that login, or, for a member of an approver team, their login in lower case.
 func (s *Service) approverForGitHub(ctx context.Context, p *Policy, login string, id int64) (string, error) {
 	for _, a := range p.Approvers {
-		if a.Login != "" && strings.EqualFold(a.Login, login) {
+		if a.GitHubID != 0 && a.GitHubID == id {
 			return a.Name, nil
 		}
 	}
+	for _, a := range p.Approvers {
+		switch {
+		case a.Login == "" || !strings.EqualFold(a.Login, login):
+		case a.GitHubID != 0:
+			return "", refuse(403, "%s is pinned to another GitHub user (github_id): this account cannot enroll as them", a.Name)
+		default:
+			// A login alone does not prove who it is (it can be freed by a rename and claimed):
+			// a named approver signs in only when the policy pins their GitHub user ID.
+			return "", refuse(403, "%s is a named approver without github_id in the policy: enroll with an operator's link, or ask the admins to add github_id", a.Name)
+		}
+	}
 	name := strings.ToLower(login)
+	if name == "policy" || name == "operator" {
+		return "", refuse(409, "the approver name %s is reserved; ask the admins", name)
+	}
 	who, err := s.teamMember(ctx, p, name, id)
 	if err != nil {
 		return "", err
@@ -134,16 +160,40 @@ func (p *Policy) IsAdmin(who *person) bool {
 	return p.Admins != nil && allows(p.Admins.Approvers, who)
 }
 
-// startedBy reports whether a person started a run: by GitHub user ID when both are known (a
-// login can be renamed), else by login. unknown when neither can be compared.
-func startedBy(who *person, r *Request) (same, unknown bool) {
-	if who.ID != 0 && r.Run["actor_id"] != "" {
-		return strconv.FormatInt(who.ID, 10) == r.Run["actor_id"], false
+// startedBy reports whether a person started a run: the same if their GitHub user ID is the run's
+// actor_id (only for runs of the GitHub the broker's app belongs to, where the IDs are the same
+// people) or their login is the run's actor. unknown when neither can be compared.
+func (s *Service) startedBy(who *person, r *Request) (same, unknown bool) {
+	compared := false
+	if who.ID != 0 && r.Run["actor_id"] != "" && s.sameGitHub(r.Run["iss"]) {
+		compared = true
+		if strconv.FormatInt(who.ID, 10) == r.Run["actor_id"] {
+			return true, false
+		}
 	}
-	if who.Login == "" || r.Actor() == "" {
-		return false, true
+	if who.Login != "" && r.Actor() != "" {
+		compared = true
+		if strings.EqualFold(who.Login, r.Actor()) {
+			return true, false
+		}
 	}
-	return strings.EqualFold(who.Login, r.Actor()), false
+	return false, !compared
+}
+
+// sameGitHub reports whether a token issuer is the Actions of the GitHub the broker's app is on.
+func (s *Service) sameGitHub(iss string) bool {
+	g := s.Config.GitHub
+	if g == nil {
+		return false
+	}
+	if g.ActionsIssuer != "" {
+		return iss == g.ActionsIssuer
+	}
+	web := strings.TrimSuffix(g.Web, "/")
+	if web == "" || web == "https://github.com" {
+		return iss == "https://token.actions.githubusercontent.com"
+	}
+	return iss == web+"/_services/token" // GitHub Enterprise Server
 }
 
 // mayDecide reports whether a named person may decide on a request under a policy: an admin for
@@ -161,12 +211,16 @@ func (s *Service) mayDecide(ctx context.Context, p *Policy, r *Request, name str
 
 // countValid counts the approvals of people who may still decide: a removed approver, or one who
 // left the team, no longer counts.
+// An approval that cannot be checked now (GitHub unreadable) does not count: fewer approvals,
+// never more, and the others still decide.
 func (s *Service) countValid(ctx context.Context, p *Policy, r *Request) (int, error) {
 	n := 0
 	for _, d := range r.Approvals {
 		ok, err := s.mayDecide(ctx, p, r, d.Approver)
 		if err != nil {
-			return 0, err
+			s.Log.Warn("approval not counted: cannot check its approver", "event", "approval.unchecked", "request", r.ID,
+				"approver", d.Approver, "error", err.Error())
+			continue
 		}
 		if ok {
 			n++
@@ -201,11 +255,8 @@ func (s *Service) deciders(ctx context.Context, p *Policy, r *Request) ([]string
 		if r.Approved(name) {
 			continue
 		}
-		ok, err := s.mayDecide(ctx, p, r, name)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
+		// Someone who cannot be checked now (GitHub unreadable) is left out; the others stay.
+		if ok, err := s.mayDecide(ctx, p, r, name); err == nil && ok {
 			out = append(out, name)
 		}
 	}

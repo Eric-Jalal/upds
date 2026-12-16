@@ -41,6 +41,18 @@ type Approver struct {
 	GitHubLogin string `json:"github_login,omitempty"`
 }
 
+// GitHubLoginOf returns the GitHub login an approver enrolled as by signing in, or "".
+func GitHubLoginOf(ctx context.Context, s Store, name string) (string, error) {
+	if !namePattern.MatchString(name) {
+		return "", nil
+	}
+	a, err := loadApprover(ctx, s, name)
+	if err != nil || a.GitHubID == 0 {
+		return "", err
+	}
+	return a.GitHubLogin, nil
+}
+
 // enrolled reports whether the approver has any factor.
 func (a *Approver) enrolled() bool { return len(a.Credentials) > 0 || a.TOTPSecret != "" }
 

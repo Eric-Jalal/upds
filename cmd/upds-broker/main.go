@@ -392,7 +392,7 @@ func enrollLink(args []string) error {
 	var approver, method *string
 	var ttl *time.Duration
 	cfg, err := loadConfig(fs, args, func() {
-		approver = fs.String("approver", "", "approver name from the configuration")
+		approver = fs.String("approver", "", "approver name from the policy, or an enrolled member of its teams")
 		method = fs.String("method", "passkey", "passkey or totp")
 		ttl = fs.Duration("ttl", 15*time.Minute, "how long the link works")
 	})
@@ -408,7 +408,21 @@ func enrollLink(args []string) error {
 		return err
 	}
 	if p.Approver(*approver) == nil {
-		return fmt.Errorf("--approver %q is not an approver of the policy in force (version %d)", *approver, p.Version)
+		// A member of an approver team who enrolled by signing in: the link adds a device, and
+		// the broker checks the team when it is used.
+		store, err := openStore(cfg, &clouds{})
+		if err != nil {
+			return err
+		}
+		login, err := broker.GitHubLoginOf(context.Background(), store, *approver)
+		if err != nil {
+			return err
+		}
+		if login == "" || len(p.Teams) == 0 {
+			return fmt.Errorf("--approver %q is not an approver of the policy in force (version %d), nor an enrolled member of its teams", *approver, p.Version)
+		}
+		fmt.Fprintf(os.Stderr, "%s is GitHub user %s, an approver while in one of the teams %s: the link is checked when it is used.\n",
+			*approver, login, strings.Join(p.Teams, ", "))
 	}
 	if *method != "passkey" && *method != "totp" {
 		return fmt.Errorf("--method %q: passkey or totp", *method)

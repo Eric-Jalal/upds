@@ -462,7 +462,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return nil
 		}
 		if t.DistinctApprover && !auto {
-			switch same, unknown := startedBy(who, r); {
+			switch same, unknown := s.startedBy(who, r); {
 			case unknown:
 				return refuse(403, "distinct_approver: cannot tell who started this run, so nobody may approve it here")
 			case same:

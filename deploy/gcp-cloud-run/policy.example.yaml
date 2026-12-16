@@ -7,8 +7,9 @@
 # teams: [acme/infra-approvers]
 
 approvers:
-  - name: alex        # enroll with: upds-broker enroll-link --approver alex (or sign in at /enroll)
+  - name: alex        # enroll with: upds-broker enroll-link --approver alex
     login: alex-gh    # GitHub login: nobody approves their own run or their own policy change
+    # github_id: 1234567   # with the GitHub App: alex may also enroll by signing in at /enroll
   - name: sam
     login: sam-gh
 

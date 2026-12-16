@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Eric-Jalal/upds/internal/github"
 	"github.com/Eric-Jalal/upds/internal/totp"
@@ -20,7 +21,7 @@ public_url: https://broker.example
 store: memory
 issuers:
   - issuer: ISSUER
-github: {app_id: "1", installation_id: 2, client_id: Iv1.test}
+github: {app_id: "1", installation_id: 2, client_id: Iv1.test, actions_issuer: ISSUER}
 approvers:
   - name: alice
     login: alice-gh
@@ -153,9 +154,10 @@ func TestTeamApprovalStopsCountingWhenTheyLeave(t *testing.T) {
 func TestTeamConfigChecks(t *testing.T) {
 	for name, c := range map[string]string{
 		"team not in teams": strings.Replace(teamConfig, `"team:acme/SRE"`, `"team:acme/ops"`, 1),
-		"no github app":     strings.Replace(teamConfig, "github: {app_id: \"1\", installation_id: 2, client_id: Iv1.test}\n", "", 1),
+		"no github app":     strings.Replace(teamConfig, "github: {app_id: \"1\", installation_id: 2, client_id: Iv1.test, actions_issuer: ISSUER}\n", "", 1),
 		"bad team":          strings.Replace(teamConfig, "teams: [acme/sre]", "teams: [acme]", 1),
 		"github no client":  strings.Replace(teamConfig, ", client_id: Iv1.test", "", 1),
+		"github_id twice":   strings.Replace(teamConfig, "    login: alice-gh\n", "    login: alice-gh\n    github_id: 5\n  - name: bob\n    login: bob-gh\n    github_id: 5\n", 1),
 	} {
 		if _, err := ParseConfig([]byte(strings.ReplaceAll(c, "ISSUER", "https://issuer.example"))); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -272,10 +274,26 @@ func TestSignInEnrollsFirstFactor(t *testing.T) {
 	if code, page := signIn("passkey"); code != 403 || !strings.Contains(page, "is not an approver here") {
 		t.Fatalf("stranger: %d\n%s", code, page)
 	}
-	// A named approver signs in by their login.
+	// A named approver's login alone proves nothing (it can be freed and claimed): without
+	// github_id in the policy, they enroll with an operator's link.
 	gh.user = github.User{Login: "ALICE-gh", ID: 77}
-	if code, page := signIn("passkey"); code != 200 || !strings.Contains(page, "Add a passkey for alice") {
-		t.Fatalf("named approver: %d\n%s", code, page)
+	if code, page := signIn("passkey"); code != 403 || !strings.Contains(page, "without github_id") {
+		t.Fatalf("named approver by login: %d\n%s", code, page)
+	}
+	// A GitHub user named policy cannot take the reserved name.
+	f.svc.Teams.(*fakeTeams).set("acme/sre", 66, "policy")
+	gh.user = github.User{Login: "policy", ID: 66}
+	if code, page := signIn("passkey"); code != 409 || !strings.Contains(page, "reserved") {
+		t.Fatalf("reserved name: %d\n%s", code, page)
+	}
+	// An operator's link adds a second device for a team member.
+	tok := srv.Keys.EnrollToken(Enrollment{Approver: "carol-gh", Method: "passkey", Expires: time.Now().Add(time.Minute), Nonce: newToken(16)})
+	if st, out := c.do("POST", "/enroll/begin", origin, "", map[string]string{"token": tok}); st != 200 {
+		t.Fatalf("operator link for a team member: %d %v", st, out)
+	}
+	tok = srv.Keys.EnrollToken(Enrollment{Approver: "mallory", Method: "passkey", Expires: time.Now().Add(time.Minute), Nonce: newToken(16)})
+	if st, _ := c.do("POST", "/enroll/begin", origin, "", map[string]string{"token": tok}); st != 403 {
+		t.Fatalf("operator link for nobody: %d", st)
 	}
 	// The answer must come back to the browser and the session that asked.
 	if resp, _ := get("/enroll/github/callback?code=ok&state=x", nil); resp.StatusCode != 400 {
@@ -331,5 +349,82 @@ func TestNamedApproverTakenFromTeamMember(t *testing.T) {
 	}
 	if a, _ := loadApprover(t.Context(), f.svc.Store, "carol-gh"); a.GitHubID != 0 || a.enrolled() {
 		t.Fatalf("reset leaves %+v", a)
+	}
+}
+
+func TestNamedApproverPinnedSignIn(t *testing.T) {
+	f, _ := teamFixture(t, strings.Replace(teamConfig, "    login: alice-gh\n", "    login: alice-gh\n    github_id: 77\n", 1))
+	p := mustPolicy(t, f)
+	if name, err := f.svc.approverForGitHub(t.Context(), p, "alice-renamed", 77); err != nil || name != "alice" {
+		t.Fatalf("pinned by ID: %q %v", name, err)
+	}
+	if _, err := f.svc.approverForGitHub(t.Context(), p, "alice-gh", 78); status(err) != 403 || !strings.Contains(err.Error(), "pinned to another") {
+		t.Fatalf("someone else holding the login: %v", err)
+	}
+}
+
+// Review finding: a proposal that adds a team says so, as a loosening change.
+func TestPolicyNotesTeams(t *testing.T) {
+	old, _ := ParsePolicy([]byte(testPolicy))
+	next, err := ParsePolicy([]byte(strings.Replace(testPolicy, "targets:", "teams: [acme/everyone]\ntargets:", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := policyNotes(old, next)
+	if len(ns) != 1 || !ns[0].Weakens || !strings.Contains(ns[0].Text, "approver team acme/everyone added") {
+		t.Fatalf("%+v", ns)
+	}
+	if ns := policyNotes(next, old); len(ns) != 1 || ns[0].Weakens || !strings.Contains(ns[0].Text, "removed") {
+		t.Fatalf("%+v", ns)
+	}
+}
+
+// Review findings: GitHub unreadable does not stop named approvers, and one unreadable team does
+// not stop the members of another.
+func TestUnreadableTeams(t *testing.T) {
+	cfg := strings.Replace(teamConfig, "teams: [acme/sre]", "teams: [acme/sre, acme/gone]", 1)
+	cfg = strings.Replace(cfg, "approvals: 1\n    approvals_risky: 1", "approvals: 2\n    approvals_risky: 2", 1)
+	cfg = strings.Replace(cfg, `approvers: [alice, "team:acme/SRE"]`, `approvers: [alice, bob, "team:acme/SRE"]`, 1)
+	cfg = strings.Replace(cfg, "    login: alice-gh\n", "    login: alice-gh\n  - name: bob\n    login: bob-gh\n", 1)
+	f, teams := teamFixture(t, cfg) // acme/gone is unknown to GitHub: every read of it fails
+	enrollMember(t, f, "carol-gh", 301, "carol-gh")
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	req, _, err := f.svc.Create(t.Context(), f.token(map[string]any{"actor": "dave-gh"}), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := approve(f, req, "carol-gh"); err != nil || r.Status != StatusPending {
+		t.Fatalf("a member of a readable team: %v %+v", err, r)
+	}
+	// Now GitHub is down: carol's approval cannot be checked and does not count, but alice and bob
+	// still decide, and the code form still lists them.
+	teams.fail = errors.New("github down")
+	if names, err := f.svc.deciders(t.Context(), mustPolicy(t, f), req); err != nil || strings.Join(names, ",") != "alice,bob" {
+		t.Fatalf("deciders while GitHub is down: %v %v", names, err)
+	}
+	if r, err := approve(f, req, "alice"); err != nil || r.Status != StatusPending {
+		t.Fatalf("alice while GitHub is down: %v %+v", err, r)
+	}
+	if r, err := approve(f, req, "bob"); err != nil || r.Status != StatusGranted {
+		t.Fatalf("bob: %v %+v", err, r)
+	}
+}
+
+// Review finding: the self check compares logins too, and IDs only for runs of the app's GitHub.
+func TestStartedByAcrossIssuers(t *testing.T) {
+	f, _ := teamFixture(t, strings.Replace(teamConfig, ", actions_issuer: ISSUER", ", actions_issuer: https://ghe.example/_services/token", 1))
+	enrollMember(t, f, "carol-gh", 301, "carol-gh")
+	// A run from another GitHub: its actor_id is from another ID space, the login is hers.
+	req, _, err := f.svc.Create(t.Context(), f.token(map[string]any{"actor": "carol-gh", "actor_id": "17"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approve(f, req, "carol-gh"); status(err) != 403 {
+		t.Fatalf("own run from another issuer: %v", err)
+	}
+	// Someone else's run whose actor_id happens to equal her ID on another GitHub: no match.
+	req, _, _ = f.svc.Create(t.Context(), f.token(map[string]any{"actor": "dave", "actor_id": "301", "run_id": "2"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if r, err := approve(f, req, "carol-gh"); err != nil || r.Status != StatusGranted {
+		t.Fatalf("another person's run: %v %+v", err, r)
 	}
 }
