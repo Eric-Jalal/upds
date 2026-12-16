@@ -238,3 +238,62 @@ func TestWaitReportsMissing(t *testing.T) {
 		t.Errorf("missing %v", missing)
 	}
 }
+
+func TestGrantRefusedWhileAnotherGrantIsLive(t *testing.T) {
+	f := newFake()
+	g := newClient(t, f)
+	if _, err := g.Grant(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	other := request
+	other.Permissions = []string{"storage.buckets.create"}
+	if _, err := g.Grant(context.Background(), other); err == nil || !strings.Contains(err.Error(), "live grant") {
+		t.Fatalf("second grant on the same role must be refused, got %v", err)
+	}
+	got := f.roles["/iam/v1/projects/p-test-1/roles/upds_apply"]["includedPermissions"].([]any)
+	if len(got) != 2 || got[0] != "pubsub.topics.create" {
+		t.Errorf("the refused grant changed the live grant's role: %v", got)
+	}
+}
+
+func TestGrantDropsExpiredBindings(t *testing.T) {
+	f := newFake()
+	f.policy["bindings"] = append(f.policy["bindings"].([]any), map[string]any{
+		"role": "projects/p-test-1/roles/upds_apply", "members": []any{request.Member},
+		"condition": map[string]any{"title": titlePrefix + "old", "expression": `request.time < timestamp("2026-12-15T00:00:00Z")`}})
+	g := newClient(t, f)
+	if _, err := g.Grant(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range f.policy["bindings"].([]any) {
+		cond, _ := b.(map[string]any)["condition"].(map[string]any)
+		if cond != nil && cond["title"] == titlePrefix+"old" {
+			t.Fatal("expired binding was not removed")
+		}
+	}
+}
+
+func TestGrantLeavesOutOrganizationLevelPermissions(t *testing.T) {
+	f := newFake()
+	g := newClient(t, f)
+	r := request
+	r.Permissions = []string{"pubsub.topics.create", "billing.resourceAssociations.create", "resourcemanager.folders.get"}
+	rec, err := g.Grant(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Permissions) != 1 || len(rec.NotGranted) != 2 {
+		t.Errorf("granted %v, not granted %v", rec.Permissions, rec.NotGranted)
+	}
+}
+
+func TestDefaultRoleID(t *testing.T) {
+	if got := DefaultRoleID("serviceAccount:tf-apply@p.iam.gserviceaccount.com"); got != "upds_tf_apply" {
+		t.Errorf("got %s", got)
+	}
+	a := DefaultRoleID("principal://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/subject/a")
+	b := DefaultRoleID("principal://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/subject/b")
+	if a == b || !strings.HasPrefix(a, "upds_") || len(a) > 64 {
+		t.Errorf("principal role ids %s %s", a, b)
+	}
+}

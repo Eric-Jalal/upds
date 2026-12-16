@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,7 @@ type Record struct {
 	Role        string    `json:"role,omitempty"`        // gcp custom role name, aws role name
 	PolicyName  string    `json:"policy_name,omitempty"` // aws inline policy
 	Permissions []string  `json:"permissions"`
+	NotGranted  []string  `json:"not_granted,omitempty"` // gcp: permissions a project role cannot hold
 	Created     time.Time `json:"created"`
 	Expires     time.Time `json:"expires"`
 	Reason      string    `json:"reason,omitempty"`
@@ -108,14 +110,24 @@ func (g *GCP) Grant(ctx context.Context, req GCPRequest) (*Record, error) {
 		return nil, err
 	}
 	now := g.Now().UTC().Truncate(time.Second)
+	projectLevel, notGranted := SplitProjectLevel(req.Permissions)
+	if len(projectLevel) == 0 {
+		return nil, errors.New("every permission applies at organization, folder or billing level: a project grant cannot hold them")
+	}
 	rec := &Record{ID: newID(), Platform: "gcp", Project: req.Project, Member: req.Member,
-		Role: "projects/" + req.Project + "/roles/" + req.RoleID, Permissions: sorted(req.Permissions),
+		Role: "projects/" + req.Project + "/roles/" + req.RoleID, Permissions: sorted(projectLevel), NotGranted: sorted(notGranted),
 		Created: now, Expires: now.Add(req.TTL), Reason: req.Reason}
+	// The role holds one grant's permissions at a time: refuse while another grant is live.
+	if live, err := g.liveGrant(ctx, req.Project, rec.Role, now); err != nil {
+		return nil, err
+	} else if live != "" {
+		return nil, fmt.Errorf("role %s is in use by a live grant (%s); revoke it or wait for it to expire", rec.Role, live)
+	}
 	if err := g.putRole(ctx, req.Project, req.RoleID, rec.Permissions); err != nil {
 		return nil, err
 	}
 	err := g.editPolicy(ctx, req.Project, func(p map[string]any) bool {
-		bindings, _ := p["bindings"].([]any)
+		bindings := dropExpired(p["bindings"], rec.Role, now)
 		p["bindings"] = append(bindings, map[string]any{
 			"role":    rec.Role,
 			"members": []any{rec.Member},
@@ -131,6 +143,85 @@ func (g *GCP) Grant(ctx context.Context, req GCPRequest) (*Record, error) {
 		return nil, err
 	}
 	return rec, nil
+}
+
+// liveGrant returns the title of an unexpired upds binding of the role, or "".
+func (g *GCP) liveGrant(ctx context.Context, project, role string, now time.Time) (string, error) {
+	var policy map[string]any
+	if _, err := g.call(ctx, http.MethodPost, g.CRMBase+"projects/"+project+":getIamPolicy",
+		map[string]any{"options": map[string]any{"requestedPolicyVersion": 3}}, &policy); err != nil {
+		return "", err
+	}
+	bindings, _ := policy["bindings"].([]any)
+	for _, b := range bindings {
+		bm, _ := b.(map[string]any)
+		if bm == nil || bm["role"] != role {
+			continue
+		}
+		cond, _ := bm["condition"].(map[string]any)
+		title, _ := cond["title"].(string)
+		expr, _ := cond["expression"].(string)
+		if expires, ok := expiryOf(expr); ok && strings.HasPrefix(title, titlePrefix) && expires.After(now) {
+			return strings.TrimPrefix(title, titlePrefix) + " until " + expires.Format(time.RFC3339), nil
+		}
+	}
+	return "", nil
+}
+
+// dropExpired removes upds bindings of the role whose expiry has passed, so grants from runs
+// that died before revoking do not pile up.
+func dropExpired(v any, role string, now time.Time) []any {
+	bindings, _ := v.([]any)
+	var kept []any
+	for _, b := range bindings {
+		bm, _ := b.(map[string]any)
+		if bm != nil && bm["role"] == role {
+			cond, _ := bm["condition"].(map[string]any)
+			title, _ := cond["title"].(string)
+			expr, _ := cond["expression"].(string)
+			if expires, ok := expiryOf(expr); ok && strings.HasPrefix(title, titlePrefix) && !expires.After(now) {
+				continue
+			}
+		}
+		kept = append(kept, b)
+	}
+	return kept
+}
+
+// SplitProjectLevel separates permissions a project custom role can hold from those that only
+// apply at organization, folder or billing-account level.
+func SplitProjectLevel(perms []string) (project, other []string) {
+	for _, p := range perms {
+		if strings.HasPrefix(p, "resourcemanager.organizations.") || strings.HasPrefix(p, "resourcemanager.folders.") ||
+			strings.HasPrefix(p, "billing.") || strings.HasPrefix(p, "orgpolicy.") {
+			other = append(other, p)
+			continue
+		}
+		project = append(project, p)
+	}
+	return project, other
+}
+
+// DefaultRoleID derives a custom role id per apply identity, so two identities never share one.
+func DefaultRoleID(member string) string {
+	if account, ok := strings.CutPrefix(member, "serviceAccount:"); ok {
+		name, _, _ := strings.Cut(account, "@")
+		var b strings.Builder
+		for _, r := range name {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				b.WriteRune(r)
+			} else {
+				b.WriteRune('_')
+			}
+		}
+		id := "upds_" + b.String()
+		if len(id) > 64 {
+			id = id[:64]
+		}
+		return id
+	}
+	sum := sha256.Sum256([]byte(member))
+	return "upds_" + hex.EncodeToString(sum[:8])
 }
 
 // Revoke removes the grant's binding and every expired upds binding of the same member and role.
