@@ -247,3 +247,14 @@ func checkCode(ctx context.Context, s Store, keys *Keys, name, code string, now 
 	}
 	return verr
 }
+
+// NewNonce returns a random single-use identifier for an enrollment link.
+func NewNonce() string { return newToken(16) }
+
+// ResetApprover removes every passkey and the one-time code of an approver.
+func ResetApprover(ctx context.Context, s Store, name string) error {
+	if !namePattern.MatchString(name) {
+		return fmt.Errorf("approver %q: lower-case letters, digits and dashes", name)
+	}
+	return s.Delete(ctx, approverKey(name))
+}
