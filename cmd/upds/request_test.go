@@ -40,7 +40,7 @@ func (g *memGranter) Grant(_ context.Context, t *broker.Target, r *broker.Reques
 		Created: time.Now(), Expires: time.Now().Add(30 * time.Minute)}, nil
 }
 
-func (g *memGranter) Revoke(context.Context, *broker.Target, *grant.Record) error {
+func (g *memGranter) Revoke(context.Context, *grant.Record) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.revoked++

@@ -21,10 +21,11 @@ import (
 	"github.com/Eric-Jalal/upds/internal/risk"
 )
 
-// Granter makes and takes away grants.
+// Granter makes and takes away grants. Revoke needs only the grant's record, so a grant is taken
+// away even after its target was removed from the policy.
 type Granter interface {
 	Grant(ctx context.Context, t *Target, r *Request) (*grant.Record, error)
-	Revoke(ctx context.Context, t *Target, rec *grant.Record) error
+	Revoke(ctx context.Context, rec *grant.Record) error
 }
 
 // Service holds the broker's logic, independent of HTTP.
@@ -573,7 +574,7 @@ func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, e
 	})
 	if err != nil {
 		// The grant exists but could not be recorded: take it away rather than leave it unseen.
-		if rerr := s.Granter.Revoke(context.WithoutCancel(ctx), t, rec); rerr != nil {
+		if rerr := s.Granter.Revoke(context.WithoutCancel(ctx), rec); rerr != nil {
 			s.Log.Error("grant made but not recorded, and revoking it failed", "event", "grant.orphan", "request", r.ID, "error", rerr.Error())
 		}
 		return nil, err
@@ -646,14 +647,10 @@ func (s *Service) revokeRequest(ctx context.Context, id, why string) error {
 	if r.Status != StatusGranted || r.Grant == nil {
 		return nil
 	}
-	t := s.Config.Target(r.Target)
-	if t == nil {
-		return fmt.Errorf("target %q is no longer configured", r.Target)
-	}
-	if err := s.Granter.Revoke(ctx, t, r.Grant); err != nil {
+	if err := s.Granter.Revoke(ctx, r.Grant); err != nil {
 		return err
 	}
-	s.releaseSlot(ctx, t.Name, r.Slot, r.ID)
+	s.releaseSlot(ctx, r.Target, r.Slot, r.ID)
 	status := StatusRevoked
 	if s.now().After(r.Grant.Expires) {
 		status = StatusExpired
@@ -780,7 +777,7 @@ func (g CloudGranter) Grant(ctx context.Context, t *Target, r *Request) (*grant.
 }
 
 // Revoke implements Granter.
-func (g CloudGranter) Revoke(ctx context.Context, t *Target, rec *grant.Record) error {
+func (g CloudGranter) Revoke(ctx context.Context, rec *grant.Record) error {
 	switch rec.Platform {
 	case "gcp":
 		if g.GCP == nil {
