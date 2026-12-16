@@ -298,6 +298,10 @@ func policyDoc(svc *Service, r *Request) map[string]any {
 	if r.Policy.Version > 0 {
 		doc["version"] = r.Policy.Version
 	}
+	if len(r.Policy.Authors) > 0 {
+		doc["authors"] = r.Policy.Authors
+		doc["pull_requests"] = r.Policy.PullRequests
+	}
 	if r.Error != "" {
 		doc["error"] = r.Error
 	}

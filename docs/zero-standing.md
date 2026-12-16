@@ -226,8 +226,11 @@ The rules:
 * A newer proposal replaces an undecided older one, and proposing the policy in force (a revert)
   closes the undecided one.
 * The person whose push or merge started the proposing run cannot approve it (every admin needs
-  a `login`). GitHub's token does not name the author of a change someone else merged, so keep
-  `admins.approvals` at 2 (the default with two or more admins): a second admin always looks.
+  a `login`). With the broker's GitHub App (below), the broker also looks up the pull request the
+  change came through, and its author and the authors of its commits cannot approve it either; if
+  the lookup fails, the proposal is refused rather than taken without it. Without the app, GitHub's
+  token names only who pushed or merged, so keep `admins.approvals` at 2 (the default with two or
+  more admins): a second admin always looks.
 * A change is decided under the rules in force. Lowering `admins.approvals` from 2 to 1 still
   takes two approvals.
 * It applies at once. An approver who is removed cannot decide any more, and approvals they gave
@@ -292,7 +295,9 @@ the app.
 
 **Setting it up.** Create a GitHub App on the organisation with:
 
-* the organisation permission **Members: read**, and nothing else;
+* the organisation permission **Members: read**, to read the approver teams;
+* the repository permission **Pull requests: read**, installed on the repository that proposes
+  policy changes, to find who wrote a change (nothing else in that repository is read);
 * the callback URL `https://<broker>/enroll/github/callback`;
 * no webhook.
 
@@ -346,8 +351,8 @@ the role before the grant.
 | approves their own change | `distinct_approver: true` refuses it. |
 | takes over an approver's GitHub account | the sign-in enrolls a first factor only, so an approver who already has a passkey is not affected, and every enrollment is announced. |
 | leaves the approver team | within a minute they can decide nothing, and their approvals on pending requests stop counting. |
-| gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. |
-| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. An author whose change someone else merged can, so `admins.approvals: 2` keeps a second admin in every change. |
+| gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. With the GitHub App, nobody who wrote the change can approve it, even if someone else merged it. |
+| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it, and with the GitHub App neither can the authors of the pull request and its commits. Without the app an author whose change someone else merged can, so `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 

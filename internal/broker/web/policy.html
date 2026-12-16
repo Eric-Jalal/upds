@@ -27,6 +27,7 @@
     <dt>Run</dt><dd>{{if .RunURL}}<a href="{{.RunURL}}" rel="noreferrer">{{or .R.Run.run_id .R.Run.pipeline_id}}</a>{{else}}{{or .R.Run.run_id .R.Run.pipeline_id .R.Run.sub}}{{end}}{{with .R.Actor}} by {{.}}{{end}}</dd>
     {{with .R.Run.ref}}<dt>Ref</dt><dd>{{.}}{{with $.R.Run.sha}} at <code>{{short .}}</code>{{end}}</dd>{{end}}
     {{with .R.Run.workflow}}<dt>Workflow</dt><dd>{{.}}</dd>{{end}}
+    {{if .R.Policy.PullRequests}}<dt>Written by</dt><dd>{{range $i, $a := .R.Policy.Authors}}{{if $i}}, {{end}}{{$a.Login}}{{end}} in pull request{{range .R.Policy.PullRequests}} #{{.}}{{end}}; they may not approve it</dd>{{end}}
     <dt>Text</dt><dd><code>{{short .R.Policy.SHA256}}</code> (SHA-256 of the proposed file)</dd>
     <dt>Applies to</dt><dd>version {{.R.Policy.From}} only: if the policy changes first, this proposal lapses</dd>
   </dl>

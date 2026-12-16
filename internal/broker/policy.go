@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Eric-Jalal/upds/internal/github"
 )
 
 // A policy kept in the store (policy: store) changes while the broker runs. A pipeline, normally
@@ -54,6 +56,42 @@ type PolicyChange struct {
 	Diff  []DiffLine   `json:"diff"`
 	// Version is the version it became when applied.
 	Version int `json:"version,omitempty"`
+	// Authors wrote the change, through the pull requests PullRequests (looked up with the
+	// broker's GitHub App); none of them may approve it.
+	Authors      []github.Author `json:"authors,omitempty"`
+	PullRequests []int           `json:"pull_requests,omitempty"`
+}
+
+// AuthorLookup says who wrote the change a commit came from (github.App).
+type AuthorLookup interface {
+	ChangeAuthors(ctx context.Context, repo, sha string) ([]github.Author, []int, error)
+}
+
+// authorsOf looks up who wrote the change a run proposes, when the run comes from the GitHub the
+// broker's app belongs to. Without the app, or from another CI, there is nothing to look up.
+func (s *Service) authorsOf(ctx context.Context, run map[string]string) ([]github.Author, []int, error) {
+	if s.Authors == nil || !s.sameGitHub(run["iss"]) {
+		return nil, nil, nil
+	}
+	if run["repository"] == "" || run["sha"] == "" {
+		return nil, nil, refuse(422, "the run's token names no repository and commit, so who wrote the change cannot be looked up")
+	}
+	authors, prs, err := s.Authors.ChangeAuthors(ctx, run["repository"], run["sha"])
+	if err != nil {
+		s.Log.Warn("change authors unknown", "event", "policy.authors_failed", "repository", run["repository"], "error", err.Error())
+		return nil, nil, refuse(503, "cannot look up who wrote this change, so it cannot be kept from approving it (the GitHub App needs Pull requests: read on %s): try again", run["repository"])
+	}
+	return authors, prs, nil
+}
+
+// wrote returns the author a person is, if they wrote part of the change.
+func wrote(who *person, authors []github.Author) (github.Author, bool) {
+	for _, a := range authors {
+		if who.ID != 0 && who.ID == a.ID || who.Login != "" && strings.EqualFold(who.Login, a.Login) {
+			return a, true
+		}
+	}
+	return github.Author{}, false
 }
 
 // Policy returns the policy in force: the configuration file's, or the store's current version.
@@ -199,12 +237,16 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		}
 		return nil, "", nil
 	}
+	authors, prs, err := s.authorsOf(ctx, run)
+	if err != nil {
+		return nil, "", err
+	}
 	now := s.now()
 	r := &Request{
 		ID: newToken(16), Kind: KindPolicy, Status: StatusPending, Created: now,
 		Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), Run: run, Needed: cur.Admins.Approvals,
 		Policy: &PolicyChange{From: rec.Version, FromStore: ver, YAML: in.Policy, SHA256: sha,
-			Notes: policyNotes(cur, next), Diff: lineDiff(rec.YAML, in.Policy)},
+			Notes: policyNotes(cur, next), Diff: lineDiff(rec.YAML, in.Policy), Authors: authors, PullRequests: prs},
 	}
 	poll := newToken(32)
 	r.PollHash = digest(poll)
@@ -299,6 +341,11 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 			return refuse(403, "cannot tell who proposed this change, so nobody may approve it")
 		case same:
 			return refuse(403, "%s started the run that proposed this change and may not approve it", d.Approver)
+		}
+		if a, ok := wrote(who, r.Policy.Authors); ok {
+			return refuse(403, "%s wrote part of this change (as GitHub user %s) and may not approve it", d.Approver, a.Login)
+		}
+		switch {
 		case r.Approved(d.Approver):
 			return refuse(409, "%s has already approved", d.Approver)
 		}

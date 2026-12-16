@@ -237,6 +237,7 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 			return nil, err
 		}
 		svc.Teams = app
+		svc.Authors = app
 	}
 	n := &broker.Notifier{Config: cfg.Notify, Log: log, ApproveURL: svc.ApproveURL}
 	svc.Notify = n.Send

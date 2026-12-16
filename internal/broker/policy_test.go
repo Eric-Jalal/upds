@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eric-Jalal/upds/internal/github"
 	"github.com/Eric-Jalal/upds/internal/totp"
 )
 
@@ -548,5 +550,60 @@ func TestPolicySweepAfterLaterVersion(t *testing.T) {
 		if _, err := getJSON(ctx, f.svc.Store, policyVersionKey(v), &rec); err != nil || rec.Version != v {
 			t.Fatalf("history version %d: %v", v, err)
 		}
+	}
+}
+
+type fakeAuthors struct {
+	authors []github.Author
+	prs     []int
+	err     error
+	calls   int
+}
+
+func (f *fakeAuthors) ChangeAuthors(_ context.Context, repo, sha string) ([]github.Author, []int, error) {
+	f.calls++
+	return f.authors, f.prs, f.err
+}
+
+// Review finding 3 of #2: someone who wrote a change that another person merged cannot approve it.
+func TestPolicyAuthorsMayNotApprove(t *testing.T) {
+	appConfig := storeConfig + "github: {app_id: \"1\", installation_id: 2, client_id: Iv1.test, actions_issuer: ISSUER}\n"
+	f := newFixture(t, appConfig)
+	if _, err := SetPolicy(t.Context(), f.svc.Store, []byte(testPolicy), "first", f.now, true); err != nil {
+		t.Fatal(err)
+	}
+	look := &fakeAuthors{authors: []github.Author{{Login: "Alice-GH", ID: 11}}, prs: []int{12}}
+	f.svc.Authors = look
+	r := f.propose(t, testPolicy+"# alice wrote this, dave merged it\n", nil)
+	if len(r.Policy.Authors) != 1 || r.Policy.PullRequests[0] != 12 {
+		t.Fatalf("%+v", r.Policy)
+	}
+	if _, err := approve(f, r, "alice"); status(err) != 403 || !strings.Contains(err.Error(), "wrote part of this change") {
+		t.Fatalf("author approving: %v", err)
+	}
+	resp, err := http.Get(newServerURL(t, f) + "/r/" + r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := readAll(t, resp); !strings.Contains(page, "Alice-GH in pull request #12") {
+		t.Fatalf("page does not name the author:\n%s", page)
+	}
+	approve(f, r, "bob")
+	if r, _ = approve(f, r, "carol"); r.Status != StatusApplied {
+		t.Fatalf("%+v", r)
+	}
+	// Without the lookup the rule cannot hold: the proposal is refused, not taken without it.
+	look.err = errors.New("Resource not accessible by integration")
+	if _, _, err := f.svc.Propose(t.Context(), f.proposerToken(nil), ProposeInput{Policy: testPolicy + "# two\n"}); status(err) != 503 {
+		t.Fatalf("lookup failed: %v", err)
+	}
+	// A run from another CI system is not looked up on GitHub.
+	g := newFixture(t, strings.Replace(appConfig, "actions_issuer: ISSUER", "actions_issuer: https://ghe.example/_services/token", 1))
+	SetPolicy(t.Context(), g.svc.Store, []byte(testPolicy), "first", g.now, true)
+	other := &fakeAuthors{}
+	g.svc.Authors = other
+	g.propose(t, testPolicy+"# from elsewhere\n", nil)
+	if other.calls != 0 {
+		t.Fatal("looked up authors for a run from another GitHub")
 	}
 }
