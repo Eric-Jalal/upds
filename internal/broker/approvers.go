@@ -28,9 +28,11 @@ type Approver struct {
 	Credentials []webauthn.Credential `json:"credentials,omitempty"`
 	// TOTPSecret is sealed with the broker key; TOTPLast is the last accepted step, so a code
 	// works once.
-	TOTPSecret  string    `json:"totp_secret,omitempty"`
-	TOTPLast    uint64    `json:"totp_last,omitempty"`
+	TOTPSecret string `json:"totp_secret,omitempty"`
+	TOTPLast   uint64 `json:"totp_last,omitempty"`
+	// Wrong codes in the current hour, across requests; too many lock the approver's codes.
 	Failures    int       `json:"failures,omitempty"`
+	FailWindow  time.Time `json:"fail_window,omitzero"`
 	LockedUntil time.Time `json:"locked_until,omitzero"`
 	Updated     time.Time `json:"updated"`
 }
@@ -47,10 +49,13 @@ func (a *Approver) WebAuthnDisplayName() string { return a.Name }
 // WebAuthnCredentials implements webauthn.User.
 func (a *Approver) WebAuthnCredentials() []webauthn.Credential { return a.Credentials }
 
-// maxFailures one-time code failures lock an approver's codes for lockFor.
+// Wrong one-time codes: maxPerRequest on one request stop codes for that approver on that
+// request (the passkey still works); maxPerHour across requests lock the approver's codes for
+// lockFor. Both need a pending request's link, so a stranger cannot trigger them at will.
 const (
-	maxFailures = 5
-	lockFor     = 15 * time.Minute
+	maxPerRequest = 5
+	maxPerHour    = 10
+	lockFor       = time.Hour
 )
 
 func approverKey(name string) string { return "approvers/" + name + ".json" }
@@ -211,6 +216,8 @@ func (k *Keys) ParseEnrollToken(token string, now time.Time) (*Enrollment, error
 	return &e, nil
 }
 
+var errWrongCode = refuse(403, "wrong or already used code")
+
 // checkCode verifies an approver's one-time code, counting failures and locking after too many.
 func checkCode(ctx context.Context, s Store, keys *Keys, name, code string, now time.Time) error {
 	var verr error
@@ -230,16 +237,18 @@ func checkCode(ctx context.Context, s Store, keys *Keys, name, code string, now 
 		}
 		counter, ok := totp.Verify(secret, code, now, a.TOTPLast)
 		if !ok {
+			if now.Sub(a.FailWindow) > time.Hour {
+				a.FailWindow, a.Failures = now, 0
+			}
 			a.Failures++
-			if a.Failures >= maxFailures {
+			if a.Failures >= maxPerHour {
 				a.LockedUntil = now.Add(lockFor)
 				a.Failures = 0
 			}
-			verr = refuse(403, "wrong or already used code")
+			verr = errWrongCode
 			return nil
 		}
 		a.TOTPLast = counter
-		a.Failures = 0
 		return nil
 	})
 	if err != nil {

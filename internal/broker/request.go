@@ -80,6 +80,8 @@ type Request struct {
 	Error       string           `json:"error,omitempty"`
 	PollHash    string           `json:"poll_hash"`
 	Previous    string           `json:"previous,omitempty"` // the job's earlier request that may hold a grant
+	// CodeFailures counts wrong one-time codes per approver on this request.
+	CodeFailures map[string]int `json:"code_failures,omitempty"`
 	// Slot is the target's grant slot this request's grant uses.
 	Slot int `json:"slot,omitempty"`
 	// EndRequested records that the run ended while the grant was being made.

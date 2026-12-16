@@ -293,6 +293,18 @@ func TestCodeEnrollApproveAndLock(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
+	// A stranger posting codes for a request that does not exist counts nothing.
+	vals := url.Values{"approver": {"bob"}, "code": {"000000"}, "decision": {"approve"}, "hash": {"x"}}
+	for i := 0; i < 20; i++ {
+		req, _ := http.NewRequest("POST", c.base+"/r/aaaaaaaaaaaaaaaaaaaaaaaaaa/code", strings.NewReader(vals.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", origin)
+		resp, _ := http.DefaultClient.Do(req)
+		resp.Body.Close()
+	}
+	if a, _ := loadApprover(t.Context(), f.svc.Store, "bob"); a.Failures != 0 || !a.LockedUntil.IsZero() {
+		t.Fatalf("codes for a missing request were counted: %+v", a)
+	}
 	// The code used for enrollment cannot approve.
 	if got := form(now); got != 403 {
 		t.Fatalf("enrollment code reused: %d", got)
@@ -303,15 +315,15 @@ func TestCodeEnrollApproveAndLock(t *testing.T) {
 	f.now = f.now.Add(30 * time.Second)
 	next, _ := totp.Code(secret, totp.Counter(f.now))
 	if got := form(next); got != 429 {
-		t.Fatalf("five wrong codes should lock: %d", got)
+		t.Fatalf("five wrong codes on one request should stop codes on it: %d", got)
 	}
-	f.now = f.now.Add(16 * time.Minute)
+	// Another request is not affected: the approver is not locked out.
+	_, created2 := c.do("POST", "/api/v1/requests", "", f.token(map[string]any{"actor": "carol", "run_id": "2"}), in)
+	id = created2["id"].(string)
 	r, _ = f.svc.Get(t.Context(), id)
-	f.svc.Config.ApprovalWindow = Duration(time.Hour)
-	later, _ := totp.Code(secret, totp.Counter(f.now))
-	if got := form(later); got != 303 {
+	if got := form(next); got != 303 {
 		got2, _ := f.svc.Get(t.Context(), id)
-		t.Fatalf("valid code after the lock: %d (%s %s)", got, got2.Status, got2.Error)
+		t.Fatalf("valid code on another request: %d (%s %s)", got, got2.Status, got2.Error)
 	}
 	if r, _ = f.svc.Get(t.Context(), id); r.Status != StatusGranted || r.Approvals[0].Method != "totp" {
 		t.Fatalf("%+v", r)

@@ -452,20 +452,43 @@ func (s *Server) approveCode(w http.ResponseWriter, r *http.Request) {
 		s.renderPage(w, r, id, 400, "choose approve or deny")
 		return
 	}
-	known := false
-	for _, a := range s.Svc.Config.Approvers {
-		known = known || a.Name == name
+	// Everything that needs no secret is checked first, so a code is looked at (and a wrong one
+	// counted) only for a pending request this approver may decide.
+	req, err := s.Svc.Get(r.Context(), id)
+	if err != nil {
+		s.message(w, 404, "Not found", "There is no such request.")
+		return
 	}
-	if !known {
-		s.renderPage(w, r, id, 403, "unknown approver")
+	t := s.Svc.Config.Target(req.Target)
+	switch {
+	case req.Status != StatusPending:
+		s.renderPage(w, r, id, 409, "this request is "+req.Status)
+		return
+	case t == nil || !t.MayApprove(name):
+		s.renderPage(w, r, id, 403, "this approver may not decide on this request")
+		return
+	case req.Approved(name):
+		s.renderPage(w, r, id, 409, name+" has already approved")
+		return
+	case req.CodeFailures[name] >= maxPerRequest:
+		s.renderPage(w, r, id, 429, "too many wrong codes for "+name+" on this request; use the passkey")
 		return
 	}
 	if err := checkCode(r.Context(), s.Svc.Store, s.Keys, name, code, s.Svc.now()); err != nil {
+		if errors.Is(err, errWrongCode) {
+			update(r.Context(), s.Svc.Store, "requests/"+id+".json", func(x *Request) error {
+				if x.CodeFailures == nil {
+					x.CodeFailures = map[string]int{}
+				}
+				x.CodeFailures[name]++
+				return nil
+			})
+		}
 		s.Svc.Log.Warn("code refused", "event", "approval.refused", "request", id, "approver", name, "reason", err.Error())
 		s.renderPage(w, r, id, statusOf(err), err.Error())
 		return
 	}
-	_, err := s.Svc.Decide(r.Context(), id, Decision{Approver: name, Method: "totp", At: s.Svc.now()}, decision == "approve", hash)
+	_, err = s.Svc.Decide(r.Context(), id, Decision{Approver: name, Method: "totp", At: s.Svc.now()}, decision == "approve", hash)
 	if err != nil {
 		s.renderPage(w, r, id, statusOf(err), err.Error())
 		return
