@@ -1,0 +1,59 @@
+# The provider's own declaration of what managing an updsdemo_topic needs. It ships inside the
+# provider binary (upds bundle upds -o internal/provider/upds.bundle) and is versioned with the
+# code that makes the calls.
+upds: "1.1"
+resource: other/demo/topic
+platform: other
+permission_model: other
+aliases:
+  terraform: [updsdemo_topic]
+  opentofu: [updsdemo_topic]
+provider:
+  name: updsdemo
+  iac: terraform
+  source: registry.terraform.io/example/updsdemo
+  versions: ">= 0.1.0"
+lifecycle:
+  # A new name is a new topic: Terraform deletes the old one and creates the new one.
+  replace_triggers: [name]
+actions:
+  create:
+    operations:
+      - call: POST /v1/topics
+        purpose: create the topic
+        permissions: [demo.topics.create]
+      - call: POST /v1/topics (labels)
+        purpose: the service checks label rights when a topic is created with labels
+        permissions: [demo.topics.update]
+        when: {attr: labels, op: exists}
+      - call: PUT /v1/topics/{name}/iam
+        purpose: say who may publish
+        permissions: [demo.topics.setIamPolicy]
+        when: {attr: publishers, op: exists}
+  read:
+    operations:
+      - call: GET /v1/topics/{name}
+        purpose: refresh the topic
+        permissions: [demo.topics.get]
+  update:
+    operations:
+      - call: PATCH /v1/topics/{name}
+        purpose: change the labels
+        permissions: [demo.topics.update]
+        when: {attr: labels, op: changed}
+      - call: PUT /v1/topics/{name}/iam
+        purpose: change who may publish
+        permissions: [demo.topics.setIamPolicy]
+        when: {attr: publishers, op: changed}
+  delete:
+    operations:
+      - call: DELETE /v1/topics/{name}
+        purpose: delete the topic
+        permissions: [demo.topics.delete]
+        destructive: true
+risk:
+  sensitive_permissions: [demo.topics.setIamPolicy]
+provenance:
+  method: vendor-declared
+  sources: [internal/provider/topic.go]
+  notes: Written by the provider's authors next to the code; CI runs upds verify against the debug log of the acceptance tests.

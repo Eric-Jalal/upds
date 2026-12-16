@@ -76,3 +76,30 @@ func TestUsagesRankRiskFirst(t *testing.T) {
 		t.Errorf("first usage should be a risky permission (iam:PassRole is in the plan), got %s", us[0].Permission)
 	}
 }
+
+func TestReadsKeepsConditionalReads(t *testing.T) {
+	reg, err := registry.Load(registry.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Reads("terraform", []string{"google_pubsub_topic", "no_such_type"}, []string{"google_client_config", "google_storage_bucket"}, reg)
+	if len(rep.UndeclaredData) != 1 || rep.UndeclaredData[0] != "google_client_config" {
+		t.Fatalf("undeclared data sources: %v", rep.UndeclaredData)
+	}
+	if len(rep.Missing) != 1 || rep.Missing[0].Type != "no_such_type" {
+		t.Fatalf("missing: %+v", rep.Missing)
+	}
+	perms := rep.Permissions(false)["gcp"]
+	found := false
+	for _, p := range perms {
+		if p == "pubsub.topics.get" {
+			found = true
+		}
+		if !IsReadPermission("gcp", p) {
+			t.Errorf("plan-time read derivation produced a write permission: %s", p)
+		}
+	}
+	if !found {
+		t.Fatalf("pubsub.topics.get not derived: %v", perms)
+	}
+}

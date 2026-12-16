@@ -52,6 +52,9 @@ type Report struct {
 	Gaps     []Gap     `json:"incomplete_manifests,omitempty"`
 	Replaced []string  `json:"replacements,omitempty"`
 	Changes  []Change  `json:"changes"`
+	// UndeclaredData are data sources with no declaration. Many make no calls at all; one that
+	// does fails the plan for lack of permission, so they never widen a grant.
+	UndeclaredData []string `json:"data_sources_without_declaration,omitempty"`
 }
 
 // Change summarises one planned resource.
@@ -276,7 +279,7 @@ func IsReadPermission(platform, permission string) bool {
 		_, verb, _ = strings.Cut(permission, ":")
 		return verb == "get" || verb == "list" || verb == "watch"
 	default:
-		return false
+		verb = permission[strings.LastIndexAny(permission, ".:/")+1:]
 	}
 	lower := strings.ToLower(verb)
 	if strings.HasSuffix(lower, "iampolicy") && strings.HasPrefix(lower, "set") {
@@ -326,4 +329,47 @@ func dedupe(in []string) []string {
 		}
 	}
 	return out
+}
+
+// Reads derives what reading resources of these types needs: the refresh reads Terraform makes
+// during a plan. It is used before a plan exists, so every condition counts as undecidable and
+// every conditional read is kept. A data source is read like the managed resource of the same
+// type name; one with no declaration is listed apart, not as a missing resource.
+func Reads(tool string, types, dataTypes []string, reg *registry.Registry) *Report {
+	rep := &Report{Tool: tool}
+	managed := map[string]bool{}
+	for _, typ := range types {
+		managed[typ] = true
+	}
+	for _, typ := range dataTypes {
+		if managed[typ] {
+			continue
+		}
+		if reg.Lookup(tool, typ) == nil {
+			rep.UndeclaredData = append(rep.UndeclaredData, typ)
+			continue
+		}
+		types = append(types, typ)
+	}
+	for _, typ := range types {
+		address := typ + " (every instance)"
+		rep.Changes = append(rep.Changes, Change{Address: address, Type: typ, Actions: []string{"read"}})
+		m := reg.Lookup(tool, typ)
+		if m == nil {
+			rep.Missing = append(rep.Missing, Missing{Address: address, Type: typ, Actions: []string{"read"}})
+			continue
+		}
+		if len(m.Gaps) > 0 {
+			rep.Gaps = append(rep.Gaps, Gap{Address: address, Type: typ, Gaps: m.Gaps})
+		}
+		ch := &plan.Change{Address: address, Type: typ, Actions: []string{manifest.ActionRead}}
+		for _, op := range m.Operations(manifest.ActionRead) {
+			result := cond.Yes
+			if op.When != nil {
+				result = cond.Unknown
+			}
+			rep.Records = append(rep.Records, record(ch, m, manifest.ActionRead, op, result))
+		}
+	}
+	return rep
 }

@@ -1,0 +1,36 @@
+# Configuration of the broker, stored in Secret Manager as upds-broker-config:
+#   gcloud secrets versions add upds-broker-config --data-file=broker.yaml
+public_url: https://upds-broker-REPLACE.a.run.app
+store: gs://REPLACE-PROJECT-upds-broker
+approval_window: 30m
+
+issuers:
+  - issuer: https://token.actions.githubusercontent.com
+
+approvers:
+  - name: alex        # enroll with: upds-broker enroll-link --approver alex
+    login: alex-gh    # GitHub login, to keep people from approving their own runs
+  - name: sam
+    login: sam-gh
+
+targets:
+  - name: prod
+    platform: gcp
+    gcp:
+      project: REPLACE-PROJECT
+      member: serviceAccount:terraform-apply@REPLACE-PROJECT.iam.gserviceaccount.com
+    claims:
+      repository: acme/infra
+      ref: refs/heads/main
+      workflow_ref: acme/infra/.github/workflows/deploy.yml@refs/heads/main
+    ttl: 30m
+    max_ttl: 1h
+    # The state bucket is read and written by every apply.
+    extra: [storage.objects.get, storage.objects.create, storage.objects.delete, storage.objects.list]
+    approvals: 1
+    approvals_risky: 2       # a plan that edits IAM or acts as another identity needs two people
+    distinct_approver: true  # whoever started the run cannot approve it
+    fail_closed: true        # refuse plans with resources upds knows nothing about
+
+notify:
+  ntfy: [https://ntfy.sh/REPLACE-WITH-A-LONG-RANDOM-TOPIC]

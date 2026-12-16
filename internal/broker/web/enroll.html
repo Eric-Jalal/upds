@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>upds · enroll {{.E.Approver}}</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<main data-enroll="{{.Token}}" data-method="{{.E.Method}}">
+  <p class="eyebrow">upds approvals · {{.Host}}</p>
+  {{if eq .E.Method "passkey"}}
+  <h1>Add a passkey for {{.E.Approver}}</h1>
+  <p>Do this on the phone you will approve with. The passkey stays on the phone; the broker keeps only its public key. Approving then takes Face ID, a fingerprint or the phone's PIN.</p>
+  <button class="approve" id="enroll-passkey">Create passkey</button>
+  {{else}}
+  <h1>Add a one-time code for {{.E.Approver}}</h1>
+  <p>For approving where a passkey cannot be used. Codes are weaker than a passkey: anyone who sees a code can use it within its 30 seconds.</p>
+  <button class="approve" id="enroll-totp">Show the secret</button>
+  <div id="totp-step" hidden>
+    <p><a id="totp-link" href="#">Add to the authenticator app</a>, or type this secret into it:</p>
+    <p><code id="totp-secret" class="secret"></code></p>
+    <form id="totp-confirm" class="code">
+      <label>Then type the code it shows
+        <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      </label>
+      <button class="approve">Confirm</button>
+    </form>
+  </div>
+  {{end}}
+  <p class="hint" id="enroll-msg" aria-live="polite"></p>
+  <footer>This link works once and expires at {{when .E.Expires}}.</footer>
+</main>
+</body>
+</html>

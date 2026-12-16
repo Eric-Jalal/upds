@@ -25,6 +25,9 @@ type Options struct {
 	NoCatalog bool     // skip the generated catalog
 	NoCurated bool     // skip the curated manifests
 	UserDirs  []string // extra manifest directories; they refine everything else
+	// Vendor holds declarations providers ship in their own binaries. They refine the catalog
+	// and the curated manifests; user directories refine them.
+	Vendor []*manifest.Manifest
 }
 
 // Load builds a registry.
@@ -59,6 +62,9 @@ func Load(opts Options) (*Registry, error) {
 			m.Origin = "manifests/" + m.Origin
 			r.add(m)
 		}
+	}
+	for _, m := range opts.Vendor {
+		r.add(m)
 	}
 	for _, dir := range opts.UserDirs {
 		ms, err := manifest.LoadDir(os.DirFS(dir), ".")
@@ -294,4 +300,21 @@ func CatalogInfo() map[string]string {
 		}
 	}
 	return out
+}
+
+// FromManifests builds a registry from manifests alone (a provider's own declarations), in order:
+// later manifests refine earlier ones.
+func FromManifests(ms []*manifest.Manifest) *Registry {
+	r := &Registry{byType: map[string]*manifest.Manifest{}}
+	for _, m := range ms {
+		r.add(m)
+	}
+	return r
+}
+
+// AddManifests refines the registry with more manifests, such as those a provider ships.
+func (r *Registry) AddManifests(ms []*manifest.Manifest) {
+	for _, m := range ms {
+		r.add(m)
+	}
 }

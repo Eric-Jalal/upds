@@ -1,0 +1,13 @@
+# The upds approval broker. Build: docker build -f Dockerfile.broker -t upds-broker .
+FROM golang:1.26 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /upds-broker ./cmd/upds-broker
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /upds-broker /upds-broker
+USER nonroot
+# The configuration is mounted at /etc/upds/broker.yaml; UPDS_BROKER_KEY comes from a secret.
+ENTRYPOINT ["/upds-broker", "serve", "--config", "/etc/upds/broker.yaml"]

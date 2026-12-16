@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Eric-Jalal/upds/internal/broker"
+	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/internal/oidc"
+	"github.com/Eric-Jalal/upds/internal/oidc/oidctest"
+	"github.com/Eric-Jalal/upds/internal/registry"
+	"github.com/Eric-Jalal/upds/internal/totp"
+)
+
+type memGranter struct {
+	mu      sync.Mutex
+	granted int
+	revoked int
+}
+
+func (g *memGranter) Grant(_ context.Context, t *broker.Target, r *broker.Request) (*grant.Record, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.granted++
+	return &grant.Record{ID: "g1", Platform: "gcp", Project: "my-project", Member: r.Grantee, Permissions: r.Permissions,
+		Created: time.Now(), Expires: time.Now().Add(30 * time.Minute)}, nil
+}
+
+func (g *memGranter) Revoke(context.Context, *broker.Target, *grant.Record) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.revoked++
+	return nil
+}
+
+type loop struct {
+	t       *testing.T
+	ts      *httptest.Server
+	svc     *broker.Service
+	granter *memGranter
+	secret  string
+	offset  atomic.Int64 // the broker's clock runs ahead by this many seconds
+}
+
+func (l *loop) now() time.Time { return time.Now().Add(time.Duration(l.offset.Load()) * time.Second) }
+
+// newLoop runs a broker, an OIDC issuer and a GitHub-like token endpoint, and enrolls a one-time
+// code for approver bob.
+func newLoop(t *testing.T) *loop {
+	is, err := oidctest.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(is.Server.Close)
+	ts := httptest.NewServer(nil)
+	t.Cleanup(ts.Close)
+	// Passkeys need a domain, not an address: reach the broker as localhost.
+	ts.URL = strings.Replace(ts.URL, "127.0.0.1", "localhost", 1)
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer request-token" {
+			http.Error(w, "no", 401)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"value": is.Token(r.URL.Query().Get("audience"),
+			map[string]any{"repository": "acme/infra", "ref": "refs/heads/main", "run_id": "99", "actor": "carol", "sub": "repo:acme/infra:ref:refs/heads/main"})})
+	}))
+	t.Cleanup(tokens.Close)
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", tokens.URL+"/token?api-version=2.0")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token")
+	t.Setenv("GITHUB_ACTIONS", "")
+
+	cfg, err := broker.ParseConfig([]byte(`
+public_url: ` + ts.URL + `
+store: memory
+issuers: [{issuer: ` + is.URL() + `}]
+approvers: [{name: bob}]
+targets:
+  - name: prod
+    platform: gcp
+    gcp: {project: my-project, member: "serviceAccount:apply@my-project.iam.gserviceaccount.com"}
+    claims: {repository: acme/infra}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := registry.Load(registry.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &loop{t: t, ts: ts, granter: &memGranter{}}
+	l.svc = &broker.Service{Config: cfg, Store: broker.NewMemory(), Registry: reg, Granter: l.granter,
+		Verifiers: oidc.Set{is.URL(): {Issuer: is.URL(), Audience: ts.URL, AllowHTTP: true}},
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)), Now: l.now}
+	keys, _ := broker.NewKeys("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	srv, err := broker.NewServer(l.svc, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.Config.Handler = srv.Handler()
+
+	tok := keys.EnrollToken(broker.Enrollment{Approver: "bob", Method: "totp", Expires: time.Now().Add(time.Minute), Nonce: broker.NewNonce()})
+	var begin map[string]string
+	l.post("/enroll/begin", map[string]string{"token": tok}, &begin)
+	l.secret = begin["secret"]
+	code, _ := totp.Code(l.secret, totp.Counter(l.now()))
+	l.post("/enroll/finish?session="+begin["session"], map[string]string{"code": code}, nil)
+	return l
+}
+
+func (l *loop) post(path string, body, into any) {
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest("POST", l.ts.URL+path, bytes.NewReader(b))
+	req.Header.Set("Origin", l.ts.URL)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		l.t.Fatalf("%s: %v %v", path, err, resp)
+	}
+	defer resp.Body.Close()
+	if into != nil {
+		json.NewDecoder(resp.Body).Decode(into)
+	}
+}
+
+// decide waits for the pipeline's request and answers it with the next one-time code. If the
+// pipeline's command ends first, its error is the failure.
+func (l *loop) decide(decision string, done chan error) {
+	ctx := context.Background()
+	var id string
+	for deadline := time.Now().Add(time.Minute); id == "" && time.Now().Before(deadline); {
+		select {
+		case err := <-done:
+			l.t.Fatalf("upds request ended before asking: %v", err)
+		default:
+		}
+		keys, _ := l.svc.Store.List(ctx, "open/")
+		for _, k := range keys {
+			if r, err := l.svc.Get(ctx, strings.TrimPrefix(k, "open/")); err == nil && r.Status == broker.StatusPending {
+				id = r.ID
+			}
+		}
+		if id == "" {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if id == "" {
+		l.t.Fatal("the pipeline made no request within a minute")
+	}
+	r, err := l.svc.Get(ctx, id)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	// The enrollment used this step's code: move the broker's clock to the next step.
+	l.offset.Add(30)
+	code, _ := totp.Code(l.secret, totp.Counter(l.now()))
+	vals := url.Values{"approver": {"bob"}, "code": {code}, "decision": {decision}, "hash": {r.Hash}}
+	req, _ := http.NewRequest("POST", l.ts.URL+"/r/"+id+"/code", strings.NewReader(vals.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", l.ts.URL)
+	cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := cl.Do(req)
+	if err != nil || resp.StatusCode != http.StatusSeeOther {
+		l.t.Errorf("code decision: %v %v", err, resp)
+	}
+}
+
+func TestRequestApproveDone(t *testing.T) {
+	l := newLoop(t)
+	dir := t.TempDir()
+	rec := filepath.Join(dir, "req.json")
+	planFile := filepath.Join(dir, "tf.plan")
+	os.WriteFile(planFile, []byte("a saved plan"), 0o600)
+	var out bytes.Buffer
+	// The plan phase first, recorded in the same file, so the apply request chains to it.
+	planDone := make(chan error, 1)
+	go func() {
+		planDone <- cmdRequest([]string{"--phase", "plan", "--types-from", "../../examples/gcp-app", "--broker", l.ts.URL,
+			"--target", "prod", "--wait", "2m", "--wait-iam", "0", "-o", rec}, &out)
+	}()
+	l.decide("approve", planDone)
+	if err := <-planDone; err != nil {
+		t.Fatalf("plan phase: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--broker", l.ts.URL, "--target", "prod",
+			"--plan-file", planFile, "--wait", "2m", "--wait-iam", "0", "-o", rec}, &out)
+	}()
+	l.decide("approve", done)
+	if err := <-done; err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "approve on your phone: "+l.ts.URL+"/r/") || !strings.Contains(out.String(), "approved by bob (totp)") || !strings.Contains(out.String(), "granted") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+	out.Reset()
+	if err := cmdDone([]string{"--record", rec}, &out); err != nil || !strings.Contains(out.String(), "is revoked") {
+		t.Fatalf("done: %v %s", err, out.String())
+	}
+	// Two grants (plan reads, then the apply); the plan's was revoked when the apply's was made,
+	// the apply's at done.
+	if l.granter.granted != 2 || l.granter.revoked != 2 {
+		t.Fatalf("granted %d revoked %d", l.granter.granted, l.granter.revoked)
+	}
+}
+
+func TestRequestDenied(t *testing.T) {
+	l := newLoop(t)
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRequest([]string{"--phase", "plan", "--types-from", "../../examples/gcp-app", "--broker", l.ts.URL, "--target", "prod",
+			"--wait", "2m", "-o", filepath.Join(t.TempDir(), "r.json")}, &out)
+	}()
+	l.decide("deny", done)
+	err := <-done
+	var ec exitCode
+	if !errors.As(err, &ec) || ec.code != exitDenied || !strings.Contains(ec.msg, "bob") {
+		t.Fatalf("want exit %d naming bob, got %v\n%s", exitDenied, err, out.String())
+	}
+	if l.granter.granted != 0 {
+		t.Fatal("granted after a denial")
+	}
+}

@@ -1,0 +1,44 @@
+upds: "1.1"
+resource: other/demo/topic
+platform: other
+permission_model: other
+aliases:
+  terraform: [updsdemo_topic]
+provider:
+  name: updsdemo
+  iac: terraform
+  source: registry.terraform.io/example/updsdemo
+  versions: ">= 0.1.0"
+lifecycle:
+  replace_triggers: [name]
+actions:
+  create:
+    operations:
+      - call: demo.topics.insert
+        purpose: create the topic
+        permissions: [demo.topics.create]
+      - call: demo.topics.setLabels
+        purpose: label the topic
+        permissions: [demo.topics.update]
+        when: {attr: labels, op: exists}
+  read:
+    operations:
+      - call: demo.topics.get
+        permissions: [demo.topics.get]
+  update:
+    operations:
+      - call: demo.topics.setLabels
+        purpose: change the labels
+        permissions: [demo.topics.update]
+        when: {attr: labels, op: changed}
+      - call: demo.topics.setIamPolicy
+        purpose: change who may publish
+        permissions: [demo.topics.setIamPolicy]
+        when: {attr: publishers, op: changed}
+  delete:
+    operations:
+      - call: demo.topics.delete
+        permissions: [demo.topics.delete]
+provenance:
+  method: vendor-declared
+  sources: [internal/provider/topic.go]

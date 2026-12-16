@@ -5,7 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/Eric-Jalal/upds/internal/policy"
 	"github.com/Eric-Jalal/upds/internal/registry"
 	"github.com/Eric-Jalal/upds/internal/report"
+	"github.com/Eric-Jalal/upds/sdk"
 	"gopkg.in/yaml.v3"
 )
 
@@ -29,6 +32,8 @@ func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 type common struct {
 	tool        string
 	manifests   listFlag
+	providers   listFlag
+	noVendor    bool
 	changesOnly bool
 	noCatalog   bool
 }
@@ -38,6 +43,45 @@ func (c *common) register(fs *flag.FlagSet) {
 	fs.Var(&c.manifests, "manifests", "directory of extra UPDS manifests (repeatable); they refine the built-in ones")
 	fs.BoolVar(&c.changesOnly, "changes-only", false, "leave out the refresh reads of unchanged resources")
 	fs.BoolVar(&c.noCatalog, "no-catalog", false, "use only curated and --manifests declarations")
+	fs.Var(&c.providers, "providers", "directory of installed providers to read their own UPDS declarations from (default: .terraform/providers when present)")
+	fs.BoolVar(&c.noVendor, "no-provider-declarations", false, "ignore declarations shipped inside provider binaries")
+}
+
+// vendor reads the declarations providers ship in their binaries.
+func (c *common) vendor() ([]*manifest.Manifest, error) {
+	if c.noVendor {
+		return nil, nil
+	}
+	dirs := []string(c.providers)
+	if len(dirs) == 0 {
+		if st, err := os.Stat(".terraform/providers"); err == nil && st.IsDir() {
+			dirs = []string{".terraform/providers"}
+		}
+	}
+	var out []*manifest.Manifest
+	for _, dir := range dirs {
+		err := filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasPrefix(e.Name(), "terraform-provider-") {
+				return err
+			}
+			ms, err := sdk.FindFile(path)
+			if err != nil {
+				return err
+			}
+			if len(ms) > 0 {
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
+			}
+			for _, m := range ms {
+				m.Origin = "provider:" + e.Name()
+			}
+			out = append(out, ms...)
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("providers in %s: %w", dir, err)
+		}
+	}
+	return out, nil
 }
 
 // derive reads the plan and derives the report.
@@ -54,7 +98,11 @@ func (c *common) derive(planPath string) (*derive.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	reg, err := registry.Load(registry.Options{NoCatalog: c.noCatalog, UserDirs: c.manifests})
+	vendor, err := c.vendor()
+	if err != nil {
+		return nil, err
+	}
+	reg, err := registry.Load(registry.Options{NoCatalog: c.noCatalog, UserDirs: c.manifests, Vendor: vendor})
 	if err != nil {
 		return nil, err
 	}
@@ -437,5 +485,24 @@ func cmdValidate(args []string, stdout io.Writer) error {
 	if bad > 0 {
 		return exitCode{1, ""}
 	}
+	return nil
+}
+
+// cmdBundle packs a provider's manifests into the bundle it embeds in its binary.
+func cmdBundle(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("bundle", flag.ContinueOnError)
+	out := fs.String("o", "upds.bundle", "output file, embedded by the provider with go:embed")
+	pos, err := parseArgs(fs, args)
+	if err != nil || len(pos) != 1 {
+		return exitCode{exitUsage, "bundle: upds bundle <manifest dir> [-o upds.bundle]"}
+	}
+	b, err := sdk.Pack(os.DirFS(pos[0]), ".")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, b, 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "wrote %s (%d bytes)\n", *out, len(b))
 	return nil
 }
