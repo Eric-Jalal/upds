@@ -62,26 +62,28 @@ type Request struct {
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
 	Tool       string `json:"tool"`
 
-	Changes     []derive.Change   `json:"changes"`
-	Usages      []derive.Usage    `json:"usages"`
-	Permissions []string          `json:"permissions"` // exactly what is granted, sorted
-	Extra       []string          `json:"extra,omitempty"`
-	Elsewhere   map[string]int    `json:"other_platforms,omitempty"` // permissions on platforms this target does not grant
-	Missing     []derive.Missing  `json:"missing_manifests,omitempty"`
-	Gaps        []derive.Gap      `json:"incomplete_manifests,omitempty"`
-	Destructive []string          `json:"destructive,omitempty"`
-	Counts      map[string]int    `json:"counts"`
-	Risky       int               `json:"risky"`
-	Hash        string            `json:"hash"`
-	Needed      int               `json:"approvals_needed"`
-	Approvals   []Decision        `json:"approvals,omitempty"`
-	Denial      *Decision         `json:"denial,omitempty"`
-	Grant       *grant.Record     `json:"grant,omitempty"`
-	Error       string            `json:"error,omitempty"`
-	PollHash    string            `json:"poll_hash"`
-	Previous    string            `json:"previous,omitempty"` // earlier request of the same run
-	Events      []Event           `json:"events,omitempty"`
-	Meta        map[string]string `json:"meta,omitempty"`
+	Changes     []derive.Change  `json:"changes"`
+	Usages      []derive.Usage   `json:"usages"`
+	Permissions []string         `json:"permissions"` // exactly what is granted, sorted
+	Extra       []string         `json:"extra,omitempty"`
+	Elsewhere   map[string]int   `json:"other_platforms,omitempty"` // permissions on platforms this target does not grant
+	Missing     []derive.Missing `json:"missing_manifests,omitempty"`
+	Gaps        []derive.Gap     `json:"incomplete_manifests,omitempty"`
+	Destructive []string         `json:"destructive,omitempty"`
+	Counts      map[string]int   `json:"counts"`
+	Risky       int              `json:"risky"`
+	Hash        string           `json:"hash"`
+	Needed      int              `json:"approvals_needed"`
+	Approvals   []Decision       `json:"approvals,omitempty"`
+	Denial      *Decision        `json:"denial,omitempty"`
+	Grant       *grant.Record    `json:"grant,omitempty"`
+	Error       string           `json:"error,omitempty"`
+	PollHash    string           `json:"poll_hash"`
+	Previous    string           `json:"previous,omitempty"` // the job's earlier request that may hold a grant
+	// EndRequested records that the run ended while the grant was being made.
+	EndRequested bool              `json:"end_requested,omitempty"`
+	Events       []Event           `json:"events,omitempty"`
+	Meta         map[string]string `json:"meta,omitempty"`
 }
 
 // Decision is an approver's yes or no.
@@ -154,23 +156,6 @@ func (r *Request) Actor() string {
 		}
 	}
 	return ""
-}
-
-// runKey identifies a run across its requests (plan phase, then apply), or "" if the token
-// does not say.
-func runKey(target string, run map[string]string) string {
-	id := ""
-	for _, k := range []string{"run_id", "pipeline_id", "build_id"} {
-		if run[k] != "" {
-			id = k + "=" + run[k]
-			break
-		}
-	}
-	if id == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(target + "\x00" + run["iss"] + "\x00" + run["sub"] + "\x00" + id))
-	return hex.EncodeToString(sum[:16])
 }
 
 // hashOf is the digest of everything an approval covers.

@@ -68,6 +68,15 @@ type CreateInput struct {
 	// Types are the resource and data source types to read, for the plan phase.
 	Types []string `json:"types,omitempty"`
 	TTL   string   `json:"ttl,omitempty"`
+	// Previous is the job's earlier request (the plan phase), proved by its poll token. Only a
+	// request proved this way is replaced; parallel jobs of one run never touch each other.
+	Previous *PreviousRequest `json:"previous,omitempty"`
+}
+
+// PreviousRequest names an earlier request of the same job.
+type PreviousRequest struct {
+	ID        string `json:"id"`
+	PollToken string `json:"poll_token"`
 }
 
 const maxTypes = 2000
@@ -111,7 +120,7 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	r.PollHash = digest(poll)
 	r.Hash = hashOf(r)
 	r.event(now, fmt.Sprintf("asked for %d permissions on %s", len(r.Permissions), r.Grantee))
-	if err := s.link(ctx, t, r); err != nil {
+	if err := s.link(ctx, in.Previous, r); err != nil {
 		return nil, "", err
 	}
 	if _, err := putJSON(ctx, s.Store, "requests/"+r.ID+".json", r, ""); err != nil {
@@ -303,49 +312,37 @@ func uniqueSorted(in []string) []string {
 	return out
 }
 
-// link records the request as its run's latest, and supersedes an undecided earlier request of
-// the same run. A granted earlier request is revoked when this one is granted.
-func (s *Service) link(ctx context.Context, t *Target, r *Request) error {
-	key := runKey(t.Name, r.Run)
-	if key == "" {
+// link chains the request to the same job's earlier one, which the pipeline proves with that
+// request's poll token. An undecided earlier request is superseded; a granted one is revoked
+// when this one is granted. A record left from another run or target is ignored.
+func (s *Service) link(ctx context.Context, prev *PreviousRequest, r *Request) error {
+	if prev == nil || prev.ID == "" {
 		return nil
 	}
-	for attempt := 0; attempt < 8; attempt++ {
-		var prev struct {
-			ID string `json:"id"`
-		}
-		ver, err := getJSON(ctx, s.Store, "runs/"+key+".json", &prev)
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if _, err := putJSON(ctx, s.Store, "runs/"+key+".json", map[string]string{"id": r.ID}, ver); errors.Is(err, ErrConflict) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if prev.ID == "" {
-			return nil
-		}
-		// Point at the run's request that may hold a grant: the previous one if it was granted,
-		// otherwise whatever that one pointed at, so a chain of retries still reaches it.
-		p, err := update(ctx, s.Store, "requests/"+prev.ID+".json", func(p *Request) error {
-			if p.Status == StatusPending {
-				p.end(s.now(), StatusSuperseded, "superseded by "+r.ID)
-			}
-			return nil
-		})
-		switch {
-		case errors.Is(err, ErrNotFound):
-		case err != nil:
-			return err
-		case p.Status == StatusGranted || p.Status == StatusGranting:
-			r.Previous = p.ID
-		default:
-			r.Previous = p.Previous
-		}
+	p, err := s.ForPipeline(ctx, prev.ID, prev.PollToken)
+	if err != nil {
+		return nil // not this job's: nothing to link
+	}
+	if p.Target != r.Target || p.Run["iss"] != r.Run["iss"] || p.Run["sub"] != r.Run["sub"] || p.Run["run_id"]+p.Run["pipeline_id"] != r.Run["run_id"]+r.Run["pipeline_id"] {
 		return nil
 	}
-	return ErrConflict
+	p, err = update(ctx, s.Store, "requests/"+p.ID+".json", func(x *Request) error {
+		if x.Status == StatusPending {
+			x.end(s.now(), StatusSuperseded, "superseded by "+r.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	// Point at the job's request that may hold a grant: this one if granted, otherwise whatever
+	// it pointed at, so a chain of retries still reaches it.
+	if p.Status == StatusGranted || p.Status == StatusGranting {
+		r.Previous = p.ID
+	} else {
+		r.Previous = p.Previous
+	}
+	return nil
 }
 
 // Get returns a request.
@@ -444,8 +441,13 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 	s.Log.Info("decision", "event", "request.decision", "request", id, "approver", d.Approver, "method", d.Method,
 		"approve", approve, "status", r.Status)
 	if !grantNow {
-		if r.Status == StatusDenied && s.Notify != nil {
-			s.Notify(ctx, r, fmt.Sprintf("upds: %s denied the request of %s for %s.", d.Approver, r.Repository(), r.Target))
+		if r.Status == StatusDenied {
+			if err := s.endPrevious(ctx, r, "the job's later request was denied"); err != nil {
+				s.Log.Error("revoking the job's earlier grant", "event", "request.revoke_failed", "request", id, "error", err.Error())
+			}
+			if s.Notify != nil {
+				s.Notify(ctx, r, fmt.Sprintf("upds: %s denied the request of %s for %s.", d.Approver, r.Repository(), r.Target))
+			}
 		}
 		return r, nil
 	}
@@ -464,12 +466,28 @@ func (s *Service) loginOf(approver string) string {
 	return ""
 }
 
-// grant takes away the run's earlier grant, if any, then makes this one.
-func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, error) {
-	if r.Previous != "" {
-		if err := s.revokeRequest(ctx, r.Previous, "replaced by "+r.ID); err != nil {
-			return s.fail(ctx, r.ID, fmt.Errorf("revoking the run's earlier grant %s: %w", r.Previous, err))
+// endPrevious takes away the grants of the job's earlier requests.
+func (s *Service) endPrevious(ctx context.Context, r *Request, why string) error {
+	var errs []error
+	id := r.Previous
+	for hops := 0; id != "" && hops < 16; hops++ {
+		p, err := s.Get(ctx, id)
+		if err != nil {
+			errs = append(errs, err)
+			break
 		}
+		if err := s.revokeRequest(ctx, p.ID, why); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p.ID, err))
+		}
+		id = p.Previous
+	}
+	return errors.Join(errs...)
+}
+
+// grant takes away the job's earlier grants, if any, then makes this one.
+func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, error) {
+	if err := s.endPrevious(ctx, r, "replaced by "+r.ID); err != nil {
+		return s.fail(ctx, r.ID, fmt.Errorf("revoking the job's earlier grant: %w", err))
 	}
 	rec, err := s.Granter.Grant(ctx, t, r)
 	if err != nil {
@@ -489,40 +507,62 @@ func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, e
 		return nil, err
 	}
 	s.Log.Info("granted", "event", "request.granted", "request", r.ID, "grantee", r.Grantee, "permissions", len(rec.Permissions), "expires", rec.Expires)
+	if out.EndRequested {
+		// The run said it was done while the grant was being made: take it away at once.
+		if err := s.revokeRequest(ctx, r.ID, "the run ended while the grant was made"); err != nil {
+			return nil, err
+		}
+		return s.Get(ctx, r.ID)
+	}
 	return out, nil
 }
 
 func (s *Service) fail(ctx context.Context, id string, cause error) (*Request, error) {
 	s.Log.Error("grant failed", "event", "request.failed", "request", id, "error", cause.Error())
-	return update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+	r, err := update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
 		x.Error = cause.Error()
 		x.end(s.now(), StatusFailed, "grant failed: "+cause.Error())
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	if err := s.endPrevious(ctx, r, "the job's later request failed"); err != nil {
+		s.Log.Error("revoking the job's earlier grant", "event", "request.revoke_failed", "request", id, "error", err.Error())
+	}
+	return r, nil
 }
 
-// Done is called by the pipeline when its run is over: the grant is taken away, or an undecided
-// request withdrawn.
+// Done is called by the pipeline when its run is over: the request's grant and the grants of
+// the job's earlier requests are taken away, an undecided request is withdrawn, and a grant being
+// made right now is taken away as soon as it exists.
 func (s *Service) Done(ctx context.Context, id, poll string) (*Request, error) {
 	r, err := s.ForPipeline(ctx, id, poll)
 	if err != nil {
 		return nil, err
 	}
-	switch r.Status {
-	case StatusPending:
-		return update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
-			if x.Status == StatusPending {
-				x.end(s.now(), StatusWithdrawn, "withdrawn by the run")
-			}
-			return nil
-		})
-	case StatusGranted:
-		if err := s.revokeRequest(ctx, id, "the run is done"); err != nil {
-			return nil, err
+	r, err = update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+		switch x.Status {
+		case StatusPending:
+			x.end(s.now(), StatusWithdrawn, "withdrawn by the run")
+		case StatusGranting:
+			x.EndRequested = true
+			x.event(s.now(), "the run ended while the grant was being made")
 		}
-		return s.Get(ctx, id)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return r, nil
+	var errs []error
+	if r.Status == StatusGranted {
+		errs = append(errs, s.revokeRequest(ctx, id, "the run is done"))
+	}
+	errs = append(errs, s.endPrevious(ctx, r, "the run is done"))
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
 }
 
 // revokeRequest takes a request's grant away and records it.
@@ -586,6 +626,9 @@ func (s *Service) Sweep(ctx context.Context) error {
 				}
 				return nil
 			})
+			if err == nil {
+				err = s.endPrevious(ctx, r, "the job's later request expired")
+			}
 		case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
 			err = s.revokeRequest(ctx, id, "expired")
 		case r.Status == StatusGranting && now.Sub(r.Created) > time.Duration(s.Config.ApprovalWindow)+10*time.Minute:

@@ -147,9 +147,12 @@ func (l *loop) decide(decision string, done chan error) {
 		default:
 		}
 		keys, _ := l.svc.Store.List(ctx, "open/")
-		if len(keys) > 0 {
-			id = strings.TrimPrefix(keys[0], "open/")
-		} else {
+		for _, k := range keys {
+			if r, err := l.svc.Get(ctx, strings.TrimPrefix(k, "open/")); err == nil && r.Status == broker.StatusPending {
+				id = r.ID
+			}
+		}
+		if id == "" {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
@@ -181,6 +184,17 @@ func TestRequestApproveDone(t *testing.T) {
 	planFile := filepath.Join(dir, "tf.plan")
 	os.WriteFile(planFile, []byte("a saved plan"), 0o600)
 	var out bytes.Buffer
+	// The plan phase first, recorded in the same file, so the apply request chains to it.
+	planDone := make(chan error, 1)
+	go func() {
+		planDone <- cmdRequest([]string{"--phase", "plan", "--types-from", "../../examples/gcp-app", "--broker", l.ts.URL,
+			"--target", "prod", "--wait", "2m", "--wait-iam", "0", "-o", rec}, &out)
+	}()
+	l.decide("approve", planDone)
+	if err := <-planDone; err != nil {
+		t.Fatalf("plan phase: %v\n%s", err, out.String())
+	}
+	out.Reset()
 	done := make(chan error, 1)
 	go func() {
 		done <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--broker", l.ts.URL, "--target", "prod",
@@ -197,7 +211,9 @@ func TestRequestApproveDone(t *testing.T) {
 	if err := cmdDone([]string{"--record", rec}, &out); err != nil || !strings.Contains(out.String(), "is revoked") {
 		t.Fatalf("done: %v %s", err, out.String())
 	}
-	if l.granter.granted != 1 || l.granter.revoked != 1 {
+	// Two grants (plan reads, then the apply); the plan's was revoked when the apply's was made,
+	// the apply's at done.
+	if l.granter.granted != 2 || l.granter.revoked != 2 {
 		t.Fatalf("granted %d revoked %d", l.granter.granted, l.granter.revoked)
 	}
 }

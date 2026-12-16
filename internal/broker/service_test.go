@@ -251,7 +251,7 @@ func TestSupersedeAndReplaceGrant(t *testing.T) {
 	f := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1", 1))
 	ctx := context.Background()
 	tok := f.token(map[string]any{"actor": "carol"})
-	plan, _, err := f.svc.Create(ctx, tok, CreateInput{Target: "prod", Phase: PhasePlan, Types: []string{"google_pubsub_topic", "google_service_account"}})
+	plan, planPoll, err := f.svc.Create(ctx, tok, CreateInput{Target: "prod", Phase: PhasePlan, Types: []string{"google_pubsub_topic", "google_service_account"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,27 +264,117 @@ func TestSupersedeAndReplaceGrant(t *testing.T) {
 	if err != nil || plan.Status != StatusGranted {
 		t.Fatalf("%v %+v", err, plan)
 	}
-	first, _, err := f.svc.Create(ctx, tok, planInput(t, "../../examples/gcp-app/plan-create.json"))
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.Previous = &PreviousRequest{ID: plan.ID, PollToken: planPoll}
+	first, firstPoll, err := f.svc.Create(ctx, tok, in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := f.svc.Create(ctx, tok, planInput(t, "../../examples/gcp-app/plan-create.json"))
+	in.Previous = &PreviousRequest{ID: first.ID, PollToken: firstPoll}
+	second, _, err := f.svc.Create(ctx, tok, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := f.svc.Get(ctx, first.ID); got.Status != StatusSuperseded {
-		t.Fatalf("the run's earlier undecided request is %s, want superseded", got.Status)
+		t.Fatalf("the job's earlier undecided request is %s, want superseded", got.Status)
 	}
 	if second, err = f.svc.Decide(ctx, second.ID, Decision{Approver: "bob", Method: "passkey"}, true, second.Hash); err != nil || second.Status != StatusGranted {
 		t.Fatalf("%v %+v", err, second)
 	}
-	// The run's plan-phase grant is taken away before its apply grant is made, through the
+	// The job's plan-phase grant is taken away before its apply grant is made, through the
 	// superseded request in between.
 	if len(f.granter.revoked) != 1 || f.granter.revoked[0] != "g"+plan.ID[:6] {
 		t.Fatalf("plan-phase grant not revoked before the apply grant: %v", f.granter.revoked)
 	}
 	if got, _ := f.svc.Get(ctx, plan.ID); got.Status != StatusRevoked {
 		t.Fatalf("plan-phase request is %s, want revoked", got.Status)
+	}
+}
+
+// Parallel jobs of one run share every claim; without a proved previous request they never touch
+// each other's requests or grants.
+func TestParallelJobsStayApart(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1", 1))
+	ctx := context.Background()
+	tok := f.token(map[string]any{"actor": "carol"})
+	a, _, _ := f.svc.Create(ctx, tok, planInput(t, "../../examples/gcp-app/plan-create.json"))
+	b, _, _ := f.svc.Create(ctx, tok, planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if got, _ := f.svc.Get(ctx, a.ID); got.Status != StatusPending || b.Previous != "" {
+		t.Fatalf("job A's request is %s, B points at %q", got.Status, b.Previous)
+	}
+	// A previous record from another job's poll token that does not match is ignored.
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.Previous = &PreviousRequest{ID: a.ID, PollToken: "stolen-or-stale"}
+	c, _, err := f.svc.Create(ctx, tok, in)
+	if err != nil || c.Previous != "" {
+		t.Fatalf("%v previous=%q", err, c.Previous)
+	}
+	if got, _ := f.svc.Get(ctx, a.ID); got.Status != StatusPending {
+		t.Fatalf("job A's request is %s after an unproved link", got.Status)
+	}
+}
+
+// When the apply request ends without a grant, the job's plan-phase grant goes too.
+func TestDeniedApplyEndsPlanGrant(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "distinct_approver: true", "distinct_approver: true\n    plan_reads: auto", 1))
+	ctx := context.Background()
+	tok := f.token(map[string]any{"actor": "carol"})
+	plan, poll, err := f.svc.Create(ctx, tok, CreateInput{Target: "prod", Phase: PhasePlan, Types: []string{"google_pubsub_topic"}})
+	if err != nil || plan.Status != StatusGranted {
+		t.Fatalf("%v %+v", err, plan)
+	}
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.Previous = &PreviousRequest{ID: plan.ID, PollToken: poll}
+	apply, applyPoll, err := f.svc.Create(ctx, tok, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Decide(ctx, apply.ID, Decision{Approver: "bob", Method: "passkey"}, false, apply.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.Get(ctx, plan.ID); got.Status != StatusRevoked {
+		t.Fatalf("plan grant after a denied apply: %s", got.Status)
+	}
+	// Done on the denied request is harmless and idempotent.
+	if r, err := f.svc.Done(ctx, apply.ID, applyPoll); err != nil || r.Status != StatusDenied {
+		t.Fatalf("%v %+v", err, r)
+	}
+}
+
+// blockingGranter holds a grant until released, to end the run in the middle of it.
+type blockingGranter struct {
+	fakeGranter
+	started, release chan struct{}
+}
+
+func (b *blockingGranter) Grant(ctx context.Context, t *Target, r *Request) (*grant.Record, error) {
+	close(b.started)
+	<-b.release
+	return b.fakeGranter.Grant(ctx, t, r)
+}
+
+func TestDoneWhileGranting(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1", 1))
+	bg := &blockingGranter{started: make(chan struct{}), release: make(chan struct{})}
+	f.svc.Granter = bg
+	ctx := context.Background()
+	r, poll, err := f.svc.Create(ctx, f.token(map[string]any{"actor": "carol"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decided := make(chan *Request, 1)
+	go func() {
+		out, _ := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash)
+		decided <- out
+	}()
+	<-bg.started
+	if got, err := f.svc.Done(ctx, r.ID, poll); err != nil || got.Status != StatusGranting || !got.EndRequested {
+		t.Fatalf("done while granting: %v %+v", err, got)
+	}
+	close(bg.release)
+	out := <-decided
+	if out == nil || out.Status != StatusRevoked || len(bg.revoked) != 1 {
+		t.Fatalf("a grant that landed after the run ended must be revoked at once: %+v revoked=%v", out, bg.revoked)
 	}
 }
 

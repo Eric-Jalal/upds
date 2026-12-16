@@ -100,6 +100,14 @@ func cmdRequest(args []string, stdout io.Writer) error {
 		return exitCode{exitUsage, "request: --phase is plan or apply"}
 	}
 
+	// The job's earlier request (the plan phase) is chained to this one, proved by its poll token;
+	// the broker revokes its grant when this one is granted, denied or ended.
+	if raw, err := os.ReadFile(*out); err == nil {
+		var prev requestRecord
+		if json.Unmarshal(raw, &prev) == nil && prev.Broker == base && prev.ID != "" {
+			body["previous"] = map[string]string{"id": prev.ID, "poll_token": prev.PollToken}
+		}
+	}
 	aud := *audience
 	if aud == "" {
 		aud = base
