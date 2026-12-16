@@ -56,8 +56,8 @@ upds done                                    # the grant is gone (it also expire
 The passkey signs a digest of exactly what was approved: the permissions, the grantee, the plan's
 SHA-256 and the grant length. Targets can require two approvers for risky changes, refuse
 self-approval, and refuse resources upds knows nothing about. The broker runs on Cloud Run
-([deploy/gcp-cloud-run](deploy/gcp-cloud-run)), and its own standing right is limited to binding
-the `upds_*` roles.
+([deploy/gcp-cloud-run](deploy/gcp-cloud-run)). Its own standing rights are two predefined roles
+it cannot change, and its IAM edits are conditioned to the `upds_*` roles.
 
 ## Useful before providers adopt it
 

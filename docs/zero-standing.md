@@ -69,7 +69,7 @@ Per target, the broker's configuration can require:
    a Cloud Run service with its own service account, a state bucket, two secrets, the apply
    service account (no roles) and workload identity federation for the repository. It is the one
    deployment that cannot go through the broker itself; `upds permissions` on its plan lists the
-   31 permissions it needs.
+   27 permissions it needs.
 2. **Configure** it: copy [broker.example.yaml](../deploy/gcp-cloud-run/broker.example.yaml), set
    the targets and approvers, store it as the `upds-broker-config` secret, and add a broker key:
    `openssl rand -base64 32 | gcloud secrets versions add upds-broker-key --data-file=-`.
