@@ -43,6 +43,7 @@ var commands = map[string]func(args []string, stdout io.Writer) error{
 	"request":     cmdRequest,
 	"bundle":      cmdBundle,
 	"done":        cmdDone,
+	"policy":      cmdPolicy,
 	"version":     func([]string, io.Writer) error { fmt.Println("upds", version); return nil },
 }
 
@@ -61,6 +62,7 @@ Usage:
   upds request <plan.json> --broker URL --target T   ask the approval broker; wait for the phone approval
   upds request --phase plan --broker URL --target T  the reads a plan needs, before planning
   upds done                              end the run's grant at the broker
+  upds policy propose <policy.yaml> --broker URL   propose new broker approvers and targets; admins approve
   upds catalog                           coverage of the built-in catalog
   upds validate [dir]                    check manifests against the UPDS rules
   upds bundle <dir> [-o upds.bundle]     pack a provider's own manifests to embed in its binary

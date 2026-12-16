@@ -58,9 +58,22 @@ type loop struct {
 
 func (l *loop) now() time.Time { return time.Now().Add(time.Duration(l.offset.Load()) * time.Second) }
 
+const loopTargets = `targets:
+  - name: prod
+    platform: gcp
+    gcp: {project: my-project, member: "serviceAccount:apply@my-project.iam.gserviceaccount.com"}
+    claims: {repository: acme/infra}
+`
+
+// loopPolicy is the store policy of newLoop(t, true): bob approves grants and policy changes,
+// which the infra repository's main branch proposes.
+const loopPolicy = `approvers: [{name: bob, login: bob-gh}]
+admins: {approvals: 1, proposers: {repository: acme/infra, ref: refs/heads/main}}
+` + loopTargets
+
 // newLoop runs a broker, an OIDC issuer and a GitHub-like token endpoint, and enrolls a one-time
-// code for approver bob.
-func newLoop(t *testing.T) *loop {
+// code for approver bob. With inStore, the policy lives in the store (loopPolicy).
+func newLoop(t *testing.T, inStore bool) *loop {
 	is, err := oidctest.New()
 	if err != nil {
 		t.Fatal(err)
@@ -83,17 +96,15 @@ func newLoop(t *testing.T) *loop {
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token")
 	t.Setenv("GITHUB_ACTIONS", "")
 
+	policy := "approvers: [{name: bob}]\n" + loopTargets
+	if inStore {
+		policy = "policy: store\n"
+	}
 	cfg, err := broker.ParseConfig([]byte(`
 public_url: ` + ts.URL + `
 store: memory
 issuers: [{issuer: ` + is.URL() + `}]
-approvers: [{name: bob}]
-targets:
-  - name: prod
-    platform: gcp
-    gcp: {project: my-project, member: "serviceAccount:apply@my-project.iam.gserviceaccount.com"}
-    claims: {repository: acme/infra}
-`))
+` + policy))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +116,11 @@ targets:
 	l.svc = &broker.Service{Config: cfg, Store: broker.NewMemory(), Registry: reg, Granter: l.granter,
 		Verifiers: oidc.Set{is.URL(): {Issuer: is.URL(), Audience: ts.URL, AllowHTTP: true}},
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)), Now: l.now}
+	if inStore {
+		if _, err := broker.SetPolicy(t.Context(), l.svc.Store, []byte(loopPolicy), "test", time.Now(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	keys, _ := broker.NewKeys("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	srv, err := broker.NewServer(l.svc, keys)
 	if err != nil {
@@ -178,7 +194,7 @@ func (l *loop) decide(decision string, done chan error) {
 }
 
 func TestRequestApproveDone(t *testing.T) {
-	l := newLoop(t)
+	l := newLoop(t, false)
 	dir := t.TempDir()
 	rec := filepath.Join(dir, "req.json")
 	planFile := filepath.Join(dir, "tf.plan")
@@ -219,7 +235,7 @@ func TestRequestApproveDone(t *testing.T) {
 }
 
 func TestRequestDenied(t *testing.T) {
-	l := newLoop(t)
+	l := newLoop(t, false)
 	var out bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
@@ -234,5 +250,42 @@ func TestRequestDenied(t *testing.T) {
 	}
 	if l.granter.granted != 0 {
 		t.Fatal("granted after a denial")
+	}
+}
+
+func TestPolicyPropose(t *testing.T) {
+	l := newLoop(t, true)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "policy.yaml")
+	next := strings.Replace(loopPolicy, "[{name: bob, login: bob-gh}]", "[{name: bob, login: bob-gh}, {name: dave, login: dave-gh}]", 1)
+	os.WriteFile(file, []byte(next), 0o600)
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- cmdPolicy([]string{"propose", file, "--broker", l.ts.URL, "--wait", "2m"}, &out) }()
+	l.decide("approve", done)
+	if err := <-done; err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	for _, want := range []string{"proposed policy version 2", "! approver dave added (login dave-gh)", "approved by bob (totp)", "policy version 2 is in force"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	if p, err := l.svc.Policy(t.Context()); err != nil || p.Approver("dave") == nil {
+		t.Fatalf("%v %+v", err, p)
+	}
+	// The same file again: nothing to approve, and the job succeeds.
+	out.Reset()
+	if err := cmdPolicy([]string{"propose", file, "--broker", l.ts.URL}, &out); err != nil || !strings.Contains(out.String(), "version 2) is this file already") {
+		t.Fatalf("%v %s", err, out.String())
+	}
+	// Denied: exit 5.
+	os.WriteFile(file, []byte(next+"# again\n"), 0o600)
+	out.Reset()
+	go func() { done <- cmdPolicy([]string{"propose", file, "--broker", l.ts.URL, "--wait", "2m"}, &out) }()
+	l.decide("deny", done)
+	var ec exitCode
+	if err := <-done; !errors.As(err, &ec) || ec.code != exitDenied {
+		t.Fatalf("want exit %d, got %v\n%s", exitDenied, err, out.String())
 	}
 }
