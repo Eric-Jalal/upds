@@ -46,3 +46,33 @@ func TestCuratedRefinesGenerated(t *testing.T) {
 		t.Error("opentofu lookup should share the terraform manifest")
 	}
 }
+
+func TestCuratedMergedOnceAndSettlesGaps(t *testing.T) {
+	r, err := Load(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := r.Lookup("terraform", "google_storage_bucket")
+	if m == nil {
+		t.Fatal("google_storage_bucket missing")
+	}
+	if len(m.Gaps) != 0 {
+		t.Errorf("curated manifest should settle the generator's gaps, got %v", m.Gaps)
+	}
+	seen := map[string]int{}
+	for _, s := range m.Provenance.Sources {
+		seen[s]++
+		if seen[s] > 1 {
+			t.Errorf("source listed twice: %s", s)
+		}
+	}
+	for _, action := range manifest.Actions {
+		calls := map[string]int{}
+		for _, op := range m.Operations(action) {
+			calls[op.Call+"|"+op.Purpose]++
+			if calls[op.Call+"|"+op.Purpose] > 1 {
+				t.Errorf("%s: operation %s doubled", action, op.Call)
+			}
+		}
+	}
+}

@@ -75,16 +75,22 @@ func Load(opts Options) (*Registry, error) {
 	return r, nil
 }
 
-// add indexes a manifest by every type name it declares, refining what is there already.
+// add indexes a manifest by every type name it declares, refining what is there already. Each
+// earlier manifest is merged in once, however many of the new manifest's aliases point to it.
 func (r *Registry) add(m *manifest.Manifest) {
-	merged := m
-	for tool, names := range m.Aliases {
-		for _, name := range names {
-			key := tool + "|" + name
-			if prev, ok := r.byType[key]; ok && prev != merged {
-				merged = Merge(prev, merged)
+	var previous []*manifest.Manifest
+	seen := map[*manifest.Manifest]bool{}
+	for _, tool := range sortedTools(m.Aliases) {
+		for _, name := range m.Aliases[tool] {
+			if prev, ok := r.byType[tool+"|"+name]; ok && !seen[prev] {
+				seen[prev] = true
+				previous = append(previous, prev)
 			}
 		}
+	}
+	merged := m
+	for i := len(previous) - 1; i >= 0; i-- {
+		merged = Merge(previous[i], merged)
 	}
 	for tool, names := range merged.Aliases {
 		for _, name := range names {
@@ -146,12 +152,21 @@ func Merge(base, over *manifest.Manifest) *manifest.Manifest {
 	}
 	out.Risk = mergeRisk(base.Risk, over.Risk)
 	out.Gaps = append(append([]string{}, base.Gaps...), over.Gaps...)
+	notes := strings.TrimSpace(base.Provenance.Notes + " " + over.Provenance.Notes)
+	if over.Provenance.Method != manifest.MethodGenerated && base.Provenance.Method == manifest.MethodGenerated {
+		// A person reviewed the whole type: their declaration settles what the generator could
+		// not resolve. The generator's gaps stay visible in the provenance notes.
+		out.Gaps = append([]string{}, over.Gaps...)
+		if len(base.Gaps) > 0 {
+			notes = strings.TrimSpace(notes + " Generator gaps settled by the curated declaration: " + strings.Join(base.Gaps, "; ") + ".")
+		}
+	}
 	out.Provenance = manifest.Provenance{
 		Method:       manifest.MethodHybrid,
 		Sources:      append(append([]string{}, base.Provenance.Sources...), over.Provenance.Sources...),
 		Generator:    base.Provenance.Generator,
 		LastReviewed: over.Provenance.LastReviewed,
-		Notes:        strings.TrimSpace(base.Provenance.Notes + " " + over.Provenance.Notes),
+		Notes:        notes,
 	}
 	if base.Provenance.Method == over.Provenance.Method {
 		out.Provenance.Method = over.Provenance.Method
@@ -209,6 +224,15 @@ func without(perms []string, drop map[string]bool) []string {
 			out = append(out, p)
 		}
 	}
+	return out
+}
+
+func sortedTools(aliases map[string][]string) []string {
+	out := make([]string, 0, len(aliases))
+	for t := range aliases {
+		out = append(out, t)
+	}
+	sort.Strings(out)
 	return out
 }
 
