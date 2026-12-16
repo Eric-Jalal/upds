@@ -4,22 +4,21 @@
  "iam_dataset_ref": "ef8d42f31316b51fc5233def99c316a10fc37def",
  "generated": "2026-12-16",
  "types": 1421,
- "types_complete": 892,
- "types_with_gaps": 271,
- "types_empty": 258,
- "requests": 13565,
- "requests_matched": 12163,
- "methods": 10620,
+ "types_complete": 897,
+ "types_with_gaps": 273,
+ "types_empty": 251,
+ "requests": 13636,
+ "requests_matched": 12228,
+ "methods": 10676,
  "methods_by_permission_source": {
   "convention": 2393,
-  "documented": 6945,
+  "documented": 7001,
   "none": 1282
  },
  "gap_reasons": {
   "URL not recoverable from source": 98,
-  "ambiguous discovery match": 342,
+  "ambiguous discovery match": 348,
   "client not analysed": 34,
-  "entry function not found": 25,
   "no discovery document": 297,
   "no discovery method matches": 66,
   "no permission known for method": 523,
@@ -2998,35 +2997,15 @@
   {
    "type": "google_logging_billing_account_bucket_config",
    "gaps": [
-    "entry function not found: create",
-    "entry function not found: read",
-    "entry function not found: update",
-    "entry function not found: delete"
-   ]
-  },
-  {
-   "type": "google_logging_billing_account_exclusion",
-   "gaps": [
-    "entry function not found: create",
-    "entry function not found: read",
-    "entry function not found: delete"
+    "ambiguous discovery match: PATCH https://logging.googleapis.com/v2/{*} [logging.resourceLoggingBucketConfigUpdate]",
+    "ambiguous discovery match: DELETE https://logging.googleapis.com/v2/{*} [logging.resourceLoggingBucketConfigDelete]"
    ]
   },
   {
    "type": "google_logging_folder_bucket_config",
    "gaps": [
-    "entry function not found: create",
-    "entry function not found: read",
-    "entry function not found: update",
-    "entry function not found: delete"
-   ]
-  },
-  {
-   "type": "google_logging_folder_exclusion",
-   "gaps": [
-    "entry function not found: create",
-    "entry function not found: read",
-    "entry function not found: delete"
+    "ambiguous discovery match: PATCH https://logging.googleapis.com/v2/{*} [logging.resourceLoggingBucketConfigUpdate]",
+    "ambiguous discovery match: DELETE https://logging.googleapis.com/v2/{*} [logging.resourceLoggingBucketConfigDelete]"
    ]
   },
   {
@@ -3048,18 +3027,8 @@
   {
    "type": "google_logging_organization_bucket_config",
    "gaps": [
-    "entry function not found: create",
-    "entry function not found: read",
-    "entry function not found: update",
-    "entry function not found: delete"
-   ]
-  },
-  {
-   "type": "google_logging_organization_exclusion",
-   "gaps": [
-    "entry function not found: create",
-    "entry function not found: read",
-    "entry function not found: delete"
+    "ambiguous discovery match: PATCH https://logging.googleapis.com/v2/{*} [logging.resourceLoggingBucketConfigUpdate]",
+    "ambiguous discovery match: DELETE https://logging.googleapis.com/v2/{*} [logging.resourceLoggingBucketConfigDelete]"
    ]
   },
   {
@@ -3075,14 +3044,6 @@
     "ambiguous discovery match: POST https://logging.googleapis.com/v2/{*}:updateAsync [logging.resourceLoggingProjectBucketConfigUpdate]",
     "ambiguous discovery match: PATCH https://logging.googleapis.com/v2/{*} [logging.resourceLoggingProjectBucketConfigUpdate]",
     "ambiguous discovery match: DELETE https://logging.googleapis.com/v2/{*} [logging.resourceLoggingBucketConfigDelete]"
-   ]
-  },
-  {
-   "type": "google_logging_project_exclusion",
-   "gaps": [
-    "entry function not found: create",
-    "entry function not found: read",
-    "entry function not found: delete"
    ]
   },
   {
@@ -3493,12 +3454,6 @@
    "type": "google_project_access_approval_settings",
    "gaps": [
     "no permission known for method: accessapproval.projects.updateAccessApprovalSettings"
-   ]
-  },
-  {
-   "type": "google_project_default_service_accounts",
-   "gaps": [
-    "entry function not found: read"
    ]
   },
   {
