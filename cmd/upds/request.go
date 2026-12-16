@@ -301,8 +301,13 @@ func ciToken(ctx context.Context, audience, env string) (string, error) {
 	return out.Value, nil
 }
 
-// call sends JSON with a bearer token and decodes the JSON answer.
+// call sends JSON with a bearer token and decodes the JSON answer, waiting up to a minute.
 func call(ctx context.Context, method, u, bearer string, body, into any) error {
+	return callWithin(ctx, time.Minute, method, u, bearer, body, into)
+}
+
+// callWithin is call with its own time limit.
+func callWithin(ctx context.Context, limit time.Duration, method, u, bearer string, body, into any) error {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -311,7 +316,7 @@ func call(ctx context.Context, method, u, bearer string, body, into any) error {
 		}
 		rd = bytes.NewReader(b)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, method, u, rd)
 	if err != nil {

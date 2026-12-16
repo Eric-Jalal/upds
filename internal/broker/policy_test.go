@@ -565,7 +565,7 @@ type fakeChanges struct {
 func (f *fakeChanges) FileChanges(_ context.Context, repo, path, base, head string) (*github.FileChanges, error) {
 	f.calls = append(f.calls, repo+" "+path+" "+base+"..."+head)
 	if f.notAncestor && base != "" {
-		return nil, fmt.Errorf("%w: diverged", github.ErrNotAncestor)
+		return nil, fmt.Errorf("%w: rewritten", github.ErrPartial)
 	}
 	return f.changes, f.err
 }
@@ -589,7 +589,8 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	look := &fakeChanges{changes: &github.FileChanges{Commits: []string{"aaaaaaaaaaaa", "cccccccccccc"}, PullRequests: []int{12},
-		Openers: []github.Author{{Login: "Alice-GH", ID: 11}}, Committers: []github.Author{{Login: "carol-gh", ID: 33}}, Direct: []string{"cccccccccccc"}},
+		Openers: []github.Author{{Login: "Alice-GH", ID: 11}}, Direct: []string{"cccccccccccc"}, DirectBy: []github.Author{{Login: "carol-gh", ID: 33}},
+		Committers: []github.Author{{Login: "bob-gh", ID: 22}}},
 		files: map[string]string{}}
 	f.svc.Changes = look
 	propose := func(text, sha, path string) (*Request, error) {
@@ -614,10 +615,15 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := readAll(t, resp)
-	for _, want := range []string{"Who changed the file", "pull request #12", "Opened by Alice-GH", "Committed by carol-gh", "1 commit came in without a pull request"} {
+	for _, want := range []string{"Who changed the file", "pull request #12", "Opened by Alice-GH", "made by carol-gh", "1 commit came in without a pull request", "name bob-gh as authors"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
+	}
+	// bob is named only as an author of commits in the pull request (git metadata anyone can
+	// write): shown, not blocking.
+	if r, err := approve(f, r, "bob"); err != nil || r.Status != StatusPending {
+		t.Fatalf("bob: %v %+v", err, r)
 	}
 	// A change by nobody among the admins: applied, and its commit becomes the next base.
 	look.changes = &github.FileChanges{Commits: []string{"eeeeeeeeeeee"}, PullRequests: []int{13}, Openers: []github.Author{{Login: "dave-gh", ID: 44}}}
@@ -654,7 +660,7 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 	// The recorded commit is not behind this one (history rewritten): the latest change only, said.
 	look.notAncestor = true
 	r, err = propose(testPolicy+"# after a force push\n", head, "upds/policy.yaml")
-	if err != nil || !strings.Contains(r.Policy.Unchecked, "is not an ancestor") || !strings.HasSuffix(look.calls[len(look.calls)-1], " ..."+head) {
+	if err != nil || !strings.Contains(r.Policy.Unchecked, "could not be read in full") || !strings.HasSuffix(look.calls[len(look.calls)-1], " ..."+head) {
 		t.Fatalf("not an ancestor: %v %q", err, r.Policy.Unchecked)
 	}
 	look.notAncestor = false

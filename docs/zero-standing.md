@@ -229,21 +229,25 @@ The rules:
   closes the undecided one.
 * The person whose push or merge started the proposing run cannot approve it (every admin needs
   a `login`). With the broker's GitHub App (below), the broker also reads every commit that
-  changed the policy file since the version in force (each version records the commit it came
-  from), and the pull requests they came through:
-  * whoever **opened** those pull requests cannot approve. This is reliable: it is the GitHub
-    account that opened them;
-  * the commits' **authors and committers** cannot approve either. This is best effort: git
-    metadata is chosen by whoever makes the commit;
-  * commits that came in **without a pull request** are listed on the page.
+  changed the policy file since the version in force: the file's history from the proposing
+  commit, less its history from the commit the version in force came from (each version records
+  it). For those commits:
+  * whoever **opened** the pull requests they came through cannot approve. This is reliable: it
+    is the GitHub account that opened them;
+  * commits that came in **without a pull request** are listed, and their authors and committers
+    cannot approve (for such a commit, git metadata is all there is);
+  * the authors named in the pull requests' commits are shown, not blocked: git metadata is
+    chosen by whoever commits, so blocking on it would let anyone with a merged commit keep
+    chosen admins from approving.
 
   The file at the proposing commit must hold exactly the proposed text, so the history read is
-  the policy file's. If it cannot be read, the proposal is refused rather than taken without the
-  check: a missing permission is reported as such (424), GitHub being unavailable asks for a
-  retry (503). If the version in force has no recorded commit (set by the operator without
-  `--commit`), or its commit is not behind the proposing one (a rewritten history), only the
-  file's latest change is checked and the page says so. Only commits on a branch are recorded
-  as the next base, not a pull request's merge ref. Without the app, GitHub's token names
+  the policy file's. If GitHub cannot be asked, the proposal is refused rather than taken without
+  the check: a missing permission is reported as such (424), GitHub being unavailable asks for a
+  retry (503). If the history since the version in force cannot be read in full (no recorded
+  commit because the operator set it without `--commit`, a rewritten history, a file history of
+  more than 3000 commits), the file's latest change is checked and the page says so: a proposal
+  is never blocked for good. Only commits on a branch are recorded as the next base, not a pull
+  request's merge ref. Without the app, GitHub's token names
   only who pushed or merged, so keep `admins.approvals` at 2 (the default with two or more
   admins): a second admin always looks.
 * A change is decided under the rules in force. Lowering `admins.approvals` from 2 to 1 still
@@ -369,7 +373,7 @@ the role before the grant.
 | takes over an approver's GitHub account | the sign-in enrolls a first factor only, so an approver who already has a passkey is not affected, and every enrollment is announced. |
 | leaves the approver team | within a minute they can decide nothing, and their approvals on pending requests stop counting. |
 | gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. With the GitHub App, whoever opened the pull requests that changed the file since the version in force cannot approve it, even if someone else merged it. |
-| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. With the GitHub App, neither can whoever opened a pull request that changed the file, nor (best effort, from git metadata) the commits' authors. Two people who collude (one opens, the other approves) are not stopped: `admins.approvals: 2` keeps a second admin in every change. |
+| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. With the GitHub App, neither can whoever opened a pull request that changed the file since the version in force, nor the makers of commits that came in without one. Two people who collude (one opens, the other approves) are not stopped: `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 

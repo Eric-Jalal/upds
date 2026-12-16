@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -303,5 +304,23 @@ func TestRepoPath(t *testing.T) {
 	}
 	if got := repoPath(filepath.Join(t.TempDir(), "elsewhere.yaml")); got != "" {
 		t.Fatalf("outside the repository: %q", got)
+	}
+}
+
+func TestRepoPathOfACheckoutInASubdirectory(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	ws := t.TempDir()
+	repo := filepath.Join(ws, "infra") // actions/checkout with path: infra
+	os.MkdirAll(filepath.Join(repo, "upds"), 0o700)
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	os.WriteFile(filepath.Join(repo, "upds", "policy.yaml"), []byte("x"), 0o600)
+	t.Setenv("GITHUB_WORKSPACE", ws)
+	t.Chdir(ws)
+	if got := repoPath("infra/upds/policy.yaml"); got != "upds/policy.yaml" {
+		t.Fatalf("got %q", got)
 	}
 }

@@ -41,11 +41,11 @@
   {{with .R.Policy.Changes}}
   <section{{if .Direct}} class="warn"{{end}}>
     <h2>Who changed the file</h2>
-    <p>{{len .Commits}} {{plural (len .Commits) "commit" "commits"}} changed <code>{{$.R.Policy.Path}}</code> since version {{$.R.Policy.From}}{{if .PullRequests}}, through pull {{plural (len .PullRequests) "request" "requests"}}{{range .PullRequests}} #{{.}}{{end}}{{end}}. None of these people may approve it.</p>
+    <p>{{len .Commits}} {{plural (len .Commits) "commit" "commits"}} changed <code>{{$.R.Policy.Path}}</code> since version {{$.R.Policy.From}}{{if .PullRequests}}, through pull {{plural (len .PullRequests) "request" "requests"}}{{range .PullRequests}} #{{.}}{{end}}{{end}}.</p>
     <ul class="notes">
-      {{if .Openers}}<li>Opened by {{range $i, $a := .Openers}}{{if $i}}, {{end}}{{$a.Login}}{{end}}</li>{{end}}
-      {{if .Committers}}<li>Committed by {{range $i, $a := .Committers}}{{if $i}}, {{end}}{{$a.Login}}{{end}} (from git metadata, which whoever commits chooses)</li>{{end}}
-      {{if .Direct}}<li>{{len .Direct}} {{plural (len .Direct) "commit" "commits"}} came in without a pull request: {{range .Direct}}<code>{{.}}</code> {{end}}</li>{{end}}
+      {{if .Openers}}<li>Opened by {{range $i, $a := .Openers}}{{if $i}}, {{end}}{{$a.Login}}{{end}}: they may not approve it</li>{{end}}
+      {{if .Direct}}<li>{{len .Direct}} {{plural (len .Direct) "commit" "commits"}} came in without a pull request ({{range .Direct}}<code>{{.}}</code> {{end}}){{with .DirectBy}}, made by {{range $i, $a := .}}{{if $i}}, {{end}}{{$a.Login}}{{end}}: they may not approve it{{end}}</li>{{end}}
+      {{if .Committers}}<li>The commits in the pull requests name {{range $i, $a := .Committers}}{{if $i}}, {{end}}{{$a.Login}}{{end}} as authors (git metadata, which whoever commits chooses: shown, not blocking)</li>{{end}}
     </ul>
   </section>
   {{end}}

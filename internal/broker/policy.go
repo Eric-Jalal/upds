@@ -120,10 +120,11 @@ func (s *Service) changesOf(ctx context.Context, run map[string]string, path, sh
 		unchecked = fmt.Sprintf("version %d has no recorded commit of %s in %s (set by the operator without --commit, or from elsewhere): only the file's latest change was checked", rec.Version, path, repo)
 	}
 	ch, err := s.Changes.FileChanges(ctx, repo, path, base, head)
-	if errors.Is(err, github.ErrNotAncestor) {
-		// The recorded commit is not behind this one (a rewritten history, another branch): the
-		// range is not known, and the page says so.
-		unchecked = fmt.Sprintf("version %d's commit %.12s is not an ancestor of %.12s (%v): only the file's latest change was checked", rec.Version, base, head, err)
+	if errors.Is(err, github.ErrPartial) {
+		// The range cannot be read in full (a rewritten history, another branch, a history too
+		// long): a proposal is never blocked for that; the latest change is checked, and the
+		// page says so.
+		unchecked = fmt.Sprintf("who changed %s since version %d could not be read in full (%v): only the file's latest change was checked", path, rec.Version, err)
 		ch, err = s.Changes.FileChanges(ctx, repo, path, "", head)
 	}
 	if err != nil {
@@ -133,12 +134,15 @@ func (s *Service) changesOf(ctx context.Context, run map[string]string, path, sh
 }
 
 // changedBy returns the GitHub account a person is among those who changed the policy file, if
-// they are: openers of the pull requests, or the commits' authors and committers.
+// they are: openers of the pull requests, and the authors and committers of commits that came in
+// without one (for those, git metadata is all there is). The authors of commits that came through
+// a pull request are shown, not blocked: their emails are chosen by whoever commits, so blocking
+// on them would let anyone with a merged commit keep chosen admins from approving.
 func changedBy(who *person, ch *github.FileChanges) (github.Author, bool) {
 	if ch == nil {
 		return github.Author{}, false
 	}
-	for _, list := range [][]github.Author{ch.Openers, ch.Committers} {
+	for _, list := range [][]github.Author{ch.Openers, ch.DirectBy} {
 		for _, a := range list {
 			if who.ID != 0 && who.ID == a.ID || who.Login != "" && strings.EqualFold(who.Login, a.Login) {
 				return a, true

@@ -64,12 +64,16 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 	if path != "" {
 		body["path"] = path
 	}
-	err = call(ctx, http.MethodPost, base+"/api/v1/policy/proposals", token, body, &created)
+	// The broker reads who changed the file on GitHub before it answers: allow it time.
+	propose := func() error {
+		return callWithin(ctx, 3*time.Minute, http.MethodPost, base+"/api/v1/policy/proposals", token, body, &created)
+	}
+	err = propose()
 	if err != nil && path != "" && strings.Contains(err.Error(), `unknown field "path"`) {
 		// A broker older than this upds: propose without the path.
 		fmt.Fprintln(os.Stderr, "upds: the broker does not take the file's path yet; proposing without it")
 		delete(body, "path")
-		err = call(ctx, http.MethodPost, base+"/api/v1/policy/proposals", token, body, &created)
+		err = propose()
 	}
 	if err != nil {
 		return err
@@ -121,21 +125,23 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 	return exitCode{exitDenied, "proposal " + str(doc["status"]) + ": " + str(doc["outcome"])}
 }
 
-// repoPath is a file's path from the repository's root ("" outside it): the root is
-// GITHUB_WORKSPACE in GitHub Actions, else git's top level, else the current directory.
+// repoPath is a file's path from the root of the repository that holds it ("" outside it): the
+// root is git's top level from the file's own directory, else GITHUB_WORKSPACE, else the current
+// directory.
 func repoPath(file string) string {
-	root := os.Getenv("GITHUB_WORKSPACE")
-	if root == "" {
-		if out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output(); err == nil {
-			root = strings.TrimSpace(string(out))
-		}
-	}
-	if root == "" {
-		root, _ = os.Getwd()
-	}
 	abs, err := filepath.Abs(file)
 	if err != nil {
 		return ""
+	}
+	root := ""
+	if out, err := exec.Command("git", "-C", filepath.Dir(abs), "rev-parse", "--show-toplevel").Output(); err == nil {
+		root = strings.TrimSpace(string(out))
+	}
+	if root == "" {
+		root = os.Getenv("GITHUB_WORKSPACE")
+	}
+	if root == "" {
+		root, _ = os.Getwd()
 	}
 	// Both resolved, so a symlinked checkout (macOS /tmp, /var) compares as one.
 	if r, err := filepath.EvalSymlinks(root); err == nil {
