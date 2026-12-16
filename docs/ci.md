@@ -234,9 +234,12 @@ files, container credentials, the instance metadata service, and GitHub's
 assume the broad role again. Providers, modules and `local-exec` provisioners then cannot do more
 than the reviewed plan declared.
 
-Session policies are limited to 2,048 characters. upds replaces read-only actions with service
-wildcards (`s3:Get*`) to fit and never widens write actions; a change too large for a session
-policy needs the grant setup above.
+Session policies are limited to 2,048 characters. upds lists the actions exactly when they fit.
+Otherwise it replaces the read-only actions of services whose reads return no data with service
+wildcards (`elasticloadbalancing:Describe*`) and says so. It never widens write actions, and never
+the reads of services where a read returns data or secrets (S3, Secrets Manager, SSM, KMS,
+DynamoDB, Lambda, ECR, logs and others). A change that still does not fit needs the grant setup
+above, and upds says that too.
 
 ## State backends
 
