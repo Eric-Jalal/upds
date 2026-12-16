@@ -311,3 +311,25 @@ func mustPolicy(t *testing.T, f *fixture) *Policy {
 	}
 	return p
 }
+
+// A name enrolled by one GitHub user and later given to another login in the policy decides
+// nothing until an operator resets it.
+func TestNamedApproverTakenFromTeamMember(t *testing.T) {
+	cfg := strings.Replace(teamConfig, "  - name: alice\n    login: alice-gh\n", "  - name: alice\n    login: alice-gh\n  - name: carol-gh\n    login: someone-else\n", 1)
+	cfg = strings.Replace(cfg, `approvers: [alice, "team:acme/SRE"]`, `approvers: [alice, carol-gh, "team:acme/SRE"]`, 1)
+	f, _ := teamFixture(t, cfg)
+	enrollMember(t, f, "carol-gh", 301, "carol-gh")
+	req, _, err := f.svc.Create(t.Context(), f.token(map[string]any{"actor": "dave-gh"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approve(f, req, "carol-gh"); status(err) != 403 {
+		t.Fatalf("a team member's factors acted as another named approver: %v", err)
+	}
+	if err := ResetApprover(t.Context(), f.svc.Store, "carol-gh"); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := loadApprover(t.Context(), f.svc.Store, "carol-gh"); a.GitHubID != 0 || a.enrolled() {
+		t.Fatalf("reset leaves %+v", a)
+	}
+}

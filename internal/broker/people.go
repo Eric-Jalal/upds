@@ -31,19 +31,24 @@ type person struct {
 
 // person resolves an approver name under a policy: nil when the name is no approver now.
 func (s *Service) person(ctx context.Context, p *Policy, name string) (*person, error) {
-	if a := p.Approver(name); a != nil {
-		return &person{Name: name, Login: a.Login, Named: true}, nil
-	}
-	if len(p.Teams) == 0 || !namePattern.MatchString(name) {
+	if !namePattern.MatchString(name) {
 		return nil, nil
 	}
 	var rec Approver
-	if _, err := getJSON(ctx, s.Store, approverKey(name), &rec); errors.Is(err, ErrNotFound) {
-		return nil, nil
-	} else if err != nil {
+	if _, err := getJSON(ctx, s.Store, approverKey(name), &rec); err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	if rec.GitHubID == 0 {
+	if a := p.Approver(name); a != nil {
+		// The factors under this name were enrolled by a GitHub user: if the policy now gives the
+		// name to another login, they are not this approver's (reset the name to hand it over).
+		if rec.GitHubID != 0 && !strings.EqualFold(rec.GitHubLogin, a.Login) {
+			s.Log.Warn("approver name held by another GitHub user", "event", "approver.mismatch", "approver", name,
+				"enrolled_as", rec.GitHubLogin, "policy_login", a.Login)
+			return nil, nil
+		}
+		return &person{Name: name, Login: a.Login, ID: rec.GitHubID, Named: true}, nil
+	}
+	if len(p.Teams) == 0 || rec.GitHubID == 0 {
 		return nil, nil
 	}
 	return s.teamMember(ctx, p, name, rec.GitHubID)
