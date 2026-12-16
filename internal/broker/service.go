@@ -84,6 +84,9 @@ type CreateInput struct {
 	// Previous is the job's earlier request (the plan phase), proved by its poll token. Only a
 	// request proved this way is replaced; parallel jobs of one run never touch each other.
 	Previous *PreviousRequest `json:"previous,omitempty"`
+	// PR is the pull request of the comment flow (/upds plan, /upds apply), for a target with
+	// require_lock.
+	PR int `json:"pr,omitempty"`
 }
 
 // PreviousRequest names an earlier request of the same job.
@@ -114,6 +117,9 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		s.Log.Warn("request refused", "event", "request.refused", "target", t.Name, "reason", why, "sub", run["sub"])
 		return nil, "", refuse(403, "this pipeline may not ask for target %q: %s", t.Name, why)
 	}
+	if err := s.checkLock(ctx, t, run, in); err != nil {
+		return nil, "", err
+	}
 	ttl := time.Duration(t.TTL)
 	if in.TTL != "" {
 		if ttl, err = time.ParseDuration(in.TTL); err != nil || ttl < time.Minute || ttl > time.Duration(t.MaxTTL) {
@@ -124,7 +130,7 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	r := &Request{
 		ID: newToken(16), Target: t.Name, Platform: t.Platform, Status: StatusPending,
 		Created: now, Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), TTL: int64(ttl / time.Second),
-		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(),
+		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(), PR: in.PR,
 	}
 	rep, err := s.derive(t, in, r)
 	if err != nil {

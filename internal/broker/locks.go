@@ -1,0 +1,252 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// The comment flow (/upds plan, /upds apply, /upds unlock on a pull request) holds a target for
+// one pull request at a time. /upds plan takes the lock and records the plan it made; with
+// require_lock on the target, the broker grants an apply only for that plan, of that pull request.
+// /upds unlock, the pull request closing, or the lock's expiry let it go.
+
+// Lock holds a target for a pull request.
+type Lock struct {
+	Target string `json:"target"`
+	Repo   string `json:"repository"`
+	PR     int    `json:"pr"`
+	// HeadSHA is the pull request's head when the lock was taken or the plan made.
+	HeadSHA string `json:"head_sha"`
+	// PlanSHA256 and PlanRun: the saved plan /upds plan made, and the run that made it (where
+	// the apply downloads it from).
+	PlanSHA256 string    `json:"plan_sha256,omitempty"`
+	PlanRun    string    `json:"plan_run,omitempty"`
+	By         string    `json:"by,omitempty"`
+	Created    time.Time `json:"created"`
+	Updated    time.Time `json:"updated"`
+	Expires    time.Time `json:"expires"`
+}
+
+// LockTTL is how long a lock lasts without a new plan.
+const LockTTL = 7 * 24 * time.Hour
+
+func lockKey(target string) string { return "locks/" + target + ".json" }
+
+// LockInput names the pull request and its head; for RecordPlan, the plan too.
+type LockInput struct {
+	PR         int    `json:"pr"`
+	HeadSHA    string `json:"head_sha"`
+	PlanSHA256 string `json:"plan_sha256,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+	// Force releases a lock another pull request holds.
+	Force bool `json:"force,omitempty"`
+}
+
+// lockCaller verifies the pipeline's token and that it may act on the target, as for a request.
+func (s *Service) lockCaller(ctx context.Context, token, target string) (map[string]string, *Target, error) {
+	claims, err := s.Verifiers.Verify(ctx, token)
+	if err != nil {
+		return nil, nil, refuse(401, "%v", err)
+	}
+	run := flatten(claims)
+	p, err := s.Policy(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	t := p.Target(target)
+	if t == nil {
+		return nil, nil, refuse(404, "no target %q", target)
+	}
+	if ok, why := t.Matches(run); !ok {
+		return nil, nil, refuse(403, "this pipeline may not act on target %q: %s", target, why)
+	}
+	return run, t, nil
+}
+
+func checkLockInput(in LockInput, withPlan bool) error {
+	switch {
+	case in.PR <= 0:
+		return refuse(400, "pr: the pull request's number")
+	case !hexCommit(in.HeadSHA):
+		return refuse(400, "head_sha: the pull request's head commit")
+	case withPlan && !hexPattern(in.PlanSHA256):
+		return refuse(400, "plan_sha256: the hex SHA-256 of the saved plan")
+	case withPlan && (in.RunID == "" || len(in.RunID) > 32):
+		return refuse(400, "run_id: the run that made the plan")
+	}
+	return nil
+}
+
+// live reports whether a lock still holds.
+func (l *Lock) live(now time.Time) bool { return l != nil && now.Before(l.Expires) }
+
+// GetLock returns a target's lock, or nil when nobody holds it.
+func (s *Service) GetLock(ctx context.Context, token, target string) (*Lock, error) {
+	if _, _, err := s.lockCaller(ctx, token, target); err != nil {
+		return nil, err
+	}
+	l, _, err := s.lock(ctx, target)
+	return l, err
+}
+
+func (s *Service) lock(ctx context.Context, target string) (*Lock, string, error) {
+	var l Lock
+	ver, err := getJSON(ctx, s.Store, lockKey(target), &l)
+	if errors.Is(err, ErrNotFound) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if !l.live(s.now()) {
+		return nil, ver, nil
+	}
+	return &l, ver, nil
+}
+
+// TakeLock holds a target for a pull request. A pull request that holds it already refreshes it
+// (and a new head forgets the plan made for the old one); another pull request's live lock is
+// refused with who holds it.
+func (s *Service) TakeLock(ctx context.Context, token, target string, in LockInput) (*Lock, error) {
+	run, _, err := s.lockCaller(ctx, token, target)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkLockInput(in, false); err != nil {
+		return nil, err
+	}
+	return s.writeLock(ctx, target, func(l *Lock, now time.Time) error {
+		switch {
+		case l.PR == 0:
+			*l = Lock{Target: target, Repo: run["repository"], PR: in.PR, Created: now}
+		case l.PR != in.PR || l.Repo != run["repository"]:
+			return refuse(409, "target %s is held by pull request #%d of %s since %s; run /upds unlock there, or wait until %s",
+				target, l.PR, l.Repo, l.Created.Format(time.RFC3339), l.Expires.Format(time.RFC3339))
+		}
+		if l.HeadSHA != in.HeadSHA {
+			l.HeadSHA, l.PlanSHA256, l.PlanRun = in.HeadSHA, "", ""
+		}
+		l.By = run["actor"]
+		return nil
+	})
+}
+
+// RecordPlan records the plan /upds plan made, for the pull request that holds the lock at that
+// head.
+func (s *Service) RecordPlan(ctx context.Context, token, target string, in LockInput) (*Lock, error) {
+	run, _, err := s.lockCaller(ctx, token, target)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkLockInput(in, true); err != nil {
+		return nil, err
+	}
+	return s.writeLock(ctx, target, func(l *Lock, now time.Time) error {
+		switch {
+		case l.PR != in.PR || l.Repo != run["repository"]:
+			return refuse(409, "pull request #%d does not hold target %s; run /upds plan again", in.PR, target)
+		case l.HeadSHA != in.HeadSHA:
+			return refuse(409, "pull request #%d has new commits since the lock was taken; run /upds plan again", in.PR)
+		}
+		l.PlanSHA256, l.PlanRun, l.By = in.PlanSHA256, in.RunID, run["actor"]
+		return nil
+	})
+}
+
+// writeLock changes a target's lock (an expired one counts as none) and extends it.
+func (s *Service) writeLock(ctx context.Context, target string, fn func(*Lock, time.Time) error) (*Lock, error) {
+	for attempt := 0; attempt < 10; attempt++ {
+		cur, ver, err := s.lock(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		l := Lock{}
+		if cur != nil {
+			l = *cur
+		}
+		now := s.now()
+		if err := fn(&l, now); err != nil {
+			return nil, err
+		}
+		l.Updated, l.Expires = now, now.Add(LockTTL)
+		if _, err := putJSON(ctx, s.Store, lockKey(target), &l, ver); errors.Is(err, ErrConflict) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		s.Log.Info("lock", "event", "lock.written", "target", target, "pr", l.PR, "repository", l.Repo, "plan", l.PlanSHA256 != "")
+		return &l, nil
+	}
+	return nil, ErrConflict
+}
+
+// ReleaseLock lets a target go: the pull request that holds it, or any (force) for a lock left
+// behind. Releasing a lock nobody holds is not an error.
+func (s *Service) ReleaseLock(ctx context.Context, token, target string, in LockInput) error {
+	run, _, err := s.lockCaller(ctx, token, target)
+	if err != nil {
+		return err
+	}
+	for attempt := 0; attempt < 10; attempt++ {
+		cur, ver, err := s.lock(ctx, target)
+		if err != nil {
+			return err
+		}
+		if cur == nil {
+			if ver != "" {
+				s.Store.Delete(ctx, lockKey(target)) // expired
+			}
+			return nil
+		}
+		if !in.Force && (cur.PR != in.PR || cur.Repo != run["repository"]) {
+			return refuse(409, "target %s is held by pull request #%d of %s, not #%d (force releases it)", target, cur.PR, cur.Repo, in.PR)
+		}
+		// Released by overwriting with an expired lock: a conditional write, so a lock taken in
+		// between is not lost.
+		gone := *cur
+		gone.Expires, gone.Updated = s.now(), s.now()
+		if _, err := putJSON(ctx, s.Store, lockKey(target), &gone, ver); errors.Is(err, ErrConflict) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		s.Log.Info("lock released", "event", "lock.released", "target", target, "pr", cur.PR, "by", run["actor"], "force", in.Force)
+		return nil
+	}
+	return ErrConflict
+}
+
+// checkLock binds a request of a target with require_lock to its lock: held by the request's
+// pull request, and for an apply, with the plan /upds plan recorded.
+func (s *Service) checkLock(ctx context.Context, t *Target, run map[string]string, in CreateInput) error {
+	if !t.RequireLock {
+		return nil
+	}
+	l, _, err := s.lock(ctx, t.Name)
+	if err != nil {
+		return err
+	}
+	switch {
+	case in.PR <= 0:
+		return refuse(409, "target %s takes requests only from /upds plan and /upds apply on a pull request (require_lock): name the pull request", t.Name)
+	case l == nil:
+		return refuse(409, "target %s is not locked for pull request #%d: run /upds plan first", t.Name, in.PR)
+	case l.PR != in.PR || l.Repo != run["repository"]:
+		return refuse(409, "target %s is held by pull request #%d of %s", t.Name, l.PR, l.Repo)
+	case in.Phase == PhaseApply || in.Phase == "":
+		if l.PlanSHA256 == "" || l.PlanSHA256 != in.PlanSHA256 {
+			return refuse(409, "the plan is not the one /upds plan recorded for pull request #%d: run /upds plan again", in.PR)
+		}
+	}
+	return nil
+}
+
+// prURL links to the pull request of a request, for GitHub runs.
+func (r *Request) prURL() string {
+	if r.PR == 0 || r.Run["iss"] != "https://token.actions.githubusercontent.com" || r.Run["repository"] == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://github.com/%s/pull/%d", r.Run["repository"], r.PR)
+}

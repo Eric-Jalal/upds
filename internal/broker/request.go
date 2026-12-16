@@ -66,6 +66,8 @@ type Request struct {
 	// TargetDigest is the target's Digest when the request was made: if what the target grants
 	// or who may ask changes before the decision, the request lapses.
 	TargetDigest string `json:"target_digest,omitempty"`
+	// PR is the pull request of a request from the comment flow.
+	PR int `json:"pr,omitempty"`
 
 	Changes     []derive.Change  `json:"changes"`
 	Usages      []derive.Usage   `json:"usages"`

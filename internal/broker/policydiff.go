@@ -158,6 +158,7 @@ func targetNotes(n *notes, o, t *Target) {
 		{"distinct_approver", o.DistinctApprover, t.DistinctApprover, false},
 		{"deny_risky", o.DenyRisky, t.DenyRisky, false},
 		{"fail_closed", o.FailClosed, t.FailClosed, false},
+		{"require_lock", o.RequireLock, t.RequireLock, false},
 	} {
 		if f.was != f.now {
 			n.add(f.now == f.weakensOn, "%s: %s %t → %t", name, f.field, f.was, f.now)

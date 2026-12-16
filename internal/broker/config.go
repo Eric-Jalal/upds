@@ -188,6 +188,9 @@ type Target struct {
 	// or "auto": it is granted at once when every permission only reads and none is risky
 	// (reading secrets is risky), so a deploy needs one approval, for the apply.
 	PlanReads string `yaml:"plan_reads"`
+	// RequireLock takes requests only from the comment flow on a pull request: the pull request
+	// must hold the target's lock (/upds plan), and an apply must be of the plan it recorded.
+	RequireLock bool `yaml:"require_lock"`
 }
 
 // GCPTarget grants through a project-level custom role bound with an expiry condition.
@@ -605,7 +608,8 @@ func (t *Target) Digest() string {
 		Extra                 []string
 		DenyRisky, FailClosed bool
 		Tool                  string
-	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool})
+		RequireLock           bool
+	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

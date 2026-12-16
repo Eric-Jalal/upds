@@ -27,6 +27,7 @@
     <dt>Run</dt><dd>{{if .RunURL}}<a href="{{.RunURL}}" rel="noreferrer">{{or .R.Run.run_id .R.Run.pipeline_id}}</a>{{else}}{{or .R.Run.run_id .R.Run.pipeline_id .R.Run.sub}}{{end}}{{with .R.Actor}} by {{.}}{{end}}</dd>
     {{with .R.Run.ref}}<dt>Ref</dt><dd>{{.}}{{with $.R.Run.sha}} at <code>{{short .}}</code>{{end}}</dd>{{end}}
     {{with .R.Run.workflow}}<dt>Workflow</dt><dd>{{.}}</dd>{{end}}
+    {{if .R.PR}}<dt>Pull request</dt><dd>{{with .PRURL}}<a href="{{.}}" rel="noreferrer">#{{$.R.PR}}</a>{{else}}#{{.R.PR}}{{end}} (the plan /upds plan made for it){{end}}
     <dt>Granted to</dt><dd><code>{{.R.Grantee}}</code></dd>
     <dt>For</dt><dd>{{dur .R.TTL}} from approval, then it expires on its own</dd>
     {{if .R.PlanSHA256}}<dt>Plan</dt><dd><code>{{short .R.PlanSHA256}}</code> (SHA-256 of the saved plan)</dd>{{end}}
