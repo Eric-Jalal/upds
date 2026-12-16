@@ -27,10 +27,10 @@ func TestLocks(t *testing.T) {
 	}
 	// A plan for another head than the lock's is refused; for its head, recorded.
 	plan := strings.Repeat("e", 64)
-	if _, err := f.svc.RecordPlan(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head2, PlanSHA256: plan, RunID: "41"}); status(err) != 409 {
+	if _, err := f.svc.RecordPlan(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head2, PlanSHA256: plan}); status(err) != 409 {
 		t.Fatalf("plan for another head: %v", err)
 	}
-	if l, err = f.svc.RecordPlan(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head, PlanSHA256: plan, RunID: "41"}); err != nil || l.PlanRun != "41" {
+	if l, err = f.svc.RecordPlan(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head, PlanSHA256: plan}); err != nil || l.PlanRun != "777" {
 		t.Fatalf("record: %v %+v", err, l)
 	}
 	// New commits: taking the lock again forgets the plan made for the old head.
@@ -86,7 +86,7 @@ func TestRequireLock(t *testing.T) {
 	if _, _, err := f.svc.Create(ctx, tok, in); status(err) != 409 || !strings.Contains(err.Error(), "not the one /upds plan recorded") {
 		t.Fatalf("unrecorded plan: %v", err)
 	}
-	f.svc.RecordPlan(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head, PlanSHA256: in.PlanSHA256, RunID: "41"})
+	f.svc.RecordPlan(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head, PlanSHA256: in.PlanSHA256})
 	r, _, err := f.svc.Create(ctx, tok, in)
 	if err != nil || r.PR != 7 {
 		t.Fatalf("recorded plan: %v %+v", err, r)
@@ -108,14 +108,14 @@ func TestStoredPlans(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	tok := f.token(nil)
 	plan := []byte("a saved plan with a secret")
-	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head, RunID: "1"}, plan); status(err) != 409 {
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, plan); status(err) != 409 {
 		t.Fatalf("a plan without the lock: %v", err)
 	}
 	f.svc.TakeLock(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head})
-	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: strings.Repeat("c", 40), RunID: "1"}, plan); status(err) != 409 {
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: strings.Repeat("c", 40)}, plan); status(err) != 409 {
 		t.Fatalf("a plan of another head: %v", err)
 	}
-	l, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head, RunID: "1"}, plan)
+	l, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, plan)
 	if err != nil || len(l.PlanSHA256) != 64 {
 		t.Fatalf("%v %+v", err, l)
 	}
@@ -130,8 +130,18 @@ func TestStoredPlans(t *testing.T) {
 	if _, _, err := f.svc.FetchPlan(ctx, other, tok, "prod", 7); err == nil {
 		t.Fatal("opened with another broker key")
 	}
-	// A new plan replaces the old one, whose stored copy goes.
-	l2, _ := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head, RunID: "2"}, []byte("plan two"))
+	// The same run cannot keep a second plan (code of the pull request could swap the one shown),
+	// nor can a run that did not take the lock.
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("swapped")); status(err) != 409 || !strings.Contains(err.Error(), "already") {
+		t.Fatalf("second plan of a run: %v", err)
+	}
+	other778 := f.token(map[string]any{"run_id": "778"})
+	if _, err := f.svc.StorePlan(ctx, keys, other778, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("swapped")); status(err) != 409 || !strings.Contains(err.Error(), "only the run that took the lock") {
+		t.Fatalf("a run that did not take the lock: %v", err)
+	}
+	// A new /upds plan (a new run takes the lock) replaces the plan, whose stored copy goes.
+	f.svc.TakeLock(ctx, other778, "prod", LockInput{PR: 7, HeadSHA: head})
+	l2, _ := f.svc.StorePlan(ctx, keys, other778, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("plan two"))
 	if names, _ := f.svc.Store.List(ctx, "plans/"); len(names) != 1 || !strings.Contains(names[0], l2.PlanSHA256) {
 		t.Fatalf("stored plans: %v", names)
 	}
@@ -149,5 +159,37 @@ func TestRequireLockNoted(t *testing.T) {
 	ns := policyNotes(old, next)
 	if len(ns) != 1 || !ns[0].Weakens || !strings.Contains(ns[0].Text, "require_lock true → false") {
 		t.Fatalf("%+v", ns)
+	}
+}
+
+// Review findings: a pending apply lapses when its lock is released, taken by another pull
+// request or given a newer plan; a pull request number nobody checked is not kept.
+func TestRequireLockAtDecision(t *testing.T) {
+	f := lockFixture(t)
+	ctx := context.Background()
+	head := strings.Repeat("a", 40)
+	tok := f.token(map[string]any{"actor": "dave-gh"})
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.PR = 7
+	f.svc.TakeLock(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head})
+	f.svc.RecordPlan(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head, PlanSHA256: in.PlanSHA256})
+	r, _, err := f.svc.Create(ctx, tok, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// While it waits for a phone, a maintainer frees the target and pull request 8 takes it.
+	f.svc.ReleaseLock(ctx, tok, "prod", LockInput{PR: 8, Force: true})
+	f.svc.TakeLock(ctx, f.token(map[string]any{"run_id": "800"}), "prod", LockInput{PR: 8, HeadSHA: head})
+	if r, err = approve(f, r, "alice"); err != nil || r.Status != StatusSuperseded || !strings.Contains(r.Events[len(r.Events)-1].What, "held by pull request #8") {
+		t.Fatalf("approved after the lock moved: %v %+v", err, r)
+	}
+	if len(f.granter.grants) != 0 {
+		t.Fatal("granted")
+	}
+	// A target without require_lock does not keep (or show) a pull request number.
+	plain := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1", 1))
+	r, _, err = plain.svc.Create(ctx, plain.token(map[string]any{"actor": "dave-gh"}), in)
+	if err != nil || r.PR != 0 {
+		t.Fatalf("unchecked pull request kept: %v %d", err, r.PR)
 	}
 }

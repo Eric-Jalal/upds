@@ -35,7 +35,7 @@ comment "/upds unlock", or the pull request closes ──▶ the lock and the sa
 | Comment | What happens |
 |---|---|
 | `/upds plan` | Locks the target for this pull request, plans its head, keeps the plan and comments it, with every permission it needs and why. Planning again replaces it. |
-| `/upds apply` | Applies exactly the plan `/upds plan` made, if the pull request has not moved since and has an approving review of its latest commit by someone other than its author, after an approver confirms on their phone. |
+| `/upds apply` | Applies exactly the plan `/upds plan` made, if the pull request has not moved since and has an approving review of its latest commit by someone with write access other than its author, after an approver confirms on their phone. |
 | `/upds unlock` | Lets the target go. `/upds unlock force` (maintainers) frees a lock another pull request holds. |
 
 Closing or merging the pull request lets the target go too. A lock expires after 7 days without
@@ -69,7 +69,8 @@ a new plan.
 3. **The workflow.** Copy [upds-comments.yml](../examples/github-comments/upds-comments.yml) to
    `.github/workflows/` in the infrastructure repository. Set the repository variables
    `UPDS_BROKER` (the broker's URL) and `WIF_PROVIDER`, and the service account and target in the
-   file. `REQUIRE_REVIEW: "true"` (the default) asks for an approving review before an apply.
+   file. `REQUIRE_REVIEW: "true"` (the default) asks for an approving review by a writer before an
+   apply; `REVIEW_BEFORE_PLAN: "true"` asks for it before a plan too, so no unreviewed code runs.
 
 ## What keeps it safe
 
@@ -80,23 +81,36 @@ a new plan.
 * **Who may run commands.** Only people with write access to the repository; only maintainers can
   force an unlock. Pull requests from forks are refused. The comment's text is passed to the
   script through the environment, never pasted into it.
-* **Apply is of the plan that was shown.** The broker keeps the saved plan and its SHA-256, both
-  computed on the broker. `/upds apply` gets that plan back, and the broker grants only an apply
-  of that digest, for the pull request that holds the lock. New commits after the plan need a new
-  plan.
+* **Apply is of the plan that was shown.** The broker computes the saved plan's SHA-256 itself,
+  and the plan comment shows that digest. Only the run that took the lock may keep a plan in it,
+  and only once, so a second upload in the same run (a swap after the plan was shown) is refused
+  and fails the plan, which then lets the target go. `/upds apply` gets that plan back, and the
+  broker grants only an apply of that digest, for the pull request that holds the lock. An apply
+  waiting for a phone lapses if the lock is released, taken by another pull request or given a
+  new plan meanwhile. New commits after the plan need a new plan.
 * **Plans stay private.** A saved plan holds sensitive values in the clear. upds never leaves it
   as a CI artifact (which anyone who can read the repository could download): the broker keeps it
   sealed with its key, gives it only to the pull request that holds the lock, and deletes it with
   the lock (or after 30 days, by the bucket's lifecycle).
-* **Two people.** An approving review of the latest commit by someone other than the author, and
-  an approver's passkey on top. With `distinct_approver`, the person who commented `/upds apply`
-  cannot be that approver.
+* **Two people.** An approving review of the latest commit by someone with write access other
+  than the author (checked through GitHub's API, so an outside account's review does not count),
+  and an approver's passkey on top. With `distinct_approver`, the person who commented
+  `/upds apply` cannot be that approver.
 
-What it does not stop: `/upds plan` and `/upds apply` run the pull request's code (providers,
-modules, external data sources) on the runner, as Atlantis does on its server. That code runs
-with the run's identity. During `/upds plan` that identity holds the plan's reads; it can ask the
-broker for more, which still needs an approver who sees exactly what is asked and why. Keep
-`plan_reads: approve` for targets whose reads are sensitive, so even the plan waits for a person.
+**What it does not stop.** `/upds plan` and `/upds apply` run the pull request's code (providers,
+modules, external data sources) on the runner, as Atlantis does on its server. While the job
+runs, that code can do what the workflow can: it runs with the run's cloud identity, and it can
+mint the run's OIDC token and act toward the broker as this workflow (take or release this
+target's lock, ask for grants). GitHub gives a job's credentials to every step of it, so this
+cannot be fenced off inside the job. What it cannot do is get anything granted without an
+approver's passkey, on a page that shows exactly what is asked and why. So:
+
+* the review rules are the workflow's: they keep honest mistakes out, not a writer who runs
+  hostile code. Set `REVIEW_BEFORE_PLAN: "true"` so no code runs before someone else has
+  reviewed it;
+* the GitHub token is given only to the steps that comment, not to the steps that run Terraform;
+* keep `plan_reads: approve` for targets whose reads are sensitive, so even the plan waits for a
+  person, and keep `distinct_approver` on.
 
 ## Limits
 

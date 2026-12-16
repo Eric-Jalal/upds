@@ -339,7 +339,7 @@ func TestLockCommands(t *testing.T) {
 	if out, err := run("take", "--pr", "7", "--head", head); err != nil || !strings.Contains(out, "held for pull request #7") {
 		t.Fatalf("take: %v %s", err, out)
 	}
-	if out, err := run("plan", "--pr", "7", "--head", head, "--plan-file", plan, "--run-id", "41"); err != nil || !strings.Contains(out, "keeps the plan") {
+	if out, err := run("plan", "--pr", "7", "--head", head, "--plan-file", plan); err != nil || !strings.Contains(out, "keeps the plan") {
 		t.Fatalf("plan: %v %s", err, out)
 	}
 	// The plan comes back as it went in; another pull request gets nothing.
@@ -368,7 +368,7 @@ func TestLockCommands(t *testing.T) {
 		PlanRun    string `json:"plan_run"`
 		HeadSHA    string `json:"head_sha"`
 	}
-	if err != nil || json.Unmarshal([]byte(out), &lock) != nil || lock.PR != 7 || lock.PlanRun != "41" || lock.HeadSHA != head || len(lock.PlanSHA256) != 64 {
+	if err != nil || json.Unmarshal([]byte(out), &lock) != nil || lock.PR != 7 || lock.PlanRun != "99" || lock.HeadSHA != head || len(lock.PlanSHA256) != 64 {
 		t.Fatalf("show: %v %s", err, out)
 	}
 	if _, err := run("take", "--pr", "8", "--head", head); err == nil || !strings.Contains(err.Error(), "held by pull request #7") {

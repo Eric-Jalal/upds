@@ -318,12 +318,19 @@ func (s *Server) apiPlanFile(w http.ResponseWriter, r *http.Request) {
 		w.Write(plan)
 		return
 	}
+	in := LockInput{PR: pr, HeadSHA: q.Get("head_sha")}
+	// The caller is checked before the body is read: an unknown caller gets nothing buffered.
+	if err := s.Svc.MayStorePlan(ctx, tok, target, in); err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
 	plan, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPlanFile))
 	if err != nil {
 		writeError(w, refuse(413, "the plan is larger than %d MiB", maxPlanFile>>20))
 		return
 	}
-	l, err := s.Svc.StorePlan(ctx, s.Keys, tok, target, LockInput{PR: pr, HeadSHA: q.Get("head_sha"), RunID: q.Get("run_id")}, plan)
+	l, err := s.Svc.StorePlan(ctx, s.Keys, tok, target, in, plan)
 	if err != nil {
 		s.logError(r, err)
 		writeError(w, err)
@@ -725,7 +732,7 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 	}
 	p, perr := s.Svc.Policy(r.Context())
 	if perr == nil && req.Status == StatusPending {
-		if why := lapsed(p, req); why != "" {
+		if why, err := s.Svc.lapsed(r.Context(), p, req); err == nil && why != "" {
 			// It can no longer be decided; the next decision records it.
 			req.Status = StatusSuperseded
 			req.event(s.Svc.now(), why)

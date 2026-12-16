@@ -19,7 +19,7 @@ import (
 const lockUsage = `upds lock: hold a broker target for a pull request (the /upds comment flow)
 
   upds lock take    --pr N --head SHA                 hold the target for the pull request at that head
-  upds lock plan    --pr N --head SHA --plan-file F   keep the plan /upds plan made at the broker (sealed), in the lock
+  upds lock plan    --pr N --head SHA --plan-file F   keep the plan at the broker (sealed), once, from the run that took the lock
   upds lock fetch   --pr N [-o tf.plan]             get the pull request's plan back, for /upds apply
   upds lock show                                    print the lock as JSON (null when free)
   upds lock release --pr N [--force]                let the target go (--force: whoever holds it)
@@ -38,7 +38,6 @@ func cmdLock(args []string, stdout io.Writer) error {
 	pr := fs.Int("pr", 0, "the pull request's number")
 	head := fs.String("head", "", "the pull request's head commit (full SHA)")
 	planFile := fs.String("plan-file", "", "the saved plan (tf.plan)")
-	runID := fs.String("run-id", os.Getenv("GITHUB_RUN_ID"), "the run that made the plan (where the apply downloads it from)")
 	force := fs.Bool("force", false, "release a lock another pull request holds")
 	out := fs.String("o", "tf.plan", "fetch: where to write the plan")
 	audience := fs.String("audience", "", "OIDC token audience (default: the broker URL)")
@@ -58,7 +57,7 @@ func cmdLock(args []string, stdout io.Writer) error {
 	switch sub {
 	case "take":
 	case "plan", "fetch":
-		return planTransfer(sub, base, *target, *pr, *head, *planFile, *runID, *out, *audience, *tokenEnv, stdout)
+		return planTransfer(sub, base, *target, *pr, *head, *planFile, *out, *audience, *tokenEnv, stdout)
 	case "show":
 		method, body = http.MethodGet, nil
 	case "release":
@@ -105,7 +104,7 @@ func cmdLock(args []string, stdout io.Writer) error {
 
 // planTransfer sends the saved plan to the broker (plan) or gets it back (fetch). The broker keeps
 // it sealed: a plan holds sensitive values in the clear, so it is not left as a CI artifact.
-func planTransfer(sub, base, target string, pr int, head, file, runID, out, audience, tokenEnv string, stdout io.Writer) error {
+func planTransfer(sub, base, target string, pr int, head, file, out, audience, tokenEnv string, stdout io.Writer) error {
 	if audience == "" {
 		audience = base
 	}
@@ -137,7 +136,6 @@ func planTransfer(sub, base, target string, pr int, head, file, runID, out, audi
 		return fmt.Errorf("lock plan: --plan-file: %w", err)
 	}
 	q.Set("head_sha", head)
-	q.Set("run_id", runID)
 	resp, _, err := rawCall(ctx, http.MethodPost, u+q.Encode(), token, plan)
 	if err != nil {
 		return err

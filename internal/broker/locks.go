@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -21,8 +22,9 @@ type Lock struct {
 	PR     int    `json:"pr"`
 	// HeadSHA is the pull request's head when the lock was taken or the plan made.
 	HeadSHA string `json:"head_sha"`
-	// PlanSHA256 and PlanRun: the saved plan /upds plan made, and the run that made it (where
-	// the apply downloads it from).
+	// Run is the run that took the lock (from its token): only it may keep a plan in it, once.
+	Run string `json:"run,omitempty"`
+	// PlanSHA256 and PlanRun: the saved plan /upds plan made, and the run that made it.
 	PlanSHA256 string    `json:"plan_sha256,omitempty"`
 	PlanRun    string    `json:"plan_run,omitempty"`
 	By         string    `json:"by,omitempty"`
@@ -54,7 +56,6 @@ type LockInput struct {
 	PR         int    `json:"pr"`
 	HeadSHA    string `json:"head_sha"`
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
-	RunID      string `json:"run_id,omitempty"`
 	// Force releases a lock another pull request holds.
 	Force bool `json:"force,omitempty"`
 }
@@ -88,8 +89,6 @@ func checkLockInput(in LockInput, withPlan bool) error {
 		return refuse(400, "head_sha: the pull request's head commit")
 	case withPlan && !hexPattern(in.PlanSHA256):
 		return refuse(400, "plan_sha256: the hex SHA-256 of the saved plan")
-	case withPlan && (in.RunID == "" || len(in.RunID) > 32):
-		return refuse(400, "run_id: the run that made the plan")
 	}
 	return nil
 }
@@ -146,7 +145,7 @@ func (s *Service) TakeLock(ctx context.Context, token, target string, in LockInp
 			old = l.PlanSHA256
 			l.HeadSHA, l.PlanSHA256, l.PlanRun = in.HeadSHA, "", ""
 		}
-		l.By = run["actor"]
+		l.By, l.Run = run["actor"], runOf(run)
 		return nil
 	})
 	if err == nil {
@@ -155,8 +154,33 @@ func (s *Service) TakeLock(ctx context.Context, token, target string, in LockInp
 	return l, err
 }
 
+// runOf names a run (and its attempt) from its token's claims.
+func runOf(run map[string]string) string {
+	id := run["run_id"] + run["pipeline_id"]
+	if a := run["run_attempt"]; a != "" {
+		id += "/" + a
+	}
+	return id
+}
+
+// planOK says why a run may not keep a plan in a lock, or "" if it may: the lock must be held by
+// the pull request at that head, taken by this run, which has not kept a plan in it yet.
+func planOK(l *Lock, run map[string]string, in LockInput) string {
+	switch {
+	case l == nil || l.PR != in.PR || l.Repo != run["repository"]:
+		return fmt.Sprintf("pull request #%d does not hold this target; run /upds plan again", in.PR)
+	case l.HeadSHA != in.HeadSHA:
+		return fmt.Sprintf("pull request #%d has new commits since the lock was taken; run /upds plan again", in.PR)
+	case l.Run == "" || l.Run != runOf(run):
+		return "only the run that took the lock keeps a plan in it; run /upds plan again"
+	case l.PlanRun == l.Run:
+		return "this run has kept a plan already; a second one is refused (run /upds plan again)"
+	}
+	return ""
+}
+
 // RecordPlan records the plan /upds plan made, for the pull request that holds the lock at that
-// head.
+// head, from the run that took it.
 func (s *Service) RecordPlan(ctx context.Context, token, target string, in LockInput) (*Lock, error) {
 	run, _, err := s.lockCaller(ctx, token, target)
 	if err != nil {
@@ -167,14 +191,15 @@ func (s *Service) RecordPlan(ctx context.Context, token, target string, in LockI
 	}
 	old := ""
 	l, err := s.writeLock(ctx, target, func(l *Lock, now time.Time) error {
-		switch {
-		case l.PR != in.PR || l.Repo != run["repository"]:
-			return refuse(409, "pull request #%d does not hold target %s; run /upds plan again", in.PR, target)
-		case l.HeadSHA != in.HeadSHA:
-			return refuse(409, "pull request #%d has new commits since the lock was taken; run /upds plan again", in.PR)
+		cur := l
+		if l.PR == 0 {
+			cur = nil
+		}
+		if why := planOK(cur, run, in); why != "" {
+			return refuse(409, "%s", why)
 		}
 		old = l.PlanSHA256
-		l.PlanSHA256, l.PlanRun, l.By = in.PlanSHA256, in.RunID, run["actor"]
+		l.PlanSHA256, l.PlanRun, l.By = in.PlanSHA256, runOf(run), run["actor"]
 		return nil
 	})
 	if err == nil && old != in.PlanSHA256 {
@@ -188,15 +213,8 @@ func (s *Service) RecordPlan(ctx context.Context, token, target string, in LockI
 func (s *Service) StorePlan(ctx context.Context, keys *Keys, token, target string, in LockInput, plan []byte) (*Lock, error) {
 	sum := sha256.Sum256(plan)
 	in.PlanSHA256 = hex.EncodeToString(sum[:])
-	l, err := s.GetLock(ctx, token, target)
-	if err != nil {
+	if err := s.MayStorePlan(ctx, token, target, in); err != nil {
 		return nil, err
-	}
-	if err := checkLockInput(in, true); err != nil {
-		return nil, err
-	}
-	if l == nil || l.PR != in.PR || l.HeadSHA != in.HeadSHA {
-		return nil, refuse(409, "pull request #%d does not hold target %s at that head; run /upds plan again", in.PR, target)
 	}
 	sealed, err := keys.SealBytes(plan, "plan:"+target+":"+in.PlanSHA256)
 	if err != nil {
@@ -206,6 +224,28 @@ func (s *Service) StorePlan(ctx context.Context, keys *Keys, token, target strin
 		return nil, err
 	}
 	return s.RecordPlan(ctx, token, target, in)
+}
+
+// MayStorePlan checks, before a plan is read, that this run may keep one in the target's lock.
+func (s *Service) MayStorePlan(ctx context.Context, token, target string, in LockInput) error {
+	run, _, err := s.lockCaller(ctx, token, target)
+	if err != nil {
+		return err
+	}
+	if in.PlanSHA256 == "" {
+		in.PlanSHA256 = strings.Repeat("0", 64) // the plan is not read yet
+	}
+	if err := checkLockInput(in, true); err != nil {
+		return err
+	}
+	l, _, err := s.lock(ctx, target)
+	if err != nil {
+		return err
+	}
+	if why := planOK(l, run, in); why != "" {
+		return refuse(409, "%s", why)
+	}
+	return nil
 }
 
 // FetchPlan returns the saved plan of the pull request that holds the target.
@@ -274,10 +314,7 @@ func (s *Service) ReleaseLock(ctx context.Context, token, target string, in Lock
 			return err
 		}
 		if cur == nil {
-			if ver != "" {
-				s.Store.Delete(ctx, lockKey(target)) // expired
-			}
-			return nil
+			return nil // free (an expired lock counts as none, and is overwritten when taken)
 		}
 		if !in.Force && (cur.PR != in.PR || cur.Repo != run["repository"]) {
 			return refuse(409, "target %s is held by pull request #%d of %s, not #%d (force releases it)", target, cur.PR, cur.Repo, in.PR)
