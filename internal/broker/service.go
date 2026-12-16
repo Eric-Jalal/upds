@@ -1,0 +1,654 @@
+package broker
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/internal/oidc"
+	"github.com/Eric-Jalal/upds/internal/plan"
+	"github.com/Eric-Jalal/upds/internal/redact"
+	"github.com/Eric-Jalal/upds/internal/registry"
+	"github.com/Eric-Jalal/upds/internal/risk"
+)
+
+// Granter makes and takes away grants.
+type Granter interface {
+	Grant(ctx context.Context, t *Target, r *Request) (*grant.Record, error)
+	Revoke(ctx context.Context, t *Target, rec *grant.Record) error
+}
+
+// Service holds the broker's logic, independent of HTTP.
+type Service struct {
+	Config    *Config
+	Store     Store
+	Registry  *registry.Registry
+	Granter   Granter
+	Verifiers oidc.Set
+	Notify    func(ctx context.Context, r *Request, text string)
+	Now       func() time.Time
+	Log       *slog.Logger
+}
+
+// Error is a refusal with an HTTP status.
+type Error struct {
+	Status int
+	Msg    string
+}
+
+func (e *Error) Error() string { return e.Msg }
+
+func refuse(status int, format string, a ...any) error {
+	return &Error{Status: status, Msg: fmt.Sprintf(format, a...)}
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// CreateInput is what a pipeline sends.
+type CreateInput struct {
+	Target string `json:"target"`
+	Phase  string `json:"phase"`
+	// Plan is the plan document, reduced by `upds request` (the broker reduces it again).
+	Plan       json.RawMessage `json:"plan,omitempty"`
+	PlanSHA256 string          `json:"plan_sha256,omitempty"`
+	// Types are the resource and data source types to read, for the plan phase.
+	Types []string `json:"types,omitempty"`
+	TTL   string   `json:"ttl,omitempty"`
+}
+
+const maxTypes = 2000
+
+// Create verifies the pipeline's token, derives the permissions of its plan and stores a pending
+// request. It returns the request and the poll token, which only the pipeline learns.
+func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Request, string, error) {
+	claims, err := s.Verifiers.Verify(ctx, token)
+	if err != nil {
+		return nil, "", refuse(401, "%v", err)
+	}
+	run := flatten(claims)
+	t := s.Config.Target(in.Target)
+	if t == nil {
+		return nil, "", refuse(404, "no target %q", in.Target)
+	}
+	if ok, why := t.Matches(run); !ok {
+		s.Log.Warn("request refused", "event", "request.refused", "target", t.Name, "reason", why, "sub", run["sub"])
+		return nil, "", refuse(403, "this pipeline may not ask for target %q: %s", t.Name, why)
+	}
+	ttl := time.Duration(t.TTL)
+	if in.TTL != "" {
+		if ttl, err = time.ParseDuration(in.TTL); err != nil || ttl < time.Minute || ttl > time.Duration(t.MaxTTL) {
+			return nil, "", refuse(400, "ttl %q: between 1m and %s", in.TTL, time.Duration(t.MaxTTL))
+		}
+	}
+	now := s.now()
+	r := &Request{
+		ID: newToken(16), Target: t.Name, Platform: t.Platform, Status: StatusPending,
+		Created: now, Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), TTL: int64(ttl / time.Second),
+		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256,
+	}
+	rep, err := s.derive(t, in, r)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := s.fill(t, r, rep); err != nil {
+		return nil, "", err
+	}
+	poll := newToken(32)
+	r.PollHash = digest(poll)
+	r.Hash = hashOf(r)
+	r.event(now, fmt.Sprintf("asked for %d permissions on %s", len(r.Permissions), r.Grantee))
+	if err := s.link(ctx, t, r); err != nil {
+		return nil, "", err
+	}
+	if _, err := putJSON(ctx, s.Store, "requests/"+r.ID+".json", r, ""); err != nil {
+		return nil, "", err
+	}
+	if _, err := s.Store.Put(ctx, "open/"+r.ID, []byte("{}"), ""); err != nil {
+		return nil, "", err
+	}
+	s.Log.Info("request created", "event", "request.created", "request", r.ID, "target", t.Name, "phase", r.Phase,
+		"repository", r.Repository(), "run", r.Run["run_id"], "actor", r.Actor(), "permissions", len(r.Permissions), "risky", r.Risky)
+	if s.Notify != nil {
+		s.Notify(ctx, r, s.announce(r))
+	}
+	return r, poll, nil
+}
+
+// derive computes the report for the request's phase.
+func (s *Service) derive(t *Target, in CreateInput, r *Request) (*derive.Report, error) {
+	switch in.Phase {
+	case PhaseApply, "":
+		r.Phase = PhaseApply
+		if len(in.Plan) == 0 {
+			return nil, refuse(400, "no plan")
+		}
+		if !hexPattern(in.PlanSHA256) {
+			return nil, refuse(400, "plan_sha256: the hex SHA-256 of the saved plan file")
+		}
+		reduced, err := redact.Plan(in.Plan)
+		if err != nil {
+			return nil, refuse(400, "%v", err)
+		}
+		p, err := plan.Parse(bytes.NewReader(reduced), t.Tool, true)
+		if err != nil {
+			return nil, refuse(400, "%v", err)
+		}
+		return derive.Derive(p, s.Registry), nil
+	case PhasePlan:
+		r.Phase = PhasePlan
+		if len(in.Types) == 0 || len(in.Types) > maxTypes {
+			return nil, refuse(400, "types: between 1 and %d resource types", maxTypes)
+		}
+		types := map[string]bool{}
+		for _, typ := range in.Types {
+			if !typePattern(typ) {
+				return nil, refuse(400, "%q is not a resource type name", typ)
+			}
+			types[typ] = true
+		}
+		list := make([]string, 0, len(types))
+		for typ := range types {
+			list = append(list, typ)
+		}
+		sort.Strings(list)
+		return derive.Reads(t.Tool, list, s.Registry), nil
+	}
+	return nil, refuse(400, "phase %q: want plan or apply", in.Phase)
+}
+
+func hexPattern(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func typePattern(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// fill puts the derivation into the request and applies the target's rules.
+func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
+	set := rep.Permissions(false)
+	perms := append([]string{}, set[t.Platform]...)
+	r.Elsewhere = map[string]int{}
+	for platform, list := range set {
+		if platform != t.Platform {
+			r.Elsewhere[platform] = len(list)
+		}
+	}
+	if r.Phase == PhasePlan {
+		var reads []string
+		for _, p := range perms {
+			if derive.IsReadPermission(t.Platform, p) {
+				reads = append(reads, p)
+			}
+		}
+		perms = reads
+	}
+	r.Extra = append([]string{}, t.Extra...)
+	perms = append(perms, t.Extra...)
+	r.Permissions = uniqueSorted(perms)
+	for _, u := range rep.Usages() {
+		if u.Platform == t.Platform {
+			r.Usages = append(r.Usages, u)
+		}
+	}
+	for _, p := range r.Extra {
+		r.Usages = append(r.Usages, derive.Usage{Permission: p, Platform: t.Platform, Write: !derive.IsReadPermission(t.Platform, p),
+			Risk: risk.Classify(t.Platform, p), NeededBy: []string{"target " + t.Name + ": extra permission every grant carries"}})
+	}
+	for _, p := range r.Permissions {
+		if risk.Classify(t.Platform, p) != "" {
+			r.Risky++
+		}
+	}
+	r.Changes, r.Missing, r.Gaps, r.Counts = rep.Changes, rep.Missing, rep.Gaps, rep.Counts()
+	for _, c := range rep.Changes {
+		if strings.Contains(strings.Join(c.Actions, ","), "delete") {
+			r.Destructive = append(r.Destructive, c.Address)
+		}
+	}
+	switch {
+	case len(r.Permissions) == 0:
+		return refuse(422, "the plan needs no %s permissions: nothing to grant", t.Platform)
+	case t.FailClosed && len(r.Missing) > 0:
+		return refuse(422, "%d resource(s) have no permission declaration (fail_closed): %s", len(r.Missing), r.Missing[0].Type)
+	case t.DenyRisky && r.Risky > 0:
+		return refuse(422, "the plan needs %d permission(s) that can widen access or act as another identity (deny_risky)", r.Risky)
+	}
+	r.Needed = t.Approvals
+	if r.Risky > 0 {
+		r.Needed = t.ApprovalsRisky
+	}
+	switch t.Platform {
+	case "gcp":
+		m, err := t.GCP.MemberFor(r.Run)
+		if err != nil {
+			return refuse(422, "%v", err)
+		}
+		r.Grantee = m
+		if err := (grant.GCPRequest{Project: t.GCP.Project, Member: m, RoleID: t.GCP.RoleID, Permissions: r.Permissions,
+			TTL: time.Duration(r.TTL) * time.Second}).Validate(); err != nil {
+			return refuse(422, "%v", err)
+		}
+	case "aws":
+		r.Grantee = "role/" + t.AWS.Role
+		if err := (grant.AWSRequest{Role: t.AWS.Role, PolicyName: t.AWS.PolicyName, Actions: r.Permissions,
+			TTL: time.Duration(r.TTL) * time.Second}).Validate(); err != nil {
+			return refuse(422, "%v", err)
+		}
+	}
+	return nil
+}
+
+func uniqueSorted(in []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, s := range in {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// link records the request as its run's latest, and supersedes an undecided earlier request of
+// the same run. A granted earlier request is revoked when this one is granted.
+func (s *Service) link(ctx context.Context, t *Target, r *Request) error {
+	key := runKey(t.Name, r.Run)
+	if key == "" {
+		return nil
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		var prev struct {
+			ID string `json:"id"`
+		}
+		ver, err := getJSON(ctx, s.Store, "runs/"+key+".json", &prev)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if _, err := putJSON(ctx, s.Store, "runs/"+key+".json", map[string]string{"id": r.ID}, ver); errors.Is(err, ErrConflict) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if prev.ID == "" {
+			return nil
+		}
+		// Point at the run's request that may hold a grant: the previous one if it was granted,
+		// otherwise whatever that one pointed at, so a chain of retries still reaches it.
+		p, err := update(ctx, s.Store, "requests/"+prev.ID+".json", func(p *Request) error {
+			if p.Status == StatusPending {
+				p.end(s.now(), StatusSuperseded, "superseded by "+r.ID)
+			}
+			return nil
+		})
+		switch {
+		case errors.Is(err, ErrNotFound):
+		case err != nil:
+			return err
+		case p.Status == StatusGranted || p.Status == StatusGranting:
+			r.Previous = p.ID
+		default:
+			r.Previous = p.Previous
+		}
+		return nil
+	}
+	return ErrConflict
+}
+
+// Get returns a request.
+func (s *Service) Get(ctx context.Context, id string) (*Request, error) {
+	if !idPattern(id) {
+		return nil, refuse(404, "no such request")
+	}
+	var r Request
+	if _, err := getJSON(ctx, s.Store, "requests/"+id+".json", &r); errors.Is(err, ErrNotFound) {
+		return nil, refuse(404, "no such request")
+	} else if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func idPattern(id string) bool {
+	if len(id) < 20 || len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= '2' && c <= '7') {
+			return false
+		}
+	}
+	return true
+}
+
+// ForPipeline returns a request to the pipeline that created it, which proves it with the poll
+// token.
+func (s *Service) ForPipeline(ctx context.Context, id, poll string) (*Request, error) {
+	r, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if subtle.ConstantTimeCompare([]byte(digest(poll)), []byte(r.PollHash)) != 1 {
+		return nil, refuse(404, "no such request")
+	}
+	return r, nil
+}
+
+// Decide records an approver's decision. The approver's identity has been verified by the
+// caller (passkey or one-time code). When enough approvals are in, it grants.
+func (s *Service) Decide(ctx context.Context, id string, d Decision, approve bool, hash string) (*Request, error) {
+	t := (*Target)(nil)
+	grantNow := false
+	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {
+		grantNow = false
+		t = s.Config.Target(r.Target)
+		if t == nil {
+			return refuse(409, "target %q is no longer configured", r.Target)
+		}
+		now := s.now()
+		if r.Status == StatusPending && now.After(r.Deadline) {
+			r.end(now, StatusExpired, "expired without a decision")
+			return nil
+		}
+		if r.Status != StatusPending {
+			return refuse(409, "this request is %s", r.Status)
+		}
+		if hash != r.Hash {
+			return refuse(409, "the request changed since the page was loaded; reload it")
+		}
+		if !t.MayApprove(d.Approver) {
+			return refuse(403, "%s may not decide on target %s", d.Approver, t.Name)
+		}
+		if !approve {
+			r.Denial = &d
+			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
+			return nil
+		}
+		if t.DistinctApprover && s.loginOf(d.Approver) != "" && strings.EqualFold(s.loginOf(d.Approver), r.Actor()) {
+			return refuse(403, "%s started this run and may not approve it (distinct_approver)", d.Approver)
+		}
+		if r.Approved(d.Approver) {
+			return refuse(409, "%s has already approved", d.Approver)
+		}
+		r.Approvals = append(r.Approvals, d)
+		r.event(now, d.Approver+" approved with "+d.Method)
+		if len(r.Approvals) >= r.Needed {
+			r.Status = StatusGranting
+			grantNow = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.Log.Info("decision", "event", "request.decision", "request", id, "approver", d.Approver, "method", d.Method,
+		"approve", approve, "status", r.Status)
+	if !grantNow {
+		if r.Status == StatusDenied && s.Notify != nil {
+			s.Notify(ctx, r, fmt.Sprintf("upds: %s denied the request of %s for %s.", d.Approver, r.Repository(), r.Target))
+		}
+		return r, nil
+	}
+	// The approver's page may close while the grant is made; finish it regardless.
+	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	return s.grant(gctx, t, r)
+}
+
+func (s *Service) loginOf(approver string) string {
+	for _, a := range s.Config.Approvers {
+		if a.Name == approver {
+			return a.Login
+		}
+	}
+	return ""
+}
+
+// grant takes away the run's earlier grant, if any, then makes this one.
+func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, error) {
+	if r.Previous != "" {
+		if err := s.revokeRequest(ctx, r.Previous, "replaced by "+r.ID); err != nil {
+			return s.fail(ctx, r.ID, fmt.Errorf("revoking the run's earlier grant %s: %w", r.Previous, err))
+		}
+	}
+	rec, err := s.Granter.Grant(ctx, t, r)
+	if err != nil {
+		return s.fail(ctx, r.ID, err)
+	}
+	out, err := update(ctx, s.Store, "requests/"+r.ID+".json", func(x *Request) error {
+		x.Grant = rec
+		x.Status = StatusGranted
+		x.event(s.now(), fmt.Sprintf("granted %d permissions to %s until %s", len(rec.Permissions), x.Grantee, rec.Expires.Format(time.RFC3339)))
+		return nil
+	})
+	if err != nil {
+		// The grant exists but could not be recorded: take it away rather than leave it unseen.
+		if rerr := s.Granter.Revoke(context.WithoutCancel(ctx), t, rec); rerr != nil {
+			s.Log.Error("grant made but not recorded, and revoking it failed", "event", "grant.orphan", "request", r.ID, "error", rerr.Error())
+		}
+		return nil, err
+	}
+	s.Log.Info("granted", "event", "request.granted", "request", r.ID, "grantee", r.Grantee, "permissions", len(rec.Permissions), "expires", rec.Expires)
+	return out, nil
+}
+
+func (s *Service) fail(ctx context.Context, id string, cause error) (*Request, error) {
+	s.Log.Error("grant failed", "event", "request.failed", "request", id, "error", cause.Error())
+	return update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+		x.Error = cause.Error()
+		x.end(s.now(), StatusFailed, "grant failed: "+cause.Error())
+		return nil
+	})
+}
+
+// Done is called by the pipeline when its run is over: the grant is taken away, or an undecided
+// request withdrawn.
+func (s *Service) Done(ctx context.Context, id, poll string) (*Request, error) {
+	r, err := s.ForPipeline(ctx, id, poll)
+	if err != nil {
+		return nil, err
+	}
+	switch r.Status {
+	case StatusPending:
+		return update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+			if x.Status == StatusPending {
+				x.end(s.now(), StatusWithdrawn, "withdrawn by the run")
+			}
+			return nil
+		})
+	case StatusGranted:
+		if err := s.revokeRequest(ctx, id, "the run is done"); err != nil {
+			return nil, err
+		}
+		return s.Get(ctx, id)
+	}
+	return r, nil
+}
+
+// revokeRequest takes a request's grant away and records it.
+func (s *Service) revokeRequest(ctx context.Context, id, why string) error {
+	r, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if r.Status != StatusGranted || r.Grant == nil {
+		return nil
+	}
+	t := s.Config.Target(r.Target)
+	if t == nil {
+		return fmt.Errorf("target %q is no longer configured", r.Target)
+	}
+	if err := s.Granter.Revoke(ctx, t, r.Grant); err != nil {
+		return err
+	}
+	status := StatusRevoked
+	if s.now().After(r.Grant.Expires) {
+		status = StatusExpired
+	}
+	_, err = update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+		if x.Status == StatusGranted {
+			x.end(s.now(), status, "grant taken away: "+why)
+		}
+		return nil
+	})
+	if err == nil {
+		s.Log.Info("revoked", "event", "request.revoked", "request", id, "why", why)
+	}
+	return err
+}
+
+// Sweep expires undecided requests past their deadline and cleans up expired grants. The IAM
+// condition already makes an expired grant useless; the sweep removes its traces.
+func (s *Service) Sweep(ctx context.Context) error {
+	keys, err := s.Store.List(ctx, "open/")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, key := range keys {
+		id := strings.TrimPrefix(key, "open/")
+		r, err := s.Get(ctx, id)
+		if err != nil {
+			var e *Error
+			if errors.As(err, &e) && e.Status == 404 {
+				s.Store.Delete(ctx, key)
+				continue
+			}
+			errs = append(errs, err)
+			continue
+		}
+		now := s.now()
+		switch {
+		case r.Status == StatusPending && now.After(r.Deadline):
+			_, err = update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+				if x.Status == StatusPending {
+					x.end(now, StatusExpired, "expired without a decision")
+				}
+				return nil
+			})
+		case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
+			err = s.revokeRequest(ctx, id, "expired")
+		case r.Status == StatusGranting && now.Sub(r.Created) > time.Duration(s.Config.ApprovalWindow)+10*time.Minute:
+			_, err = s.fail(ctx, id, errors.New("the grant did not finish; any binding it made carries its own expiry"))
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", id, err))
+			continue
+		}
+		if r, err = s.Get(ctx, id); err == nil && Final(r.Status) {
+			s.Store.Delete(ctx, key)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// announce is the notification text for a new request.
+func (s *Service) announce(r *Request) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "upds: %s asks for %d %s permissions on target %s", r.Repository(), len(r.Permissions), r.Platform, r.Target)
+	if r.Risky > 0 {
+		fmt.Fprintf(&b, " (%d can widen access)", r.Risky)
+	}
+	if len(r.Destructive) > 0 {
+		fmt.Fprintf(&b, ", destroys %d resource(s)", len(r.Destructive))
+	}
+	if a := r.Actor(); a != "" {
+		fmt.Fprintf(&b, ", started by %s", a)
+	}
+	fmt.Fprintf(&b, ". Review: %s", s.ApproveURL(r.ID))
+	return b.String()
+}
+
+// ApproveURL is the page where approvers decide.
+func (s *Service) ApproveURL(id string) string {
+	return s.Config.PublicURL + "/r/" + id
+}
+
+// reason is the grant's description, at most 200 characters.
+func reason(r *Request) string {
+	approvers := make([]string, 0, len(r.Approvals))
+	for _, d := range r.Approvals {
+		approvers = append(approvers, d.Approver)
+	}
+	s := fmt.Sprintf("upds %s %s run %s approved by %s", r.ID, r.Repository(), r.Run["run_id"]+r.Run["pipeline_id"], strings.Join(approvers, ","))
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
+}
+
+// CloudGranter grants on Google Cloud and AWS with the broker's own credentials.
+type CloudGranter struct {
+	GCP *grant.GCP
+	AWS *grant.AWS
+}
+
+// Grant implements Granter.
+func (g CloudGranter) Grant(ctx context.Context, t *Target, r *Request) (*grant.Record, error) {
+	ttl := time.Duration(r.TTL) * time.Second
+	switch t.Platform {
+	case "gcp":
+		if g.GCP == nil {
+			return nil, errors.New("no Google Cloud credentials")
+		}
+		return g.GCP.Grant(ctx, grant.GCPRequest{Project: t.GCP.Project, Member: r.Grantee, RoleID: t.GCP.RoleID,
+			Permissions: r.Permissions, TTL: ttl, Reason: reason(r)})
+	case "aws":
+		if g.AWS == nil {
+			return nil, errors.New("no AWS credentials")
+		}
+		return g.AWS.Grant(ctx, grant.AWSRequest{Role: t.AWS.Role, PolicyName: t.AWS.PolicyName, Actions: r.Permissions,
+			TTL: ttl, Reason: reason(r)})
+	}
+	return nil, fmt.Errorf("platform %q", t.Platform)
+}
+
+// Revoke implements Granter.
+func (g CloudGranter) Revoke(ctx context.Context, t *Target, rec *grant.Record) error {
+	switch rec.Platform {
+	case "gcp":
+		if g.GCP == nil {
+			return errors.New("no Google Cloud credentials")
+		}
+		_, err := g.GCP.Revoke(ctx, rec)
+		return err
+	case "aws":
+		if g.AWS == nil {
+			return errors.New("no AWS credentials")
+		}
+		return g.AWS.Revoke(ctx, rec)
+	}
+	return fmt.Errorf("platform %q", rec.Platform)
+}

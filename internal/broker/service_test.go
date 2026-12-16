@@ -1,0 +1,369 @@
+package broker
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/internal/oidc"
+	"github.com/Eric-Jalal/upds/internal/oidc/oidctest"
+	"github.com/Eric-Jalal/upds/internal/registry"
+)
+
+const testConfig = `
+public_url: https://broker.example
+store: memory
+issuers:
+  - issuer: ISSUER
+approvers:
+  - name: alice
+    login: alice-gh
+  - name: bob
+targets:
+  - name: prod
+    platform: gcp
+    gcp:
+      project: my-project
+      member: serviceAccount:apply@my-project.iam.gserviceaccount.com
+    claims:
+      repository: acme/infra
+      ref: refs/heads/*
+    extra: [storage.objects.get]
+    approvals: 1
+    approvals_risky: 2
+    distinct_approver: true
+`
+
+type fakeGranter struct {
+	mu      sync.Mutex
+	grants  []*grant.Record
+	revoked []string
+	fail    error
+}
+
+func (f *fakeGranter) Grant(_ context.Context, t *Target, r *Request) (*grant.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	rec := &grant.Record{ID: "g" + r.ID[:6], Platform: t.Platform, Member: r.Grantee, Permissions: r.Permissions,
+		Created: time.Now(), Expires: time.Now().Add(time.Duration(r.TTL) * time.Second), Reason: reason(r)}
+	f.grants = append(f.grants, rec)
+	return rec, nil
+}
+
+func (f *fakeGranter) Revoke(_ context.Context, _ *Target, rec *grant.Record) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revoked = append(f.revoked, rec.ID)
+	return nil
+}
+
+type fixture struct {
+	svc     *Service
+	issuer  *oidctest.Issuer
+	granter *fakeGranter
+	now     time.Time
+	notes   []string
+}
+
+var testRegistry *registry.Registry
+
+func newFixture(t *testing.T, config string) *fixture {
+	t.Helper()
+	is, err := oidctest.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(is.Server.Close)
+	cfg, err := ParseConfig([]byte(strings.ReplaceAll(config, "ISSUER", is.URL())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if testRegistry == nil {
+		if testRegistry, err = registry.Load(registry.Options{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fixture{issuer: is, granter: &fakeGranter{}, now: time.Now().UTC()}
+	f.svc = &Service{
+		Config: cfg, Store: NewMemory(), Registry: testRegistry, Granter: f.granter,
+		Verifiers: oidc.Set{is.URL(): {Issuer: is.URL(), Audience: cfg.PublicURL, AllowHTTP: true}},
+		Now:       func() time.Time { return f.now },
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Notify:    func(_ context.Context, _ *Request, text string) { f.notes = append(f.notes, text) },
+	}
+	return f
+}
+
+func (f *fixture) token(claims map[string]any) string {
+	base := map[string]any{"sub": "repo:acme/infra:ref:refs/heads/main", "repository": "acme/infra", "ref": "refs/heads/main",
+		"run_id": "777", "actor": "alice-gh", "sha": "abc123"}
+	for k, v := range claims {
+		base[k] = v
+	}
+	return f.issuer.Token("https://broker.example", base)
+}
+
+func planInput(t *testing.T, path string) CreateInput {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return CreateInput{Target: "prod", Phase: PhaseApply, Plan: raw, PlanSHA256: hex.EncodeToString(sum[:])}
+}
+
+func status(err error) int {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status
+	}
+	return 0
+}
+
+func TestApproveGrantDone(t *testing.T) {
+	f := newFixture(t, testConfig)
+	ctx := context.Background()
+	r, poll, err := f.svc.Create(ctx, f.token(nil), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != StatusPending || len(r.Permissions) < 20 || r.Grantee != "serviceAccount:apply@my-project.iam.gserviceaccount.com" {
+		t.Fatalf("request: %+v", r)
+	}
+	if !contains(r.Permissions, "storage.objects.get") || !contains(r.Permissions, "pubsub.topics.create") {
+		t.Fatalf("permissions: %v", r.Permissions)
+	}
+	if r.Risky == 0 || r.Needed != 2 {
+		t.Fatalf("the example plan has risky permissions and needs two approvals: risky=%d needed=%d", r.Risky, r.Needed)
+	}
+	if len(f.notes) != 1 || !strings.Contains(f.notes[0], "https://broker.example/r/"+r.ID) {
+		t.Fatalf("notification: %v", f.notes)
+	}
+
+	// The run's own actor may not approve it.
+	if _, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "alice", Method: "totp"}, true, r.Hash); status(err) != 403 {
+		t.Fatalf("self-approval: %v", err)
+	}
+	// A stale page cannot approve a different request body.
+	if _, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "totp"}, true, "stale"); status(err) != 409 {
+		t.Fatalf("stale hash: %v", err)
+	}
+	r2, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash)
+	if err != nil || r2.Status != StatusPending {
+		t.Fatalf("first of two approvals: %v %+v", err, r2)
+	}
+	if _, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash); status(err) != 409 {
+		t.Fatalf("same approver twice: %v", err)
+	}
+	if len(f.granter.grants) != 0 {
+		t.Fatal("granted before enough approvals")
+	}
+
+	// A run started by someone else can be approved by alice.
+	f2 := newFixture(t, testConfig)
+	r3, _, err := f2.svc.Create(ctx, f2.token(map[string]any{"actor": "carol"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2.svc.Decide(ctx, r3.ID, Decision{Approver: "bob", Method: "passkey"}, true, r3.Hash)
+	r3, err = f2.svc.Decide(ctx, r3.ID, Decision{Approver: "alice", Method: "totp"}, true, r3.Hash)
+	if err != nil || r3.Status != StatusGranted || r3.Grant == nil {
+		t.Fatalf("second approval should grant: %v %+v", err, r3)
+	}
+	if len(f2.granter.grants) != 1 || !strings.Contains(f2.granter.grants[0].Reason, "bob,alice") {
+		t.Fatalf("grants: %+v", f2.granter.grants)
+	}
+
+	// Only the pipeline (poll token) can see and end its request.
+	if _, err := f.svc.ForPipeline(ctx, r.ID, "wrong"); status(err) != 404 {
+		t.Fatalf("wrong poll token: %v", err)
+	}
+	if got, err := f.svc.Done(ctx, r.ID, poll); err != nil || got.Status != StatusWithdrawn {
+		t.Fatalf("done before a decision withdraws: %v %+v", err, got)
+	}
+}
+
+func TestDoneRevokes(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1", 1))
+	ctx := context.Background()
+	r, poll, err := f.svc.Create(ctx, f.token(map[string]any{"actor": "carol"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash); err != nil || r.Status != StatusGranted {
+		t.Fatalf("%v %+v", err, r)
+	}
+	if r, err = f.svc.Done(ctx, r.ID, poll); err != nil || r.Status != StatusRevoked {
+		t.Fatalf("%v %+v", err, r)
+	}
+	if len(f.granter.revoked) != 1 {
+		t.Fatalf("revoked: %v", f.granter.revoked)
+	}
+	if _, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "alice", Method: "totp"}, true, r.Hash); status(err) != 409 {
+		t.Fatalf("decision on a finished request: %v", err)
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	f := newFixture(t, testConfig)
+	ctx := context.Background()
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	cases := map[string]struct {
+		token string
+		in    CreateInput
+		want  int
+	}{
+		"other repository": {f.token(map[string]any{"repository": "evil/infra"}), in, 403},
+		"tag ref":          {f.token(map[string]any{"ref": "refs/tags/v1"}), in, 403},
+		"bad token":        {"x.y.z", in, 401},
+		"unknown target":   {f.token(nil), CreateInput{Target: "nope", Plan: in.Plan, PlanSHA256: in.PlanSHA256}, 404},
+		"no plan hash":     {f.token(nil), CreateInput{Target: "prod", Plan: in.Plan}, 400},
+		"ttl too long":     {f.token(nil), CreateInput{Target: "prod", Plan: in.Plan, PlanSHA256: in.PlanSHA256, TTL: "5h"}, 400},
+		"bad type":         {f.token(nil), CreateInput{Target: "prod", Phase: PhasePlan, Types: []string{"../etc"}}, 400},
+	}
+	for name, c := range cases {
+		if _, _, err := f.svc.Create(ctx, c.token, c.in); status(err) != c.want {
+			t.Errorf("%s: got %v, want HTTP %d", name, err, c.want)
+		}
+	}
+
+	deny := newFixture(t, strings.Replace(testConfig, "distinct_approver: true", "distinct_approver: true\n    deny_risky: true", 1))
+	if _, _, err := deny.svc.Create(ctx, deny.token(nil), in); status(err) != 422 {
+		t.Errorf("deny_risky: %v", err)
+	}
+}
+
+func TestSupersedeAndReplaceGrant(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1", 1))
+	ctx := context.Background()
+	tok := f.token(map[string]any{"actor": "carol"})
+	plan, _, err := f.svc.Create(ctx, tok, CreateInput{Target: "prod", Phase: PhasePlan, Types: []string{"google_pubsub_topic", "google_service_account"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range plan.Permissions {
+		if p != "storage.objects.get" && !strings.HasSuffix(p, ".get") && !strings.HasSuffix(p, ".list") && !strings.Contains(p, ".getIamPolicy") {
+			t.Errorf("plan phase asks for a non-read permission: %s", p)
+		}
+	}
+	plan, err = f.svc.Decide(ctx, plan.ID, Decision{Approver: "bob", Method: "passkey"}, true, plan.Hash)
+	if err != nil || plan.Status != StatusGranted {
+		t.Fatalf("%v %+v", err, plan)
+	}
+	first, _, err := f.svc.Create(ctx, tok, planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := f.svc.Create(ctx, tok, planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.Get(ctx, first.ID); got.Status != StatusSuperseded {
+		t.Fatalf("the run's earlier undecided request is %s, want superseded", got.Status)
+	}
+	if second, err = f.svc.Decide(ctx, second.ID, Decision{Approver: "bob", Method: "passkey"}, true, second.Hash); err != nil || second.Status != StatusGranted {
+		t.Fatalf("%v %+v", err, second)
+	}
+	// The run's plan-phase grant is taken away before its apply grant is made, through the
+	// superseded request in between.
+	if len(f.granter.revoked) != 1 || f.granter.revoked[0] != "g"+plan.ID[:6] {
+		t.Fatalf("plan-phase grant not revoked before the apply grant: %v", f.granter.revoked)
+	}
+	if got, _ := f.svc.Get(ctx, plan.ID); got.Status != StatusRevoked {
+		t.Fatalf("plan-phase request is %s, want revoked", got.Status)
+	}
+}
+
+func TestSweepExpires(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1", 1))
+	ctx := context.Background()
+	pending, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "1", "actor": "carol"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "2", "actor": "carol"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Decide(ctx, granted.ID, Decision{Approver: "bob", Method: "passkey"}, true, granted.Hash); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(2 * time.Hour)
+	if err := f.svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{pending.ID, granted.ID} {
+		if r, _ := f.svc.Get(ctx, id); r.Status != StatusExpired {
+			t.Errorf("%s: %s, want expired", id, r.Status)
+		}
+	}
+	if len(f.granter.revoked) != 1 {
+		t.Errorf("expired grant not cleaned up: %v", f.granter.revoked)
+	}
+	if open, _ := f.svc.Store.List(ctx, "open/"); len(open) != 0 {
+		t.Errorf("open markers left: %v", open)
+	}
+}
+
+func TestGrantFailureIsRecorded(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1", 1))
+	f.granter.fail = errors.New("permission denied on setIamPolicy")
+	ctx := context.Background()
+	r, _, err := f.svc.Create(ctx, f.token(map[string]any{"actor": "carol"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash)
+	if err != nil || r.Status != StatusFailed || !strings.Contains(r.Error, "setIamPolicy") {
+		t.Fatalf("%v %+v", err, r)
+	}
+}
+
+func TestConfigChecks(t *testing.T) {
+	bad := map[string]string{
+		"no identity claim":    strings.Replace(testConfig, "repository: acme/infra", "workflow: deploy", 1),
+		"wildcard identity":    strings.Replace(testConfig, "repository: acme/infra", "repository: \"*\"", 1),
+		"http url":             strings.Replace(testConfig, "https://broker.example", "http://broker.example", 1),
+		"unknown field":        testConfig + "\nsurprise: 1\n",
+		"placeholder no claim": strings.Replace(testConfig, "member: serviceAccount:apply@my-project.iam.gserviceaccount.com", "member: principalSet://x/attribute.run_id/{run_id}", 1),
+		"too many approvals":   strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 3", 1),
+	}
+	for name, c := range bad {
+		if _, err := ParseConfig([]byte(strings.ReplaceAll(c, "ISSUER", "https://issuer.example"))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestMemberTemplate(t *testing.T) {
+	g := &GCPTarget{Member: "principalSet://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/ci/attribute.run_id/{run_id}"}
+	m, err := g.MemberFor(map[string]string{"run_id": "12345"})
+	if err != nil || !strings.HasSuffix(m, "/attribute.run_id/12345") {
+		t.Fatal(m, err)
+	}
+	if _, err := g.MemberFor(map[string]string{"run_id": "1/../2"}); err == nil {
+		t.Fatal("claim with a separator accepted into a member")
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

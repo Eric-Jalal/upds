@@ -1,0 +1,243 @@
+package broker
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/hex"
+	"encoding/json"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/grant"
+)
+
+// Request statuses.
+const (
+	StatusPending    = "pending"    // waiting for approvals
+	StatusGranting   = "granting"   // approved, the grant is being made
+	StatusGranted    = "granted"    // the run holds the permissions until the grant expires
+	StatusDenied     = "denied"     // an approver said no
+	StatusFailed     = "failed"     // approved, but the grant could not be made
+	StatusRevoked    = "revoked"    // the run finished and the grant was taken away
+	StatusExpired    = "expired"    // nobody decided in time, or the grant ran out
+	StatusSuperseded = "superseded" // the same run asked again before a decision
+	StatusWithdrawn  = "withdrawn"  // the run gave up before a decision
+)
+
+// Phases: a grant for the plan (refresh reads, before a plan exists) or for the apply.
+const (
+	PhasePlan  = "plan"
+	PhaseApply = "apply"
+)
+
+// Final reports whether a status will not change again.
+func Final(status string) bool {
+	switch status {
+	case StatusPending, StatusGranting, StatusGranted:
+		return false
+	}
+	return true
+}
+
+// Request is one run's request for permissions.
+type Request struct {
+	ID       string    `json:"id"`
+	Target   string    `json:"target"`
+	Phase    string    `json:"phase"`
+	Platform string    `json:"platform"`
+	Status   string    `json:"status"`
+	Created  time.Time `json:"created"`
+	// Deadline is when an undecided request expires.
+	Deadline time.Time `json:"deadline"`
+	Ended    time.Time `json:"ended,omitzero"`
+	TTL      int64     `json:"ttl_seconds"`
+	// Run holds the pipeline token's claims: repository, ref, sha, actor, run id.
+	Run map[string]string `json:"run"`
+	// Member (Google Cloud) or role (AWS) that receives the grant.
+	Grantee    string `json:"grantee"`
+	PlanSHA256 string `json:"plan_sha256,omitempty"`
+	Tool       string `json:"tool"`
+
+	Changes     []derive.Change   `json:"changes"`
+	Usages      []derive.Usage    `json:"usages"`
+	Permissions []string          `json:"permissions"` // exactly what is granted, sorted
+	Extra       []string          `json:"extra,omitempty"`
+	Elsewhere   map[string]int    `json:"other_platforms,omitempty"` // permissions on platforms this target does not grant
+	Missing     []derive.Missing  `json:"missing_manifests,omitempty"`
+	Gaps        []derive.Gap      `json:"incomplete_manifests,omitempty"`
+	Destructive []string          `json:"destructive,omitempty"`
+	Counts      map[string]int    `json:"counts"`
+	Risky       int               `json:"risky"`
+	Hash        string            `json:"hash"`
+	Needed      int               `json:"approvals_needed"`
+	Approvals   []Decision        `json:"approvals,omitempty"`
+	Denial      *Decision         `json:"denial,omitempty"`
+	Grant       *grant.Record     `json:"grant,omitempty"`
+	Error       string            `json:"error,omitempty"`
+	PollHash    string            `json:"poll_hash"`
+	Previous    string            `json:"previous,omitempty"` // earlier request of the same run
+	Events      []Event           `json:"events,omitempty"`
+	Meta        map[string]string `json:"meta,omitempty"`
+}
+
+// Decision is an approver's yes or no.
+type Decision struct {
+	Approver string    `json:"approver"`
+	Method   string    `json:"method"` // passkey or totp
+	At       time.Time `json:"at"`
+	// For a passkey decision, the signed data: the challenge inside client_data is derived
+	// from the request hash and the decision, so the signature proves what was approved.
+	Credential string `json:"credential_id,omitempty"`
+	ClientData string `json:"client_data,omitempty"`
+	AuthData   string `json:"authenticator_data,omitempty"`
+	Signature  string `json:"signature,omitempty"`
+}
+
+// Event is one line of a request's history.
+type Event struct {
+	At   time.Time `json:"at"`
+	What string    `json:"what"`
+}
+
+func (r *Request) event(now time.Time, what string) {
+	r.Events = append(r.Events, Event{At: now, What: what})
+}
+
+func (r *Request) end(now time.Time, status, what string) {
+	r.Status = status
+	r.Ended = now
+	r.event(now, what)
+}
+
+// Approved reports whether an approver already approved.
+func (r *Request) Approved(name string) bool {
+	for _, d := range r.Approvals {
+		if d.Approver == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Repository names the run's source for people: GitHub repository or GitLab project.
+func (r *Request) Repository() string {
+	for _, k := range []string{"repository", "project_path"} {
+		if v := r.Run[k]; v != "" {
+			return v
+		}
+	}
+	return r.Run["sub"]
+}
+
+// RunURL links to the run when the issuer is a known CI system.
+func (r *Request) RunURL() string {
+	switch {
+	case r.Run["iss"] == "https://token.actions.githubusercontent.com" && r.Run["repository"] != "" && r.Run["run_id"] != "":
+		return "https://github.com/" + r.Run["repository"] + "/actions/runs/" + r.Run["run_id"]
+	case r.Run["ci_config_ref_uri"] != "" && r.Run["project_path"] != "" && r.Run["pipeline_id"] != "":
+		host := strings.SplitN(r.Run["ci_config_ref_uri"], "/", 2)[0]
+		return "https://" + host + "/" + r.Run["project_path"] + "/-/pipelines/" + r.Run["pipeline_id"]
+	}
+	return ""
+}
+
+// Actor is who started the run, by their CI login.
+func (r *Request) Actor() string {
+	for _, k := range []string{"actor", "user_login", "build_creator"} {
+		if v := r.Run[k]; v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// runKey identifies a run across its requests (plan phase, then apply), or "" if the token
+// does not say.
+func runKey(target string, run map[string]string) string {
+	id := ""
+	for _, k := range []string{"run_id", "pipeline_id", "build_id"} {
+		if run[k] != "" {
+			id = k + "=" + run[k]
+			break
+		}
+	}
+	if id == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(target + "\x00" + run["iss"] + "\x00" + run["sub"] + "\x00" + id))
+	return hex.EncodeToString(sum[:16])
+}
+
+// hashOf is the digest of everything an approval covers.
+func hashOf(r *Request) string {
+	b, _ := json.Marshal(struct {
+		ID, Target, Phase, Platform, Grantee, PlanSHA256 string
+		TTL                                              int64
+		Permissions                                      []string
+	}{r.ID, r.Target, r.Phase, r.Platform, r.Grantee, r.PlanSHA256, r.TTL, r.Permissions})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// Challenge is what a passkey signs for a decision on a request: a digest of the request hash,
+// the decision and a one-time nonce.
+func Challenge(hash, decision, nonce string) []byte {
+	sum := sha256.Sum256([]byte("upds-approval/v1\x00" + hash + "\x00" + decision + "\x00" + nonce))
+	return sum[:]
+}
+
+var idEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// newToken returns n random bytes, base32 encoded in lower case (URL safe).
+func newToken(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // the system's randomness source failed: nothing safe can continue
+	}
+	return strings.ToLower(idEncoding.EncodeToString(b))
+}
+
+func digest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// flatten turns token claims into strings, leaving out timing claims.
+func flatten(claims map[string]any) map[string]string {
+	out := map[string]string{}
+	for k, v := range claims {
+		switch k {
+		case "exp", "iat", "nbf", "jti":
+			continue
+		}
+		var s string
+		switch x := v.(type) {
+		case string:
+			s = x
+		case float64:
+			s = strconv.FormatFloat(x, 'f', -1, 64)
+		case bool:
+			s = strconv.FormatBool(x)
+		case []any:
+			parts := make([]string, 0, len(x))
+			for _, p := range x {
+				if ps, ok := p.(string); ok {
+					parts = append(parts, ps)
+				}
+			}
+			sort.Strings(parts)
+			s = strings.Join(parts, ",")
+		default:
+			continue
+		}
+		if len(s) > 512 {
+			s = s[:512]
+		}
+		out[k] = s
+	}
+	return out
+}
