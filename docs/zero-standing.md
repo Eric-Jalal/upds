@@ -170,7 +170,7 @@ the role before the grant.
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 
 **The broker itself is the trust anchor.** Whoever controls it can grant the `upds_*` roles
-anything. Keep it small (one Go binary, about 2,600 lines of broker code on top of the grant
+anything. Keep it small (one Go binary, about 2,800 lines of broker code on top of the grant
 code, readable in an afternoon), keep its configuration in Secret Manager, and restrict who can
 deploy it. One limit to
 know: Google Cloud cannot restrict `iam.roles.update` to some custom roles, so the broker can
