@@ -223,6 +223,13 @@ func TestPolicyStaleAndSuperseded(t *testing.T) {
 	if _, err := SetPolicy(ctx, f.svc.Store, []byte(testPolicy+"# operator\n"), "emergency", f.now, false); err != nil {
 		t.Fatal(err)
 	}
+	resp, err := http.Get(newServerURL(t, f) + "/r/" + second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := readAll(t, resp); !strings.Contains(page, "superseded: the policy became version 2") || strings.Contains(page, `id="decide"`) {
+		t.Fatalf("a lapsed proposal must not offer a decision:\n%s", page)
+	}
 	r, err := approve(f, second, "alice")
 	if err != nil || r.Status != StatusSuperseded || !strings.Contains(r.Events[len(r.Events)-1].What, "version 2") {
 		t.Fatalf("stale proposal: %v %+v", err, r)
@@ -449,4 +456,9 @@ func readAll(t *testing.T, resp *http.Response) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func newServerURL(t *testing.T, f *fixture) string {
+	_, c := newServer(t, f)
+	return c.base
 }

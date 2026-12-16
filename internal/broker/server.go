@@ -612,8 +612,14 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 	if req.Status == StatusPending && s.Svc.now().After(req.Deadline) {
 		req.Status = StatusExpired // the sweep records it shortly
 	}
+	p, perr := s.Svc.Policy(r.Context())
+	if perr == nil && req.Kind == KindPolicy && req.Status == StatusPending && req.Policy.From != p.Version {
+		// Made against an older version: it can no longer apply (recorded at the next decision).
+		req.Status = StatusSuperseded
+		req.event(s.Svc.now(), fmt.Sprintf("the policy became version %d after this proposal; propose again", p.Version))
+	}
 	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg}
-	if p, err := s.Svc.Policy(r.Context()); err == nil {
+	if perr == nil {
 		for _, a := range p.Approvers {
 			if s.Svc.mayDecide(p, req, a.Name) && !req.Approved(a.Name) {
 				v.Approvers = append(v.Approvers, a.Name)

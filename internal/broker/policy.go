@@ -191,10 +191,11 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 	if _, err := putJSON(ctx, s.Store, "requests/"+r.ID+".json", r, ""); err != nil {
 		return nil, "", err
 	}
-	if err := s.replaceOpenProposal(ctx, r.ID); err != nil {
+	// Open first, so the sweep expires the proposal even if replacing the older one fails.
+	if _, err := s.Store.Put(ctx, "open/"+r.ID, []byte("{}"), ""); err != nil {
 		return nil, "", err
 	}
-	if _, err := s.Store.Put(ctx, "open/"+r.ID, []byte("{}"), ""); err != nil {
+	if err := s.replaceOpenProposal(ctx, r.ID); err != nil {
 		return nil, "", err
 	}
 	s.Log.Info("policy proposed", "event", "policy.proposed", "request", r.ID, "from", rec.Version,
