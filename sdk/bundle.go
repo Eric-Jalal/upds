@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"sort"
 	"strings"
 
@@ -117,4 +118,60 @@ func Find(binary []byte) []*manifest.Manifest {
 		}
 		i += j + len(magic)
 	}
+}
+
+// FindFile looks for a bundle in a file (a provider binary) without reading it all into memory.
+func FindFile(path string) ([]*manifest.Manifest, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	const chunk = 4 << 20
+	buf := make([]byte, chunk+len(magic))
+	var off int64
+	for {
+		n, err := f.ReadAt(buf, off)
+		if n == 0 {
+			if err == io.EOF {
+				return nil, nil
+			}
+			return nil, err
+		}
+		window := buf[:n]
+		for i := 0; ; {
+			j := bytes.Index(window[i:], magic)
+			if j < 0 {
+				break
+			}
+			if ms := readBundleAt(f, off+int64(i+j)); ms != nil {
+				return ms, nil
+			}
+			i += j + 1
+		}
+		if err == io.EOF || n < len(buf) {
+			return nil, nil
+		}
+		off += chunk // windows overlap by len(magic) bytes, so no magic is cut in two
+	}
+}
+
+func readBundleAt(f *os.File, at int64) []*manifest.Manifest {
+	head := make([]byte, len(magic)+4)
+	if _, err := f.ReadAt(head, at); err != nil {
+		return nil
+	}
+	n := int(binary.BigEndian.Uint32(head[len(magic):]))
+	if n <= 0 || n > maxPayload {
+		return nil
+	}
+	whole := make([]byte, len(head)+n+32)
+	if _, err := f.ReadAt(whole, at); err != nil {
+		return nil
+	}
+	ms, _, err := parseAt(whole)
+	if err != nil {
+		return nil
+	}
+	return ms
 }

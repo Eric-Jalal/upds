@@ -41,6 +41,7 @@ var commands = map[string]func(args []string, stdout io.Writer) error{
 	"wait":        cmdWait,
 	"exec":        cmdExec,
 	"request":     cmdRequest,
+	"bundle":      cmdBundle,
 	"done":        cmdDone,
 	"version":     func([]string, io.Writer) error { fmt.Println("upds", version); return nil },
 }
@@ -62,6 +63,7 @@ Usage:
   upds done                              end the run's grant at the broker
   upds catalog                           coverage of the built-in catalog
   upds validate [dir]                    check manifests against the UPDS rules
+  upds bundle <dir> [-o upds.bundle]     pack a provider's own manifests to embed in its binary
   upds version
 
 Plan JSON comes from: terraform plan -out tf.plan && terraform show -json tf.plan > plan.json

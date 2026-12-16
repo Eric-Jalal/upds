@@ -120,3 +120,20 @@ func TestCheck(t *testing.T) {
 		t.Fatal("off mode produced a result")
 	}
 }
+
+func TestFindFileAcrossChunks(t *testing.T) {
+	b := bundle(t)
+	// Put the bundle across the 4 MiB chunk boundary.
+	bin := make([]byte, 4<<20-7)
+	bin = append(bin, b...)
+	path := t.TempDir() + "/terraform-provider-updsdemo"
+	os.WriteFile(path, bin, 0o755)
+	ms, err := FindFile(path)
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("%v %v", ms, err)
+	}
+	os.WriteFile(path, make([]byte, 100), 0o755)
+	if ms, err := FindFile(path); ms != nil || err != nil {
+		t.Fatalf("%v %v", ms, err)
+	}
+}
