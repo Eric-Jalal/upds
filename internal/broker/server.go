@@ -1,0 +1,715 @@
+package broker
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/totp"
+)
+
+//go:embed web
+var webFiles embed.FS
+
+// Server serves the pipeline API, the approval pages and enrollment.
+type Server struct {
+	Svc  *Service
+	Keys *Keys
+	wa   *webauthn.WebAuthn
+	tmpl *template.Template
+}
+
+// NewServer prepares the HTTP side of a service.
+func NewServer(svc *Service, keys *Keys) (*Server, error) {
+	u, err := url.Parse(svc.Config.PublicURL)
+	if err != nil {
+		return nil, err
+	}
+	wa, err := webauthn.New(&webauthn.Config{
+		RPID: u.Hostname(), RPDisplayName: "upds approvals", RPOrigins: []string{svc.Config.PublicURL},
+	})
+	if err != nil {
+		return nil, err
+	}
+	tmpl, err := template.New("").Funcs(template.FuncMap{
+		"short": func(s string) string {
+			if len(s) > 12 {
+				return s[:12]
+			}
+			return s
+		},
+		"when": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+		"dur":  func(sec int64) string { return (time.Duration(sec) * time.Second).String() },
+		"plural": func(n int, one, many string) string {
+			if n == 1 {
+				return one
+			}
+			return many
+		},
+	}).ParseFS(webFiles, "web/*.html")
+	if err != nil {
+		return nil, err
+	}
+	return &Server{Svc: svc, Keys: keys, wa: wa, tmpl: tmpl}, nil
+}
+
+// Handler returns the broker's routes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
+	mux.HandleFunc("POST /api/v1/requests", s.apiCreate)
+	mux.HandleFunc("GET /api/v1/requests/{id}", s.apiStatus)
+	mux.HandleFunc("POST /api/v1/requests/{id}/done", s.apiDone)
+	mux.HandleFunc("GET /r/{id}", s.page)
+	mux.HandleFunc("POST /r/{id}/begin", s.sameOrigin(s.approveBegin))
+	mux.HandleFunc("POST /r/{id}/finish", s.sameOrigin(s.approveFinish))
+	mux.HandleFunc("POST /r/{id}/code", s.sameOrigin(s.approveCode))
+	mux.HandleFunc("GET /enroll", s.enrollPage)
+	mux.HandleFunc("POST /enroll/begin", s.sameOrigin(s.enrollBegin))
+	mux.HandleFunc("POST /enroll/finish", s.sameOrigin(s.enrollFinish))
+	static, _ := fs.Sub(webFiles, "web/static")
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	return s.headers(mux)
+}
+
+func (s *Server) headers(next http.Handler) http.Handler {
+	https := strings.HasPrefix(s.Svc.Config.PublicURL, "https://")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Cache-Control", "no-store")
+		if https {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOrigin refuses browser posts that do not come from the broker's own pages.
+func (s *Server) sameOrigin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != s.Svc.Config.PublicURL {
+			writeError(w, refuse(403, "cross-origin request refused"))
+			return
+		}
+		next(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	var e *Error
+	if errors.As(err, &e) {
+		writeJSON(w, e.Status, map[string]string{"error": e.Msg})
+		return
+	}
+	writeJSON(w, 500, map[string]string{"error": "internal error"})
+}
+
+func bearer(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	return ""
+}
+
+const maxPlanBody = 64 << 20
+
+func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
+	tok := bearer(r)
+	if tok == "" {
+		writeError(w, refuse(401, "an OIDC token from the CI system is required (Authorization: Bearer)"))
+		return
+	}
+	var in CreateInput
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPlanBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeError(w, refuse(400, "request body: %v", err))
+		return
+	}
+	req, poll, err := s.Svc.Create(r.Context(), tok, in)
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	doc := statusDoc(s.Svc, req)
+	doc["poll_token"] = poll
+	writeJSON(w, http.StatusCreated, doc)
+}
+
+func (s *Server) logError(r *http.Request, err error) {
+	var e *Error
+	if errors.As(err, &e) && e.Status < 500 {
+		return
+	}
+	s.Svc.Log.Error("request failed", "event", "http.error", "path", r.URL.Path, "error", err.Error())
+}
+
+// statusDoc is what the pipeline sees of a request.
+func statusDoc(svc *Service, r *Request) map[string]any {
+	doc := map[string]any{
+		"id": r.ID, "status": r.Status, "target": r.Target, "phase": r.Phase, "platform": r.Platform,
+		"grantee": r.Grantee, "approve_url": svc.ApproveURL(r.ID), "permissions": r.Permissions,
+		"risky": r.Risky, "approvals_needed": r.Needed, "deadline": r.Deadline, "ttl_seconds": r.TTL,
+	}
+	approvals := []map[string]any{}
+	for _, d := range r.Approvals {
+		approvals = append(approvals, map[string]any{"approver": d.Approver, "method": d.Method, "at": d.At})
+	}
+	doc["approvals"] = approvals
+	if r.Denial != nil {
+		doc["denied_by"] = r.Denial.Approver
+	}
+	if r.Grant != nil {
+		doc["expires"] = r.Grant.Expires
+		doc["granted"] = r.Grant.Permissions
+		if len(r.Grant.NotGranted) > 0 {
+			doc["not_granted"] = r.Grant.NotGranted
+		}
+	}
+	if r.Error != "" {
+		doc["error"] = r.Error
+	}
+	return doc
+}
+
+func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request) {
+	id, poll := r.PathValue("id"), bearer(r)
+	wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+	if wait > 25 {
+		wait = 25
+	}
+	deadline := time.Now().Add(time.Duration(wait) * time.Second)
+	for {
+		req, err := s.Svc.ForPipeline(r.Context(), id, poll)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if req.Status != StatusPending && req.Status != StatusGranting || time.Now().After(deadline) {
+			writeJSON(w, 200, statusDoc(s.Svc, req))
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (s *Server) apiDone(w http.ResponseWriter, r *http.Request) {
+	req, err := s.Svc.Done(r.Context(), r.PathValue("id"), bearer(r))
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, 200, statusDoc(s.Svc, req))
+}
+
+// ceremony is a short-lived, single-use server-side session for a passkey or code exchange.
+type ceremony struct {
+	Kind        string                `json:"kind"` // approve or enroll
+	Request     string                `json:"request,omitempty"`
+	Nonce       string                `json:"nonce,omitempty"`
+	Decision    string                `json:"decision,omitempty"`
+	Hash        string                `json:"hash,omitempty"`
+	Approver    string                `json:"approver,omitempty"`
+	Method      string                `json:"method,omitempty"`
+	EnrollNonce string                `json:"enroll_nonce,omitempty"`
+	Data        *webauthn.SessionData `json:"data,omitempty"`
+	Secret      string                `json:"secret,omitempty"` // sealed TOTP secret being enrolled
+	Expires     time.Time             `json:"expires"`
+	Used        bool                  `json:"used,omitempty"`
+}
+
+const ceremonyTTL = 5 * time.Minute
+
+// The expiry leads the key, so the sweep can delete old ceremonies without reading them.
+func ceremonyKey(id string) string { return "sessions/" + id + ".json" }
+
+func (s *Server) newCeremony(ctx context.Context, c *ceremony) (string, error) {
+	c.Expires = s.Svc.now().Add(ceremonyTTL)
+	id := strconv.FormatInt(c.Expires.Unix(), 10) + "-" + newToken(16)
+	_, err := putJSON(ctx, s.Svc.Store, ceremonyKey(id), c, "")
+	return id, err
+}
+
+// takeCeremony returns a ceremony once.
+func (s *Server) takeCeremony(ctx context.Context, id, kind string) (*ceremony, error) {
+	exp, nonce, ok := strings.Cut(id, "-")
+	if !ok || len(exp) > 12 || !idPattern(nonce) {
+		return nil, refuse(400, "no such session")
+	}
+	var taken bool
+	c, err := update(ctx, s.Svc.Store, ceremonyKey(id), func(c *ceremony) error {
+		taken = c.Used
+		c.Used = true
+		return nil
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil, refuse(400, "no such session")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if taken || c.Kind != kind || s.Svc.now().After(c.Expires) {
+		return nil, refuse(400, "this session was used or has expired; reload the page")
+	}
+	return c, nil
+}
+
+func (s *Server) approveBegin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Decision string `json:"decision"`
+		Hash     string `json:"hash"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil || (in.Decision != "approve" && in.Decision != "deny") {
+		writeError(w, refuse(400, "want {decision: approve|deny, hash}"))
+		return
+	}
+	req, err := s.Svc.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if req.Status != StatusPending {
+		writeError(w, refuse(409, "this request is %s", req.Status))
+		return
+	}
+	if in.Hash != req.Hash {
+		writeError(w, refuse(409, "the request changed since the page was loaded; reload it"))
+		return
+	}
+	nonce := newToken(16)
+	assertion, data, err := s.wa.BeginDiscoverableLogin(
+		webauthn.WithChallenge(Challenge(req.Hash, in.Decision, nonce)),
+		webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	id, err := s.newCeremony(r.Context(), &ceremony{Kind: "approve", Request: req.ID, Nonce: nonce, Decision: in.Decision, Hash: req.Hash, Data: data})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"session": id, "publicKey": assertion.Response})
+}
+
+func (s *Server) approverByHandle(ctx context.Context, handle []byte) (*Approver, error) {
+	for _, cfg := range s.Svc.Config.Approvers {
+		a, err := loadApprover(ctx, s.Svc.Store, cfg.Name)
+		if err != nil {
+			return nil, err
+		}
+		if len(a.Handle) > 0 && bytes.Equal(a.Handle, handle) {
+			return a, nil
+		}
+	}
+	return nil, errors.New("this passkey belongs to no configured approver")
+}
+
+// verifyPasskey checks an assertion against a ceremony and returns the approver and the
+// decision record with the signed evidence.
+func (s *Server) verifyPasskey(ctx context.Context, c *ceremony, body []byte) (*Decision, error) {
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
+	if err != nil {
+		return nil, refuse(400, "passkey response: %v", err)
+	}
+	var who *Approver
+	_, cred, err := s.wa.ValidatePasskeyLogin(func(rawID, handle []byte) (webauthn.User, error) {
+		a, err := s.approverByHandle(ctx, handle)
+		who = a
+		return a, err
+	}, *c.Data, parsed)
+	if err != nil {
+		return nil, refuse(403, "passkey not accepted: %v", describeWebAuthn(err))
+	}
+	if cred.Authenticator.CloneWarning {
+		return nil, refuse(403, "this passkey's signature counter went backwards: it may have been copied")
+	}
+	err = updateApprover(ctx, s.Svc.Store, who.Name, s.Svc.now(), func(a *Approver) error {
+		for i := range a.Credentials {
+			if bytes.Equal(a.Credentials[i].ID, cred.ID) {
+				a.Credentials[i].Authenticator.SignCount = cred.Authenticator.SignCount
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	raw := parsed.Raw.AssertionResponse
+	return &Decision{Approver: who.Name, Method: "passkey", At: s.Svc.now(), Nonce: c.Nonce,
+		Credential: parsed.ID, ClientData: raw.ClientDataJSON.String(), AuthData: raw.AuthenticatorData.String(), Signature: raw.Signature.String()}, nil
+}
+
+func describeWebAuthn(err error) string {
+	var pe *protocol.Error
+	if errors.As(err, &pe) && pe.Details != "" {
+		return pe.Details
+	}
+	return err.Error()
+}
+
+func (s *Server) approveFinish(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		writeError(w, refuse(400, "body too large"))
+		return
+	}
+	c, err := s.takeCeremony(r.Context(), r.URL.Query().Get("session"), "approve")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if c.Request != r.PathValue("id") {
+		writeError(w, refuse(400, "session belongs to another request"))
+		return
+	}
+	d, err := s.verifyPasskey(r.Context(), c, body)
+	if err != nil {
+		s.Svc.Log.Warn("passkey refused", "event", "approval.refused", "request", c.Request, "reason", err.Error())
+		writeError(w, err)
+		return
+	}
+	req, err := s.Svc.Decide(r.Context(), c.Request, *d, c.Decision == "approve", c.Hash)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"status": req.Status})
+}
+
+func (s *Server) approveCode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := r.ParseForm(); err != nil {
+		s.renderPage(w, r, id, 400, "bad form")
+		return
+	}
+	name, code, decision, hash := r.PostForm.Get("approver"), r.PostForm.Get("code"), r.PostForm.Get("decision"), r.PostForm.Get("hash")
+	if decision != "approve" && decision != "deny" {
+		s.renderPage(w, r, id, 400, "choose approve or deny")
+		return
+	}
+	known := false
+	for _, a := range s.Svc.Config.Approvers {
+		known = known || a.Name == name
+	}
+	if !known {
+		s.renderPage(w, r, id, 403, "unknown approver")
+		return
+	}
+	if err := checkCode(r.Context(), s.Svc.Store, s.Keys, name, code, s.Svc.now()); err != nil {
+		s.Svc.Log.Warn("code refused", "event", "approval.refused", "request", id, "approver", name, "reason", err.Error())
+		s.renderPage(w, r, id, statusOf(err), err.Error())
+		return
+	}
+	_, err := s.Svc.Decide(r.Context(), id, Decision{Approver: name, Method: "totp", At: s.Svc.now()}, decision == "approve", hash)
+	if err != nil {
+		s.renderPage(w, r, id, statusOf(err), err.Error())
+		return
+	}
+	http.Redirect(w, r, "/r/"+id, http.StatusSeeOther)
+}
+
+func statusOf(err error) int {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status
+	}
+	return 500
+}
+
+type pageView struct {
+	R         *Request
+	RunURL    string
+	Approvers []string
+	Pending   bool
+	Error     string
+	Counts    []string
+	Risky     []derive.Usage
+	Writes    []derive.Usage
+	Reads     []derive.Usage
+	Codes     bool
+}
+
+func (s *Server) page(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, r.PathValue("id"), 200, "")
+}
+
+func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, status int, msg string) {
+	req, err := s.Svc.Get(r.Context(), id)
+	if err != nil {
+		s.message(w, statusOf(err), "Not found", "There is no such request. Links stay valid only for requests this broker made.")
+		return
+	}
+	if req.Status == StatusPending && s.Svc.now().After(req.Deadline) {
+		req.Status = StatusExpired // the sweep records it shortly
+	}
+	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg}
+	if t := s.Svc.Config.Target(req.Target); t != nil {
+		for _, a := range s.Svc.Config.Approvers {
+			if t.MayApprove(a.Name) && !req.Approved(a.Name) {
+				v.Approvers = append(v.Approvers, a.Name)
+			}
+		}
+	}
+	labels := make([]string, 0, len(req.Counts))
+	for label, n := range req.Counts {
+		labels = append(labels, fmt.Sprintf("%d %s", n, label))
+	}
+	sort.Strings(labels)
+	v.Counts = labels
+	for _, u := range req.Usages {
+		switch {
+		case u.Risk != "":
+			v.Risky = append(v.Risky, u)
+		case u.Write:
+			v.Writes = append(v.Writes, u)
+		default:
+			v.Reads = append(v.Reads, u)
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if err := s.tmpl.ExecuteTemplate(w, "request.html", v); err != nil {
+		s.Svc.Log.Error("template", "error", err.Error())
+	}
+}
+
+func (s *Server) message(w http.ResponseWriter, status int, title, text string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	s.tmpl.ExecuteTemplate(w, "message.html", map[string]string{"Title": title, "Text": text})
+}
+
+// enrollment checks an enrollment token and that it is unused.
+func (s *Server) enrollment(ctx context.Context, token string) (*Enrollment, error) {
+	e, err := s.Keys.ParseEnrollToken(token, s.Svc.now())
+	if err != nil {
+		return nil, refuse(403, "%v", err)
+	}
+	known := false
+	for _, a := range s.Svc.Config.Approvers {
+		known = known || a.Name == e.Approver
+	}
+	if !known {
+		return nil, refuse(403, "%s is not a configured approver", e.Approver)
+	}
+	if _, _, err := s.Svc.Store.Get(ctx, "enroll-used/"+e.Nonce); err == nil {
+		return nil, refuse(403, "this enrollment link has been used; ask for a new one")
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (s *Server) enrollPage(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("t")
+	e, err := s.enrollment(r.Context(), token)
+	if err != nil {
+		s.message(w, statusOf(err), "Enrollment link not usable", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.tmpl.ExecuteTemplate(w, "enroll.html", map[string]any{"E": e, "Token": token, "Host": s.wa.Config.RPID})
+}
+
+func (s *Server) enrollBegin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
+		writeError(w, refuse(400, "want {token}"))
+		return
+	}
+	e, err := s.enrollment(r.Context(), in.Token)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	ctx := r.Context()
+	switch e.Method {
+	case "passkey":
+		// Make sure the approver has a user handle before the passkey is created for it.
+		if err := updateApprover(ctx, s.Svc.Store, e.Approver, s.Svc.now(), func(*Approver) error { return nil }); err != nil {
+			writeError(w, err)
+			return
+		}
+		a, err := loadApprover(ctx, s.Svc.Store, e.Approver)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		creation, data, err := s.wa.BeginRegistration(a,
+			webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
+			webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
+				ResidentKey: protocol.ResidentKeyRequirementRequired, UserVerification: protocol.VerificationRequired}),
+			webauthn.WithExclusions(webauthn.Credentials(a.Credentials).CredentialDescriptors()))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		id, err := s.newCeremony(ctx, &ceremony{Kind: "enroll", Approver: e.Approver, Method: "passkey", EnrollNonce: e.Nonce, Data: data})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"session": id, "publicKey": creation.Response})
+	case "totp":
+		secret, err := totp.NewSecret()
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		sealed, err := s.Keys.Seal(secret, "enroll:"+e.Approver)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		id, err := s.newCeremony(ctx, &ceremony{Kind: "enroll", Approver: e.Approver, Method: "totp", EnrollNonce: e.Nonce, Secret: sealed})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"session": id, "secret": secret, "uri": totp.URI("upds "+s.wa.Config.RPID, e.Approver, secret)})
+	}
+}
+
+func (s *Server) enrollFinish(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		writeError(w, refuse(400, "body too large"))
+		return
+	}
+	ctx := r.Context()
+	c, err := s.takeCeremony(ctx, r.URL.Query().Get("session"), "enroll")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	now := s.Svc.now()
+	switch c.Method {
+	case "passkey":
+		parsed, err := protocol.ParseCredentialCreationResponseBytes(body)
+		if err != nil {
+			writeError(w, refuse(400, "passkey response: %v", err))
+			return
+		}
+		a, err := loadApprover(ctx, s.Svc.Store, c.Approver)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		cred, err := s.wa.CreateCredential(a, *c.Data, parsed)
+		if err != nil {
+			writeError(w, refuse(400, "passkey not accepted: %v", describeWebAuthn(err)))
+			return
+		}
+		if err := s.useEnrollment(ctx, c.EnrollNonce); err != nil {
+			writeError(w, err)
+			return
+		}
+		err = updateApprover(ctx, s.Svc.Store, c.Approver, now, func(a *Approver) error {
+			a.Credentials = append(a.Credentials, *cred)
+			return nil
+		})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	case "totp":
+		var in struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(body, &in); err != nil {
+			writeError(w, refuse(400, "want {code}"))
+			return
+		}
+		secret, err := s.Keys.Open(c.Secret, "enroll:"+c.Approver)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		counter, ok := totp.Verify(secret, in.Code, now, 0)
+		if !ok {
+			writeError(w, refuse(403, "that code does not match; check the phone's clock and start again"))
+			return
+		}
+		sealed, err := s.Keys.Seal(secret, "totp:"+c.Approver)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if err := s.useEnrollment(ctx, c.EnrollNonce); err != nil {
+			writeError(w, err)
+			return
+		}
+		err = updateApprover(ctx, s.Svc.Store, c.Approver, now, func(a *Approver) error {
+			a.TOTPSecret, a.TOTPLast, a.Failures, a.LockedUntil = sealed, counter, 0, time.Time{}
+			return nil
+		})
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	s.Svc.Log.Info("enrolled", "event", "approver.enrolled", "approver", c.Approver, "method", c.Method)
+	writeJSON(w, 200, map[string]string{"status": "enrolled"})
+}
+
+// useEnrollment burns an enrollment link; a second use fails.
+func (s *Server) useEnrollment(ctx context.Context, nonce string) error {
+	if _, err := s.Svc.Store.Put(ctx, "enroll-used/"+nonce, []byte(`{}`), ""); errors.Is(err, ErrConflict) {
+		return refuse(403, "this enrollment link has been used")
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// SweepCeremonies deletes expired ceremony sessions.
+func (s *Server) SweepCeremonies(ctx context.Context) error {
+	keys, err := s.Svc.Store.List(ctx, "sessions/")
+	if err != nil {
+		return err
+	}
+	now := s.Svc.now().Unix()
+	for _, k := range keys {
+		exp, _, _ := strings.Cut(strings.TrimPrefix(k, "sessions/"), "-")
+		if n, err := strconv.ParseInt(exp, 10, 64); err == nil && n < now {
+			s.Svc.Store.Delete(ctx, k)
+		}
+	}
+	return nil
+}

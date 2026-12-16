@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>upds · {{.R.Repository}} asks for {{len .R.Permissions}} permissions</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<main data-request="{{.R.ID}}" data-hash="{{.R.Hash}}">
+  <p class="eyebrow">upds · {{.R.Platform}} · target <b>{{.R.Target}}</b> · {{.R.Phase}}</p>
+  <h1>{{.R.Repository}} asks for {{len .R.Permissions}} {{plural (len .R.Permissions) "permission" "permissions"}}</h1>
+
+  <p class="status status-{{.R.Status}}" role="status">
+    {{- if eq .R.Status "pending"}}Waiting for {{.R.Needed}} {{plural .R.Needed "approval" "approvals"}}{{if .R.Approvals}} ({{len .R.Approvals}} given){{end}} until {{when .R.Deadline}}
+    {{- else if eq .R.Status "granted"}}Granted until {{when .R.Grant.Expires}}
+    {{- else if eq .R.Status "denied"}}Denied by {{.R.Denial.Approver}}
+    {{- else if eq .R.Status "failed"}}Approved, but the grant failed: {{.R.Error}}
+    {{- else}}{{.R.Status}}{{end -}}
+  </p>
+
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+
+  <dl class="facts">
+    <dt>Run</dt><dd>{{if .RunURL}}<a href="{{.RunURL}}" rel="noreferrer">{{or .R.Run.run_id .R.Run.pipeline_id}}</a>{{else}}{{.R.Run.sub}}{{end}}{{with .R.Actor}} by {{.}}{{end}}</dd>
+    {{with .R.Run.ref}}<dt>Ref</dt><dd>{{.}}{{with $.R.Run.sha}} at <code>{{short .}}</code>{{end}}</dd>{{end}}
+    {{with .R.Run.workflow}}<dt>Workflow</dt><dd>{{.}}</dd>{{end}}
+    <dt>Granted to</dt><dd><code>{{.R.Grantee}}</code></dd>
+    <dt>For</dt><dd>{{dur .R.TTL}} after approval, then it expires on its own</dd>
+    {{if .R.PlanSHA256}}<dt>Plan</dt><dd><code>{{short .R.PlanSHA256}}</code> (SHA-256 of the saved plan)</dd>{{end}}
+    <dt>Changes</dt><dd>{{range $i, $c := .Counts}}{{if $i}}, {{end}}{{$c}}{{end}}</dd>
+  </dl>
+
+  {{if .R.Destructive}}
+  <section class="warn">
+    <h2>Destroys {{len .R.Destructive}} {{plural (len .R.Destructive) "resource" "resources"}}</h2>
+    <ul>{{range .R.Destructive}}<li><code>{{.}}</code></li>{{end}}</ul>
+  </section>
+  {{end}}
+
+  {{if .R.Missing}}
+  <section class="warn">
+    <h2>{{len .R.Missing}} {{plural (len .R.Missing) "resource has" "resources have"}} no permission declaration</h2>
+    <p>upds does not know what these need. If they need more than is listed, the apply fails: nothing extra is granted.</p>
+    <ul>{{range .R.Missing}}<li><code>{{.Address}}</code></li>{{end}}</ul>
+  </section>
+  {{end}}
+
+  {{if .Risky}}
+  <section class="risky">
+    <h2>{{len .Risky}} {{plural (len .Risky) "permission" "permissions"}} can widen access, act as another identity or read secrets</h2>
+    {{template "usages" .Risky}}
+  </section>
+  {{end}}
+
+  {{if .Pending}}
+  <section class="decide" id="decide">
+    <button class="approve" data-decision="approve">Approve with passkey</button>
+    <button class="deny" data-decision="deny">Deny</button>
+    <p class="hint" id="passkey-msg" aria-live="polite"></p>
+    <details>
+      <summary>Use a one-time code instead</summary>
+      <form method="post" action="/r/{{.R.ID}}/code" class="code">
+        <input type="hidden" name="hash" value="{{.R.Hash}}">
+        <label>Approver
+          <select name="approver">{{range .Approvers}}<option>{{.}}</option>{{end}}</select>
+        </label>
+        <label>Code from the authenticator app
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+        </label>
+        <div class="row">
+          <button class="approve" name="decision" value="approve">Approve</button>
+          <button class="deny" name="decision" value="deny">Deny</button>
+        </div>
+      </form>
+    </details>
+  </section>
+  {{end}}
+
+  {{if .Writes}}
+  <section>
+    <h2>{{len .Writes}} write {{plural (len .Writes) "permission" "permissions"}}</h2>
+    {{template "usages" .Writes}}
+  </section>
+  {{end}}
+
+  {{if .Reads}}
+  <section>
+    <details>
+      <summary><h2>{{len .Reads}} read {{plural (len .Reads) "permission" "permissions"}}</h2></summary>
+      {{template "usages" .Reads}}
+    </details>
+  </section>
+  {{end}}
+
+  {{if .R.Gaps}}
+  <section>
+    <details>
+      <summary><h2>{{len .R.Gaps}} {{plural (len .R.Gaps) "declaration is" "declarations are"}} incomplete</h2></summary>
+      <ul>{{range .R.Gaps}}<li><code>{{.Address}}</code>: {{range $i, $g := .Gaps}}{{if $i}}; {{end}}{{$g}}{{end}}</li>{{end}}</ul>
+    </details>
+  </section>
+  {{end}}
+
+  {{if .R.Elsewhere}}
+  <section class="warn">
+    <h2>Permissions on other platforms</h2>
+    <p>This plan also needs {{range $p, $n := .R.Elsewhere}}{{$n}} {{$p}} {{end}}permissions. This target does not grant them.</p>
+  </section>
+  {{end}}
+
+  <section>
+    <details>
+      <summary><h2>History</h2></summary>
+      <ol class="events">{{range .R.Events}}<li><time>{{when .At}}</time> {{.What}}</li>{{end}}</ol>
+    </details>
+  </section>
+
+  <footer>Request <code>{{.R.ID}}</code> · digest <code>{{short .R.Hash}}</code>. A passkey approval signs this digest.</footer>
+</main>
+</body>
+</html>
+{{define "usages"}}
+<ul class="perms">
+  {{range .}}
+  <li>
+    <details>
+      <summary><code>{{.Permission}}</code>{{if .Risk}} <span class="tag">{{.Risk}}</span>{{end}}{{if .Unknown}} <span class="tag soft">if needed</span>{{end}}</summary>
+      <ul class="why">{{range .NeededBy}}<li>{{.}}</li>{{end}}</ul>
+    </details>
+  </li>
+  {{end}}
+</ul>
+{{end}}

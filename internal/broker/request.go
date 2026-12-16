@@ -89,8 +89,9 @@ type Decision struct {
 	Approver string    `json:"approver"`
 	Method   string    `json:"method"` // passkey or totp
 	At       time.Time `json:"at"`
-	// For a passkey decision, the signed data: the challenge inside client_data is derived
-	// from the request hash and the decision, so the signature proves what was approved.
+	// For a passkey decision, the signed data: the challenge inside client_data is
+	// Challenge(request hash, decision, nonce), so the signature proves what was approved.
+	Nonce      string `json:"nonce,omitempty"`
 	Credential string `json:"credential_id,omitempty"`
 	ClientData string `json:"client_data,omitempty"`
 	AuthData   string `json:"authenticator_data,omitempty"`
