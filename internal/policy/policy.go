@@ -88,8 +88,21 @@ type AWSOptions struct {
 	// that is never revoked still ends.
 	Expires time.Time
 	// CompressReads replaces read-only actions with service wildcards (Get*, List*, Describe*)
-	// to fit a size limit. Write actions are never widened.
+	// to fit a size limit. Write actions are never widened, and neither are the reads of services
+	// whose Get and List actions return data (dataServices).
 	CompressReads bool
+	// SidSuffix is appended to every statement id, e.g. to mark which grant wrote the policy.
+	SidSuffix string
+}
+
+// dataServices are services whose read actions return stored data or secrets (s3:GetObject,
+// secretsmanager:GetSecretValue, lambda:GetFunction's code URL): their reads stay exact.
+var dataServices = map[string]bool{
+	"s3": true, "s3-object-lambda": true, "secretsmanager": true, "ssm": true, "kms": true, "dynamodb": true,
+	"kinesis": true, "firehose": true, "logs": true, "athena": true, "rds-data": true, "glacier": true,
+	"codecommit": true, "ecr": true, "glue": true, "lambda": true, "sqs": true, "cognito-idp": true,
+	"ses": true, "sso": true, "sts": true, "iam": true, "backup": true, "elasticfilesystem": true,
+	"redshift-data": true, "timestream": true, "cloudtrail": true, "ec2": true,
 }
 
 // AWSPolicy is an IAM policy document.
@@ -132,11 +145,11 @@ func NewAWSPolicy(actions []string, opts AWSOptions) (*AWSPolicy, []string, erro
 	sort.Strings(services)
 	for _, svc := range services {
 		acts := byService[svc]
-		if opts.CompressReads {
+		if opts.CompressReads && !dataServices[svc] {
 			acts, widened = compressReads(svc, acts, widened)
 		}
 		sort.Strings(acts)
-		st := AWSStatement{Sid: sid(svc), Effect: "Allow", Action: acts, Resource: "*"}
+		st := AWSStatement{Sid: sid(svc) + opts.SidSuffix, Effect: "Allow", Action: acts, Resource: "*"}
 		if !opts.Expires.IsZero() {
 			st.Condition = map[string]any{"DateLessThan": map[string]string{"aws:CurrentTime": opts.Expires.UTC().Format(time.RFC3339)}}
 		}
