@@ -39,6 +39,8 @@ type Service struct {
 	Notify    func(ctx context.Context, r *Request, text string)
 	Now       func() time.Time
 	Log       *slog.Logger
+	// Teams reads GitHub teams, for a policy with approver teams.
+	Teams TeamDirectory
 
 	// The parsed policy of the store version policyVer (policy: store).
 	policyMu  sync.Mutex
@@ -423,6 +425,13 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 	} else if cur.Kind == KindPolicy {
 		return s.decidePolicy(ctx, p, id, d, approve, hash)
 	}
+	// Who decides, under the policy in force (a team member is checked against the team now).
+	var who *person
+	if d.Approver != "policy" {
+		if who, err = s.person(ctx, p, d.Approver); err != nil {
+			return nil, err
+		}
+	}
 	t := (*Target)(nil)
 	grantNow := false
 	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {
@@ -444,7 +453,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return nil
 		}
 		auto := d.Approver == "policy" && s.autoGrantable(t, r)
-		if !auto && !p.MayDecide(t, d.Approver) {
+		if !auto && !p.MayDecide(t, who) {
 			return refuse(403, "%s may not decide on target %s", d.Approver, t.Name)
 		}
 		if !approve {
@@ -453,11 +462,10 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return nil
 		}
 		if t.DistinctApprover && !auto {
-			login, actor := p.LoginOf(d.Approver), r.Actor()
-			switch {
-			case login == "" || actor == "":
+			switch same, unknown := startedBy(who, r); {
+			case unknown:
 				return refuse(403, "distinct_approver: cannot tell who started this run, so nobody may approve it here")
-			case strings.EqualFold(login, actor):
+			case same:
 				return refuse(403, "%s started this run and may not approve it (distinct_approver)", d.Approver)
 			}
 		}
@@ -470,7 +478,11 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		if r.Risky > 0 {
 			r.Needed = t.ApprovalsRisky
 		}
-		if countValid(p, t, r.Approvals) >= r.Needed || auto {
+		valid, err := s.countValid(ctx, p, r)
+		if err != nil {
+			return err
+		}
+		if valid >= r.Needed || auto {
 			r.Status = StatusGranting
 			grantNow = true
 		}
@@ -516,26 +528,6 @@ func lapsed(p *Policy, r *Request) string {
 		return fmt.Sprintf("target %s changed since this request (policy version %d); run again", r.Target, p.Version)
 	}
 	return ""
-}
-
-// mayDecide reports whether a person may decide on a request under a policy: an admin for a
-// policy proposal, an approver of the target for a grant.
-func (s *Service) mayDecide(p *Policy, r *Request, name string) bool {
-	if r.Kind == KindPolicy {
-		return p.IsAdmin(name)
-	}
-	return p.MayDecide(p.Target(r.Target), name)
-}
-
-// countValid counts the approvals of people who may still decide on the target.
-func countValid(p *Policy, t *Target, approvals []Decision) int {
-	n := 0
-	for _, a := range approvals {
-		if p.MayDecide(t, a.Approver) {
-			n++
-		}
-	}
-	return n
 }
 
 // lease holds a grant slot of a target for one request.

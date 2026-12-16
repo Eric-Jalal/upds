@@ -35,7 +35,14 @@ type Approver struct {
 	FailWindow  time.Time `json:"fail_window,omitzero"`
 	LockedUntil time.Time `json:"locked_until,omitzero"`
 	Updated     time.Time `json:"updated"`
+	// GitHubID and GitHubLogin are set when the approver enrolled by signing in with GitHub: a
+	// member of an approver team is an approver while that user ID is in the team.
+	GitHubID    int64  `json:"github_id,omitempty"`
+	GitHubLogin string `json:"github_login,omitempty"`
 }
+
+// enrolled reports whether the approver has any factor.
+func (a *Approver) enrolled() bool { return len(a.Credentials) > 0 || a.TOTPSecret != "" }
 
 // WebAuthnID implements webauthn.User.
 func (a *Approver) WebAuthnID() []byte { return a.Handle }
@@ -171,6 +178,10 @@ type Enrollment struct {
 	Method   string    `json:"method"` // passkey or totp
 	Expires  time.Time `json:"expires"`
 	Nonce    string    `json:"nonce"`
+	// GitHubID and GitHubLogin: the enrollment follows a sign-in with GitHub. It is for a first
+	// factor only, and records who signed in.
+	GitHubID    int64  `json:"github_id,omitempty"`
+	GitHubLogin string `json:"github_login,omitempty"`
 }
 
 // EnrollToken signs an enrollment.

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>upds · enroll as an approver</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main>
+  <p class="eyebrow">upds approvals · {{.Host}}</p>
+  <h1>Enroll as an approver</h1>
+  <p>Sign in with GitHub to show who you are. If you are an approver here, by name in the policy or as a member of one of its approver teams, you then add a passkey on this phone.</p>
+  <a class="button approve" href="/enroll/github?method=passkey">Sign in with GitHub</a>
+  <p class="hint"><a href="/enroll/github?method=totp">Use an authenticator app instead of a passkey</a></p>
+  <footer>Signing in enrolls your first passkey or code. To add another device, ask an operator for an enrollment link. Every enrollment is announced to the approvers.</footer>
+</main>
+</body>
+</html>

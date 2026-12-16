@@ -264,6 +264,10 @@ func (s *Service) setOpenProposal(ctx context.Context, id, why string) error {
 
 // decidePolicy records an admin's decision on a proposal and applies it when enough are in.
 func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Decision, approve bool, hash string) (*Request, error) {
+	who, err := s.person(ctx, p, d.Approver)
+	if err != nil {
+		return nil, err
+	}
 	apply := false
 	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {
 		apply = false
@@ -279,7 +283,7 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 		case r.Policy.From != p.Version:
 			r.end(now, StatusSuperseded, fmt.Sprintf("the policy became version %d after this proposal; propose again", p.Version))
 			return nil
-		case !p.IsAdmin(d.Approver):
+		case !p.IsAdmin(who):
 			return refuse(403, "%s may not decide on policy changes", d.Approver)
 		}
 		if !approve {
@@ -287,11 +291,10 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
 			return nil
 		}
-		login, actor := p.LoginOf(d.Approver), r.Actor()
-		switch {
-		case login == "" || actor == "":
+		switch same, unknown := startedBy(who, r); {
+		case unknown:
 			return refuse(403, "cannot tell who proposed this change, so nobody may approve it")
-		case strings.EqualFold(login, actor):
+		case same:
 			return refuse(403, "%s started the run that proposed this change and may not approve it", d.Approver)
 		case r.Approved(d.Approver):
 			return refuse(409, "%s has already approved", d.Approver)
@@ -299,11 +302,9 @@ func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Deci
 		r.Approvals = append(r.Approvals, d)
 		r.event(now, d.Approver+" approved with "+d.Method)
 		r.Needed = p.Admins.Approvals
-		valid := 0
-		for _, a := range r.Approvals {
-			if p.IsAdmin(a.Approver) {
-				valid++
-			}
+		valid, err := s.countValid(ctx, p, r)
+		if err != nil {
+			return err
 		}
 		if valid >= r.Needed {
 			r.Status = StatusGranting

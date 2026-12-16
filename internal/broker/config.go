@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Eric-Jalal/upds/internal/github"
 )
 
 // Duration is a time.Duration written as "30m" in YAML.
@@ -51,9 +53,44 @@ type Config struct {
 	// or provider binaries that carry their own declarations. The broker derives permissions
 	// itself and never takes them from the pipeline.
 	Declarations []string `yaml:"declarations"`
+	// GitHub is a GitHub App for approvers from GitHub teams and the sign-in with GitHub.
+	GitHub *GitHubConfig `yaml:"github"`
 	// PolicyIn is "file" (default: approvers and targets below) or "store".
 	PolicyIn string `yaml:"policy"`
 	Policy   `yaml:",inline"`
+}
+
+// GitHubConfig names a GitHub App installed on the organisation of the approver teams, with the
+// organisation permission "Members: read". Its private key comes from UPDS_GITHUB_APP_KEY (PEM)
+// and its client secret from UPDS_GITHUB_CLIENT_SECRET.
+type GitHubConfig struct {
+	AppID          string `yaml:"app_id"`
+	InstallationID int64  `yaml:"installation_id"`
+	// ClientID is the app's client ID, for the sign-in.
+	ClientID string `yaml:"client_id"`
+	// API and Web for GitHub Enterprise; default https://api.github.com and https://github.com.
+	API string `yaml:"api"`
+	Web string `yaml:"web"`
+}
+
+func (g *GitHubConfig) check() error {
+	if g.AppID == "" || g.InstallationID <= 0 || g.ClientID == "" {
+		return fmt.Errorf("github: app_id, installation_id and client_id are required")
+	}
+	for _, u := range []string{g.API, g.Web} {
+		if pu, err := url.Parse(u); u != "" && (err != nil || pu.Scheme != "https") {
+			return fmt.Errorf("github: %q must be an https URL", u)
+		}
+	}
+	return nil
+}
+
+// Accepts checks that the broker can serve a policy: approver teams need the GitHub App.
+func (c *Config) Accepts(p *Policy) error {
+	if len(p.Teams) > 0 && c.GitHub == nil {
+		return fmt.Errorf("the policy names GitHub teams (%s): configure the broker's github app first", strings.Join(p.Teams, ", "))
+	}
+	return nil
 }
 
 // InStore reports whether the policy lives in the store.
@@ -62,7 +99,10 @@ func (c *Config) InStore() bool { return c.PolicyIn == "store" }
 // Policy is who may approve and what may be granted.
 type Policy struct {
 	Approvers []ApproverConfig `yaml:"approvers,omitempty"`
-	Targets   []*Target        `yaml:"targets,omitempty"`
+	// Teams are GitHub teams ("org/slug") whose members are approvers while they are in them,
+	// named by their GitHub login. Targets and admins name a team as "team:org/slug".
+	Teams   []string  `yaml:"teams,omitempty"`
+	Targets []*Target `yaml:"targets,omitempty"`
 	// Admins approve changes to a policy kept in the store.
 	Admins *Admins `yaml:"admins,omitempty"`
 	// Version counts the approved changes of a policy in the store; 0 for one in the file.
@@ -71,8 +111,8 @@ type Policy struct {
 
 // Admins decide on changes to a policy kept in the store.
 type Admins struct {
-	// Approvers who may approve a change; empty means every approver. Each needs a login, so
-	// nobody approves a change they proposed.
+	// Approvers who may approve a change (names, or team:org/slug); empty means every approver.
+	// Each named one needs a login, so nobody approves a change their own push or merge proposed.
 	Approvers []string `yaml:"approvers"`
 	// Approvals a change needs: default 2, or 1 when there is a single admin.
 	Approvals int `yaml:"approvals"`
@@ -221,14 +261,22 @@ func (c *Config) check() error {
 			is.Audience = c.PublicURL
 		}
 	}
+	if c.GitHub != nil {
+		if err := c.GitHub.check(); err != nil {
+			return err
+		}
+	}
 	switch c.PolicyIn {
 	case "", "file":
 		c.PolicyIn = "file"
 		if err := c.Policy.check(false); err != nil {
 			return err
 		}
+		if err := c.Accepts(&c.Policy); err != nil {
+			return err
+		}
 	case "store":
-		if len(c.Approvers)+len(c.Targets) > 0 || c.Admins != nil {
+		if len(c.Approvers)+len(c.Targets)+len(c.Teams) > 0 || c.Admins != nil {
 			return fmt.Errorf("policy: store keeps approvers, targets and admins in the store; put them in a policy file and run upds-broker policy init")
 		}
 	default:
@@ -260,8 +308,20 @@ func ParsePolicy(raw []byte) (*Policy, error) {
 
 // check validates a policy and fills in defaults. A policy kept in the store needs admins.
 func (p *Policy) check(inStore bool) error {
-	if len(p.Approvers) == 0 {
-		return fmt.Errorf("at least one approver is required")
+	if len(p.Approvers)+len(p.Teams) == 0 {
+		return fmt.Errorf("at least one approver or approver team is required")
+	}
+	teams := map[string]bool{}
+	for i, team := range p.Teams {
+		team = strings.ToLower(team)
+		if _, _, ok := github.SplitTeam(team); !ok {
+			return fmt.Errorf("team %q: want org/team-slug", team)
+		}
+		if teams[team] {
+			return fmt.Errorf("team %q listed twice", team)
+		}
+		teams[team] = true
+		p.Teams[i] = team
 	}
 	approvers := map[string]string{} // name -> login
 	for _, a := range p.Approvers {
@@ -281,7 +341,7 @@ func (p *Policy) check(inStore bool) error {
 	}
 	names := map[string]bool{}
 	for _, t := range p.Targets {
-		if err := t.check(approvers); err != nil {
+		if err := t.check(approvers, teams); err != nil {
 			return fmt.Errorf("target %q: %w", t.Name, err)
 		}
 		if names[t.Name] {
@@ -290,14 +350,14 @@ func (p *Policy) check(inStore bool) error {
 		names[t.Name] = true
 	}
 	if inStore || p.Admins != nil {
-		if err := p.checkAdmins(approvers); err != nil {
+		if err := p.checkAdmins(approvers, teams); err != nil {
 			return fmt.Errorf("admins: %w", err)
 		}
 	}
 	return nil
 }
 
-func (p *Policy) checkAdmins(approvers map[string]string) error {
+func (p *Policy) checkAdmins(approvers map[string]string, teams map[string]bool) error {
 	if p.Admins == nil {
 		p.Admins = &Admins{}
 	}
@@ -307,25 +367,44 @@ func (p *Policy) checkAdmins(approvers map[string]string) error {
 		for _, ap := range p.Approvers {
 			pool = append(pool, ap.Name)
 		}
+		for _, team := range p.Teams {
+			pool = append(pool, "team:"+team)
+		}
 	}
 	seen := map[string]bool{}
-	for _, name := range pool {
+	people, open := 0, false
+	for i, name := range pool {
+		if seen[name] {
+			return fmt.Errorf("%s listed twice", name)
+		}
+		seen[name] = true
+		if ref, ok := teamRef(name, teams); ok {
+			if len(a.Approvers) > 0 {
+				a.Approvers[i] = ref
+			}
+			open = true
+			continue
+		} else if strings.HasPrefix(name, "team:") {
+			return fmt.Errorf("%s is not one of the policy's teams", name)
+		}
 		login, ok := approvers[name]
 		switch {
 		case !ok:
 			return fmt.Errorf("%q is not an approver", name)
 		case login == "":
-			return fmt.Errorf("%s needs a login, so nobody approves a change they proposed", name)
-		case seen[name]:
-			return fmt.Errorf("%s listed twice", name)
+			return fmt.Errorf("%s needs a login, so nobody approves a change their own push or merge proposed", name)
 		}
-		seen[name] = true
+		people++
 	}
 	if a.Approvals == 0 {
-		a.Approvals = min(2, len(pool))
+		a.Approvals = 2
+		if !open && people < 2 {
+			a.Approvals = 1
+		}
 	}
-	if a.Approvals < 1 || a.Approvals > len(pool) {
-		return fmt.Errorf("approvals: between 1 and the number of admins (%d)", len(pool))
+	// A team's size is known only when it is read: the bound is checked for named admins only.
+	if a.Approvals < 1 || !open && a.Approvals > people {
+		return fmt.Errorf("approvals: between 1 and the number of admins (%d)", people)
 	}
 	if len(a.Proposers) > 0 {
 		if err := checkClaims(a.Proposers); err != nil {
@@ -369,7 +448,17 @@ func checkClaims(claims map[string]string) error {
 	return nil
 }
 
-func (t *Target) check(approvers map[string]string) error {
+// teamRef returns a "team:org/slug" entry in lower case, if it names one of the policy's teams.
+func teamRef(entry string, teams map[string]bool) (string, bool) {
+	team, ok := strings.CutPrefix(entry, "team:")
+	if !ok {
+		return "", false
+	}
+	team = strings.ToLower(team)
+	return "team:" + team, teams[team]
+}
+
+func (t *Target) check(approvers map[string]string, teams map[string]bool) error {
 	if !namePattern.MatchString(t.Name) {
 		return fmt.Errorf("name: lower-case letters, digits and dashes")
 	}
@@ -408,10 +497,18 @@ func (t *Target) check(approvers map[string]string) error {
 	if t.TTL < Duration(5*time.Minute) || t.TTL > t.MaxTTL || t.MaxTTL > Duration(12*time.Hour) {
 		return fmt.Errorf("want 5m <= ttl <= max_ttl <= 12h")
 	}
-	for _, a := range t.Approvers {
-		if _, ok := approvers[a]; !ok {
-			return fmt.Errorf("approver %q is not configured", a)
+	open := len(t.Approvers) == 0 && len(teams) > 0
+	named := 0
+	for i, a := range t.Approvers {
+		if ref, ok := teamRef(a, teams); ok {
+			t.Approvers[i] = ref
+			open = true
+			continue
 		}
+		if _, ok := approvers[a]; !ok {
+			return fmt.Errorf("approver %q is not configured (a team is written team:org/slug and must be in teams)", a)
+		}
+		named++
 	}
 	if t.DistinctApprover {
 		for name, login := range approvers {
@@ -420,8 +517,8 @@ func (t *Target) check(approvers map[string]string) error {
 			}
 		}
 	}
-	pool := len(t.Approvers)
-	if pool == 0 {
+	pool := named
+	if len(t.Approvers) == 0 {
 		pool = len(approvers)
 	}
 	if t.Approvals == 0 {
@@ -430,7 +527,8 @@ func (t *Target) check(approvers map[string]string) error {
 	if t.ApprovalsRisky == 0 {
 		t.ApprovalsRisky = t.Approvals
 	}
-	if t.Approvals < 1 || t.ApprovalsRisky < t.Approvals || t.ApprovalsRisky > pool {
+	// A team's size is known only when it is read: the bound is checked for named approvers only.
+	if t.Approvals < 1 || t.ApprovalsRisky < t.Approvals || !open && t.ApprovalsRisky > pool {
 		return fmt.Errorf("want 1 <= approvals <= approvals_risky <= number of approvers (%d)", pool)
 	}
 	if t.Tool == "" {
@@ -477,35 +575,6 @@ func (p *Policy) Approver(name string) *ApproverConfig {
 		}
 	}
 	return nil
-}
-
-// LoginOf is an approver's CI login, or "".
-func (p *Policy) LoginOf(name string) string {
-	if a := p.Approver(name); a != nil {
-		return a.Login
-	}
-	return ""
-}
-
-// MayDecide reports whether a person is an approver of the policy who may decide on the target.
-func (p *Policy) MayDecide(t *Target, name string) bool {
-	return t != nil && p.Approver(name) != nil && t.MayApprove(name)
-}
-
-// IsAdmin reports whether an approver may decide on changes to the policy.
-func (p *Policy) IsAdmin(name string) bool {
-	if p.Admins == nil || p.Approver(name) == nil {
-		return false
-	}
-	if len(p.Admins.Approvers) == 0 {
-		return true
-	}
-	for _, a := range p.Admins.Approvers {
-		if a == name {
-			return true
-		}
-	}
-	return false
 }
 
 // Digest covers what decides a request of this target: where and to whom grants go, who may
