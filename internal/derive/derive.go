@@ -327,3 +327,32 @@ func dedupe(in []string) []string {
 	}
 	return out
 }
+
+// Reads derives what reading resources of these types needs: the refresh reads Terraform makes
+// during a plan. It is used before a plan exists, so every condition counts as undecidable and
+// every conditional read is kept. A data source is read like the managed resource of the same
+// type name.
+func Reads(tool string, types []string, reg *registry.Registry) *Report {
+	rep := &Report{Tool: tool}
+	for _, typ := range types {
+		address := typ + " (every instance)"
+		rep.Changes = append(rep.Changes, Change{Address: address, Type: typ, Actions: []string{"read"}})
+		m := reg.Lookup(tool, typ)
+		if m == nil {
+			rep.Missing = append(rep.Missing, Missing{Address: address, Type: typ, Actions: []string{"read"}})
+			continue
+		}
+		if len(m.Gaps) > 0 {
+			rep.Gaps = append(rep.Gaps, Gap{Address: address, Type: typ, Gaps: m.Gaps})
+		}
+		ch := &plan.Change{Address: address, Type: typ, Actions: []string{manifest.ActionRead}}
+		for _, op := range m.Operations(manifest.ActionRead) {
+			result := cond.Yes
+			if op.When != nil {
+				result = cond.Unknown
+			}
+			rep.Records = append(rep.Records, record(ch, m, manifest.ActionRead, op, result))
+		}
+	}
+	return rep
+}
