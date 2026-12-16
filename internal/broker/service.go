@@ -120,7 +120,7 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	r := &Request{
 		ID: newToken(16), Target: t.Name, Platform: t.Platform, Status: StatusPending,
 		Created: now, Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), TTL: int64(ttl / time.Second),
-		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256,
+		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(),
 	}
 	rep, err := s.derive(t, in, r)
 	if err != nil {
@@ -428,9 +428,6 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {
 		grantNow = false
 		t = p.Target(r.Target)
-		if t == nil {
-			return refuse(409, "target %q is no longer in the policy", r.Target)
-		}
 		now := s.now()
 		if r.Status == StatusPending && now.After(r.Deadline) {
 			r.end(now, StatusExpired, "expired without a decision")
@@ -441,6 +438,10 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		}
 		if hash != r.Hash {
 			return refuse(409, "the request changed since the page was loaded; reload it")
+		}
+		if why := lapsed(p, r); why != "" {
+			r.end(now, StatusSuperseded, why)
+			return nil
 		}
 		auto := d.Approver == "policy" && s.autoGrantable(t, r)
 		if !auto && !p.MayDecide(t, d.Approver) {
@@ -481,11 +482,11 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 	s.Log.Info("decision", "event", "request.decision", "request", id, "approver", d.Approver, "method", d.Method,
 		"approve", approve, "status", r.Status)
 	if !grantNow {
-		if r.Status == StatusDenied {
-			if err := s.endPrevious(ctx, r, "the job's later request was denied"); err != nil {
+		if r.Status == StatusDenied || r.Status == StatusSuperseded {
+			if err := s.endPrevious(ctx, r, "the job's later request was "+r.Status); err != nil {
 				s.Log.Error("revoking the job's earlier grant", "event", "request.revoke_failed", "request", id, "error", err.Error())
 			}
-			if s.Notify != nil {
+			if r.Status == StatusDenied && s.Notify != nil {
 				s.Notify(ctx, r, fmt.Sprintf("upds: %s denied the request of %s for %s.", d.Approver, r.Repository(), r.Target))
 			}
 		}
@@ -495,6 +496,26 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
 	return s.grant(gctx, t, r)
+}
+
+// lapsed says why a pending grant request can no longer be decided under a policy: its target
+// is gone, or what it grants or who may ask for it changed since the request was made. "" if
+// it still stands.
+func lapsed(p *Policy, r *Request) string {
+	if r.Kind == KindPolicy {
+		if r.Policy.From != p.Version {
+			return fmt.Sprintf("the policy became version %d after this proposal; propose again", p.Version)
+		}
+		return ""
+	}
+	t := p.Target(r.Target)
+	switch {
+	case t == nil:
+		return fmt.Sprintf("target %s is no longer in the policy", r.Target)
+	case r.TargetDigest != "" && r.TargetDigest != t.Digest():
+		return fmt.Sprintf("target %s changed since this request (policy version %d); run again", r.Target, p.Version)
+	}
+	return ""
 }
 
 // mayDecide reports whether a person may decide on a request under a policy: an admin for a

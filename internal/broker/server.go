@@ -613,10 +613,12 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 		req.Status = StatusExpired // the sweep records it shortly
 	}
 	p, perr := s.Svc.Policy(r.Context())
-	if perr == nil && req.Kind == KindPolicy && req.Status == StatusPending && req.Policy.From != p.Version {
-		// Made against an older version: it can no longer apply (recorded at the next decision).
-		req.Status = StatusSuperseded
-		req.event(s.Svc.now(), fmt.Sprintf("the policy became version %d after this proposal; propose again", p.Version))
+	if perr == nil && req.Status == StatusPending {
+		if why := lapsed(p, req); why != "" {
+			// It can no longer be decided; the next decision records it.
+			req.Status = StatusSuperseded
+			req.event(s.Svc.now(), why)
+		}
 	}
 	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg}
 	if perr == nil {

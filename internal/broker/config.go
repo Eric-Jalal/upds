@@ -6,6 +6,9 @@
 package broker
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -503,6 +506,24 @@ func (p *Policy) IsAdmin(name string) bool {
 		}
 	}
 	return false
+}
+
+// Digest covers what decides a request of this target: where and to whom grants go, who may
+// ask, how long grants last, what every grant carries and the safety switches. Approvers and
+// approval counts are not in it: they apply live at every decision.
+func (t *Target) Digest() string {
+	b, _ := json.Marshal(struct {
+		Platform              string
+		GCP                   *GCPTarget
+		AWS                   *AWSTarget
+		Claims                map[string]string
+		TTL, MaxTTL           Duration
+		Extra                 []string
+		DenyRisky, FailClosed bool
+		Tool                  string
+	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // MayApprove reports whether an approver may approve this target.

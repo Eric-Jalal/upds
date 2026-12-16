@@ -223,14 +223,18 @@ The rules:
 * A proposal applies only onto the version it was made against. If the policy changes first, it
   lapses and has to be proposed again, so nobody approves a change against a policy they did not
   see.
-* A newer proposal replaces an undecided older one.
-* Nobody approves a change they proposed: every admin needs a `login`, and the proposing run's
-  actor cannot approve.
+* A newer proposal replaces an undecided older one, and proposing the policy in force (a revert)
+  closes the undecided one.
+* The person whose push or merge started the proposing run cannot approve it (every admin needs
+  a `login`). GitHub's token does not name the author of a change someone else merged, so keep
+  `admins.approvals` at 2 (the default with two or more admins): a second admin always looks.
 * A change is decided under the rules in force. Lowering `admins.approvals` from 2 to 1 still
   takes two approvals.
 * It applies at once. An approver who is removed cannot decide any more, and approvals they gave
-  to pending requests stop counting. A target that is removed takes no new requests, and grants
-  it made are still taken away when they end.
+  to pending requests stop counting. A request waiting for approval lapses if its target is
+  removed or changes what it grants or who may ask (project, member, claims, grant length, extra
+  permissions, `deny_risky`, `fail_closed`); the run asks again. Grants already made are still
+  taken away when they end.
 * Proposing a file equal to the policy in force does nothing, and the job succeeds.
 
 Every version is kept in the bucket under `policy/versions/` with who approved it and the run
@@ -277,7 +281,7 @@ the role before the grant.
 | replays an approval | every ceremony is single use, its challenge covers the request digest and the decision, and a code is accepted once. |
 | approves their own change | `distinct_approver: true` refuses it. |
 | gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. |
-| proposes a policy change and approves it themselves | the proposing run's actor cannot approve, and every admin needs a login. |
+| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. An author whose change someone else merged can, so `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 
