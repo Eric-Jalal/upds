@@ -45,7 +45,7 @@ jobs:
           terraform_wrapper: false
       - name: Adapter module
         working-directory: sdk/tfframework
-        run: go vet ./... && go build ./...
+        run: go vet ./... && go test ./...
       - name: Demo provider builds and its bundle is current
         run: |
           (cd examples/provider-demo && go vet ./...)
