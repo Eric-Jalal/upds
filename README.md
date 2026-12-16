@@ -37,7 +37,7 @@ $ upds permissions plan.json
 
 | Provider | Types | Fully declared | Built from |
 |---|---|---|---|
-| `hashicorp/google` 8.12.0 | 1,421 | 892 | the provider's own source code |
+| `hashicorp/google` 8.12.0 | 1,421 | 899 | the provider's own source code |
 | `hashicorp/aws` 6.66.0 | 1,725 | 1,646 | AWS's IAM Policy Autopilot model of the provider source |
 
 `upds catalog` prints the current numbers, and every report lists the resources whose declaration
