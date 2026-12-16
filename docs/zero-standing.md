@@ -124,6 +124,9 @@ jobs:
         run: upds done
 ```
 
+For plan and apply from pull request comments instead of a merge to `main`, see
+[pull request comments](pr-comments.md).
+
 `upds request` prints the approval link in the job log and the job summary, and the broker sends
 it to the configured chat webhooks and [ntfy](https://ntfy.sh) topics, which push it to phones.
 The step waits (30 minutes by default) and fails with exit status 5 if the request is denied or

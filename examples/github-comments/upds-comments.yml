@@ -36,6 +36,9 @@ env:
   UPDS_BROKER: ${{ vars.UPDS_BROKER }} # https://upds-broker-....run.app
   UPDS_TARGET: prod
   GH_TOKEN: ${{ github.token }}
+  # /upds apply needs an approving review of the pull request's latest commit by someone other
+  # than its author (the phone approval comes on top).
+  REQUIRE_REVIEW: "true"
 
 jobs:
   command:
@@ -64,6 +67,15 @@ jobs:
           fi
           if [ "$(jq -r .state <<< "$pr")" != open ] && [ "$cmd" != unlock ]; then
             say "the pull request is not open."; exit 1
+          fi
+          if [ "$cmd" = apply ] && [ "$REQUIRE_REVIEW" = true ]; then
+            head=$(jq -r .head.sha <<< "$pr")
+            author=$(jq -r .user.login <<< "$pr")
+            approved=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
+              --jq ".[] | select(.state == \"APPROVED\" and .commit_id == \"$head\" and .user.login != \"$author\") | .id" | wc -l)
+            if [ "$approved" -eq 0 ]; then
+              say "/upds apply needs an approving review of the latest commit by someone other than $author."; exit 1
+            fi
           fi
           force=false
           if [ "$cmd" = unlock ] && [ "${arg:-}" = force ]; then

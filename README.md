@@ -63,7 +63,12 @@ Who may approve and what may be granted is a policy file in the infrastructure r
 merge proposes it to the broker (`upds policy propose`), the policy's admins approve it on their
 phones, and it applies at once: no image to rebuild, no restart. Approvers can also come from
 GitHub teams: adding someone is a team membership change, and they enroll their own passkey by
-signing in with GitHub. See
+signing in with GitHub.
+
+For teams used to Atlantis, [pull request comments](docs/pr-comments.md) (`/upds plan`,
+`/upds apply`, `/upds unlock`) work the same way without a Terraform server: Terraform runs on
+GitHub's runners, the broker locks the target for the pull request, keeps the saved plan sealed,
+and grants an apply only of that plan, after an approval on a phone. See
 [changing approvers and targets](docs/zero-standing.md#changing-approvers-and-targets-without-a-restart).
 
 ## Useful before providers adopt it
