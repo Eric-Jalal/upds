@@ -1,0 +1,193 @@
+# /upds plan, /upds apply and /upds unlock as pull request comments, with no Terraform server.
+# Copy to .github/workflows/upds-comments.yml in the infrastructure repository.
+#
+# Terraform runs here, on GitHub's runners, with the run's own identity, which holds nothing
+# until the broker grants it. /upds plan locks the target for the pull request, plans, and keeps
+# the saved plan at the broker, sealed (a plan holds sensitive values in the clear, so it is not
+# left as an artifact anyone who can read the repository could download); /upds apply is granted
+# only for that plan, of that pull request, after an approval on a phone. The workflow file itself
+# always comes from the default branch.
+#
+# The target in the broker's policy:
+#   - name: prod
+#     claims:
+#       repository: acme/infra
+#       workflow_ref: acme/infra/.github/workflows/upds-comments.yml@refs/heads/main
+#     require_lock: true
+#     extra: [storage.objects.get, storage.objects.create, storage.objects.delete, storage.objects.list]
+name: upds
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target: # base context: no code from the pull request runs in this event
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: write # comment on the pull request
+  id-token: write # the run's identity, for the cloud and for the broker
+
+concurrency:
+  group: upds-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  UPDS_BROKER: ${{ vars.UPDS_BROKER }} # https://upds-broker-....run.app
+  UPDS_TARGET: prod
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  command:
+    if: >-
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      github.event.comment.user.type != 'Bot' && startsWith(github.event.comment.body, '/upds ')
+    runs-on: ubuntu-latest
+    env:
+      PR: ${{ github.event.issue.number }}
+    steps:
+      - name: Who may run it, and on what
+        id: check
+        env:
+          ACTOR: ${{ github.event.comment.user.login }}
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          set -euo pipefail
+          say() { gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "upds: $1"; }
+          read -r _ cmd arg _ <<< "$(printf '%s\n' "$BODY" | head -n 1)" || true
+          case "${cmd:-}" in plan|apply|unlock) ;; *) say "unknown command; use /upds plan, /upds apply or /upds unlock."; exit 1;; esac
+          perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+          case "$perm" in admin|maintain|write) ;; *) say "$ACTOR needs write access to run /upds $cmd."; exit 1;; esac
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          if [ "$(jq -r .head.repo.full_name <<< "$pr")" != "$GITHUB_REPOSITORY" ]; then
+            say "pull requests from forks are not planned or applied here."; exit 1
+          fi
+          if [ "$(jq -r .state <<< "$pr")" != open ] && [ "$cmd" != unlock ]; then
+            say "the pull request is not open."; exit 1
+          fi
+          force=false
+          if [ "$cmd" = unlock ] && [ "${arg:-}" = force ]; then
+            case "$perm" in admin|maintain) force=true;; *) say "only maintainers can force an unlock."; exit 1;; esac
+          fi
+          {
+            echo "cmd=$cmd"
+            echo "force=$force"
+            echo "head=$(jq -r .head.sha <<< "$pr")"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Set up upds
+        run: go install github.com/Eric-Jalal/upds/cmd/upds@main
+
+      - name: /upds unlock
+        if: steps.check.outputs.cmd == 'unlock'
+        env:
+          FORCE: ${{ steps.check.outputs.force }}
+        run: |
+          if [ "$FORCE" = true ]; then upds lock release --pr "$PR" --force; else upds lock release --pr "$PR"; fi
+          gh pr comment "$PR" --body "upds: target \`$UPDS_TARGET\` is free."
+
+      # Plan and apply run the pull request's code: only people with write access get here.
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.cmd != 'unlock'
+        with:
+          ref: ${{ steps.check.outputs.head }}
+      - uses: google-github-actions/auth@v2
+        if: steps.check.outputs.cmd != 'unlock'
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: terraform-apply@my-project.iam.gserviceaccount.com
+      - uses: hashicorp/setup-terraform@v3
+        if: steps.check.outputs.cmd != 'unlock'
+        with:
+          terraform_wrapper: false
+
+      - name: /upds plan
+        if: steps.check.outputs.cmd == 'plan'
+        env:
+          HEAD: ${{ steps.check.outputs.head }}
+        run: |
+          set -euo pipefail
+          upds lock take --pr "$PR" --head "$HEAD"
+          terraform init -backend=false -input=false
+          upds request --phase plan --pr "$PR"
+          terraform init -input=false
+          terraform plan -input=false -no-color -out tf.plan | tee plan.txt
+          terraform show -json tf.plan > plan.json
+      - name: Keep the plan at the broker and comment it
+        if: steps.check.outputs.cmd == 'plan'
+        env:
+          HEAD: ${{ steps.check.outputs.head }}
+        run: |
+          set -euo pipefail
+          upds lock plan --pr "$PR" --head "$HEAD" --plan-file tf.plan
+          upds permissions plan.json --title "upds plan for #$PR at ${HEAD:0:12}" -o comment.md
+          {
+            echo
+            echo '<details><summary>terraform plan</summary>'
+            echo
+            echo '```'
+            tail -c 40000 plan.txt
+            echo '```'
+            echo '</details>'
+            echo
+            echo 'Comment `/upds apply` to apply exactly this plan, after an approval on the phone.'
+          } >> comment.md
+          head -c 65000 comment.md > body.md
+          gh pr comment "$PR" --body-file body.md
+
+      - name: The plan /upds plan made
+        if: steps.check.outputs.cmd == 'apply'
+        env:
+          HEAD: ${{ steps.check.outputs.head }}
+        run: |
+          set -euo pipefail
+          say() { gh pr comment "$PR" --body "upds: $1"; exit 1; }
+          lock=$(upds lock show)
+          [ "$lock" != null ] || say "no plan for this pull request: comment /upds plan first."
+          [ "$(jq -r .pr <<< "$lock")" = "$PR" ] || say "target \`$UPDS_TARGET\` is held by #$(jq -r .pr <<< "$lock")."
+          [ "$(jq -r .head_sha <<< "$lock")" = "$HEAD" ] || say "new commits since the plan: comment /upds plan again."
+          [ -n "$(jq -r '.plan_sha256 // empty' <<< "$lock")" ] || say "no plan recorded: comment /upds plan again."
+      - name: /upds apply
+        if: steps.check.outputs.cmd == 'apply'
+        run: |
+          set -euo pipefail
+          upds lock fetch --pr "$PR" -o tf.plan # the plan /upds plan kept, its digest checked
+          terraform init -backend=false -input=false
+          terraform show -json tf.plan > plan.json
+          upds request plan.json --plan-file tf.plan --pr "$PR" # the broker grants only that plan
+          terraform init -input=false
+          terraform apply -input=false -no-color tf.plan | tee apply.txt
+      - name: Comment the apply
+        if: always() && steps.check.outputs.cmd == 'apply'
+        env:
+          OUTCOME: ${{ job.status }}
+        run: |
+          {
+            echo "### upds apply for #$PR: $OUTCOME"
+            echo
+            echo '```'
+            tail -c 50000 apply.txt 2>/dev/null || echo "no apply output"
+            echo '```'
+          } > comment.md
+          gh pr comment "$PR" --body-file comment.md
+
+      - name: End the grant
+        if: always() && steps.check.outputs.cmd != 'unlock'
+        run: upds done || true
+
+  closed:
+    if: github.event_name == 'pull_request_target' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Let the target go
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          go install github.com/Eric-Jalal/upds/cmd/upds@main
+          upds lock release --pr "$PR" || echo "the target was held by another pull request, or nobody"

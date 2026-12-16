@@ -339,8 +339,27 @@ func TestLockCommands(t *testing.T) {
 	if out, err := run("take", "--pr", "7", "--head", head); err != nil || !strings.Contains(out, "held for pull request #7") {
 		t.Fatalf("take: %v %s", err, out)
 	}
-	if out, err := run("plan", "--pr", "7", "--head", head, "--plan-file", plan, "--run-id", "41"); err != nil || !strings.Contains(out, "holds the plan") {
+	if out, err := run("plan", "--pr", "7", "--head", head, "--plan-file", plan, "--run-id", "41"); err != nil || !strings.Contains(out, "keeps the plan") {
 		t.Fatalf("plan: %v %s", err, out)
+	}
+	// The plan comes back as it went in; another pull request gets nothing.
+	got := filepath.Join(dir, "fetched.plan")
+	if out, err := run("fetch", "--pr", "7", "-o", got); err != nil || !strings.Contains(out, "is in") {
+		t.Fatalf("fetch: %v %s", err, out)
+	}
+	if b, _ := os.ReadFile(got); string(b) != "a saved plan" {
+		t.Fatalf("fetched %q", b)
+	}
+	if _, err := run("fetch", "--pr", "8", "-o", got); err == nil || !strings.Contains(err.Error(), "no plan recorded for pull request #8") {
+		t.Fatalf("fetch for another pull request: %v", err)
+	}
+	// The stored copy is sealed: the bytes in the store are not the plan.
+	keys, _ := l.svc.Store.List(t.Context(), "plans/")
+	if len(keys) != 1 {
+		t.Fatalf("stored plans: %v", keys)
+	}
+	if b, _, _ := l.svc.Store.Get(t.Context(), keys[0]); strings.Contains(string(b), "a saved plan") {
+		t.Fatal("the plan is stored in the clear")
 	}
 	out, err := run("show")
 	var lock struct {
@@ -357,6 +376,9 @@ func TestLockCommands(t *testing.T) {
 	}
 	if out, err := run("release", "--pr", "7"); err != nil || !strings.Contains(out, "is free") {
 		t.Fatalf("release: %v %s", err, out)
+	}
+	if keys, _ := l.svc.Store.List(t.Context(), "plans/"); len(keys) != 0 {
+		t.Fatalf("the plan outlived its lock: %v", keys)
 	}
 	if out, _ := run("show"); strings.TrimSpace(out) != "null" {
 		t.Fatalf("after release: %s", out)

@@ -353,6 +353,43 @@ func callWithin(ctx context.Context, limit time.Duration, method, u, bearer stri
 	return json.Unmarshal(raw, into)
 }
 
+// rawCall sends bytes (or nothing) with a bearer token and returns the answer's bytes, for saved
+// plans.
+func rawCall(ctx context.Context, method, u, bearer string, body []byte) ([]byte, http.Header, error) {
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(cctx, method, u, rd)
+	if err != nil {
+		return nil, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/octet-stream")
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("User-Agent", "upds/"+version)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode >= 300 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		json.Unmarshal(raw, &e)
+		return nil, nil, fmt.Errorf("%s: HTTP %d: %s", redactURL(u), resp.StatusCode, e.Error)
+	}
+	return raw, resp.Header, nil
+}
+
 func redactURL(u string) string {
 	if i := strings.IndexByte(u, '?'); i >= 0 {
 		return u[:i]

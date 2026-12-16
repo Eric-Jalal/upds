@@ -183,6 +183,40 @@ func (k *Keys) Open(sealed, context string) (string, error) {
 	return string(plain), nil
 }
 
+// SealBytes encrypts data for storage (a saved plan), bound to a context string.
+func (k *Keys) SealBytes(plain []byte, context string) ([]byte, error) {
+	block, err := aes.NewCipher(k.derive("seal-bytes"))
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := randomBytes(gcm.NonceSize())
+	return gcm.Seal(nonce, nonce, plain, []byte(context)), nil
+}
+
+// OpenBytes decrypts data SealBytes sealed with the same context.
+func (k *Keys) OpenBytes(sealed []byte, context string) ([]byte, error) {
+	block, err := aes.NewCipher(k.derive("seal-bytes"))
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < gcm.NonceSize() {
+		return nil, errors.New("sealed value too short")
+	}
+	plain, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], []byte(context))
+	if err != nil {
+		return nil, errors.New("sealed value does not open with this broker key")
+	}
+	return plain, nil
+}
+
 // Enrollment is what an enrollment link allows: one approver, one factor, once, until it
 // expires.
 type Enrollment struct {

@@ -117,7 +117,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/policy/proposals", s.apiPropose)
 	mux.HandleFunc("GET /api/v1/locks/{target}", s.apiLock)
 	mux.HandleFunc("POST /api/v1/locks/{target}", s.apiLock)
-	mux.HandleFunc("POST /api/v1/locks/{target}/plan", s.apiLock)
+	mux.HandleFunc("POST /api/v1/locks/{target}/plan", s.apiPlanFile)
+	mux.HandleFunc("GET /api/v1/locks/{target}/plan", s.apiPlanFile)
 	mux.HandleFunc("POST /api/v1/locks/{target}/release", s.apiLock)
 	mux.HandleFunc("GET /r/{id}", s.page)
 	mux.HandleFunc("POST /r/{id}/begin", s.sameOrigin(s.approveBegin))
@@ -279,13 +280,50 @@ func (s *Server) apiLock(w http.ResponseWriter, r *http.Request) {
 	var l *Lock
 	var err error
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/plan"):
-		l, err = s.Svc.RecordPlan(ctx, tok, target, in)
 	case strings.HasSuffix(r.URL.Path, "/release"):
 		err = s.Svc.ReleaseLock(ctx, tok, target, in)
 	default:
 		l, err = s.Svc.TakeLock(ctx, tok, target, in)
 	}
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"target": target, "lock": l})
+}
+
+// maxPlanFile bounds a saved plan kept at the broker (Cloud Run takes requests up to 32 MiB).
+const maxPlanFile = 30 << 20
+
+// apiPlanFile keeps the saved plan /upds plan made (POST, the body is the plan file, with pr,
+// head_sha and run_id in the query) and gives it back to /upds apply (GET, with pr).
+func (s *Server) apiPlanFile(w http.ResponseWriter, r *http.Request) {
+	tok := bearer(r)
+	if tok == "" {
+		writeError(w, refuse(401, "an OIDC token from the CI system is required (Authorization: Bearer)"))
+		return
+	}
+	target, q, ctx := r.PathValue("target"), r.URL.Query(), r.Context()
+	pr, _ := strconv.Atoi(q.Get("pr"))
+	if r.Method == http.MethodGet {
+		plan, sum, err := s.Svc.FetchPlan(ctx, s.Keys, tok, target, pr)
+		if err != nil {
+			s.logError(r, err)
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Plan-SHA256", sum)
+		w.Write(plan)
+		return
+	}
+	plan, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPlanFile))
+	if err != nil {
+		writeError(w, refuse(413, "the plan is larger than %d MiB", maxPlanFile>>20))
+		return
+	}
+	l, err := s.Svc.StorePlan(ctx, s.Keys, tok, target, LockInput{PR: pr, HeadSHA: q.Get("head_sha"), RunID: q.Get("run_id")}, plan)
 	if err != nil {
 		s.logError(r, err)
 		writeError(w, err)

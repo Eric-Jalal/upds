@@ -2,6 +2,8 @@ package broker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -33,6 +35,19 @@ type Lock struct {
 const LockTTL = 7 * 24 * time.Hour
 
 func lockKey(target string) string { return "locks/" + target + ".json" }
+
+// planKey is where a saved plan is kept, sealed with the broker key: a plan holds sensitive
+// values in the clear, so it is kept here rather than as a CI artifact anyone who can read the
+// repository could download.
+func planKey(target, sha string) string { return "plans/" + target + "/" + sha + ".bin" }
+
+// forgetPlan deletes a saved plan the lock no longer names (best effort; the bucket's lifecycle
+// removes any left behind).
+func (s *Service) forgetPlan(ctx context.Context, target, sha string) {
+	if sha != "" {
+		s.Store.Delete(ctx, planKey(target, sha))
+	}
+}
 
 // LockInput names the pull request and its head; for RecordPlan, the plan too.
 type LockInput struct {
@@ -117,7 +132,9 @@ func (s *Service) TakeLock(ctx context.Context, token, target string, in LockInp
 	if err := checkLockInput(in, false); err != nil {
 		return nil, err
 	}
-	return s.writeLock(ctx, target, func(l *Lock, now time.Time) error {
+	old := ""
+	l, err := s.writeLock(ctx, target, func(l *Lock, now time.Time) error {
+		old = ""
 		switch {
 		case l.PR == 0:
 			*l = Lock{Target: target, Repo: run["repository"], PR: in.PR, Created: now}
@@ -126,11 +143,16 @@ func (s *Service) TakeLock(ctx context.Context, token, target string, in LockInp
 				target, l.PR, l.Repo, l.Created.Format(time.RFC3339), l.Expires.Format(time.RFC3339))
 		}
 		if l.HeadSHA != in.HeadSHA {
+			old = l.PlanSHA256
 			l.HeadSHA, l.PlanSHA256, l.PlanRun = in.HeadSHA, "", ""
 		}
 		l.By = run["actor"]
 		return nil
 	})
+	if err == nil {
+		s.forgetPlan(ctx, target, old)
+	}
+	return l, err
 }
 
 // RecordPlan records the plan /upds plan made, for the pull request that holds the lock at that
@@ -143,16 +165,73 @@ func (s *Service) RecordPlan(ctx context.Context, token, target string, in LockI
 	if err := checkLockInput(in, true); err != nil {
 		return nil, err
 	}
-	return s.writeLock(ctx, target, func(l *Lock, now time.Time) error {
+	old := ""
+	l, err := s.writeLock(ctx, target, func(l *Lock, now time.Time) error {
 		switch {
 		case l.PR != in.PR || l.Repo != run["repository"]:
 			return refuse(409, "pull request #%d does not hold target %s; run /upds plan again", in.PR, target)
 		case l.HeadSHA != in.HeadSHA:
 			return refuse(409, "pull request #%d has new commits since the lock was taken; run /upds plan again", in.PR)
 		}
+		old = l.PlanSHA256
 		l.PlanSHA256, l.PlanRun, l.By = in.PlanSHA256, in.RunID, run["actor"]
 		return nil
 	})
+	if err == nil && old != in.PlanSHA256 {
+		s.forgetPlan(ctx, target, old)
+	}
+	return l, err
+}
+
+// StorePlan keeps the saved plan /upds plan made, sealed, and records it in the lock of the pull
+// request that holds the target at that head. The broker computes the plan's SHA-256 itself.
+func (s *Service) StorePlan(ctx context.Context, keys *Keys, token, target string, in LockInput, plan []byte) (*Lock, error) {
+	sum := sha256.Sum256(plan)
+	in.PlanSHA256 = hex.EncodeToString(sum[:])
+	l, err := s.GetLock(ctx, token, target)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkLockInput(in, true); err != nil {
+		return nil, err
+	}
+	if l == nil || l.PR != in.PR || l.HeadSHA != in.HeadSHA {
+		return nil, refuse(409, "pull request #%d does not hold target %s at that head; run /upds plan again", in.PR, target)
+	}
+	sealed, err := keys.SealBytes(plan, "plan:"+target+":"+in.PlanSHA256)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Store.Put(ctx, planKey(target, in.PlanSHA256), sealed, ""); err != nil && !errors.Is(err, ErrConflict) {
+		return nil, err
+	}
+	return s.RecordPlan(ctx, token, target, in)
+}
+
+// FetchPlan returns the saved plan of the pull request that holds the target.
+func (s *Service) FetchPlan(ctx context.Context, keys *Keys, token, target string, pr int) ([]byte, string, error) {
+	l, err := s.GetLock(ctx, token, target)
+	if err != nil {
+		return nil, "", err
+	}
+	if l == nil || l.PR != pr || l.PlanSHA256 == "" {
+		return nil, "", refuse(404, "no plan recorded for pull request #%d on target %s: run /upds plan", pr, target)
+	}
+	sealed, _, err := s.Store.Get(ctx, planKey(target, l.PlanSHA256))
+	if errors.Is(err, ErrNotFound) {
+		return nil, "", refuse(404, "the plan of pull request #%d is gone: run /upds plan again", pr)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	plan, err := keys.OpenBytes(sealed, "plan:"+target+":"+l.PlanSHA256)
+	if err != nil {
+		return nil, "", err
+	}
+	if sum := sha256.Sum256(plan); hex.EncodeToString(sum[:]) != l.PlanSHA256 {
+		return nil, "", errors.New("the stored plan does not match its digest")
+	}
+	return plan, l.PlanSHA256, nil
 }
 
 // writeLock changes a target's lock (an expired one counts as none) and extends it.
@@ -212,6 +291,7 @@ func (s *Service) ReleaseLock(ctx context.Context, token, target string, in Lock
 		} else if err != nil {
 			return err
 		}
+		s.forgetPlan(ctx, target, cur.PlanSHA256)
 		s.Log.Info("lock released", "event", "lock.released", "target", target, "pr", cur.PR, "by", run["actor"], "force", in.Force)
 		return nil
 	}
