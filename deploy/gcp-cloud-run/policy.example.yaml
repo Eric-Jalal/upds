@@ -1,0 +1,35 @@
+# The broker's policy: who may approve and what may be granted. Keep it in the infrastructure
+# repository (upds/policy.yaml). After the first version (upds-broker policy init), a change is
+# merged there and proposed by .github/workflows/upds-policy.yml (upds policy propose); the
+# admins approve it on their phones and it applies with no restart.
+approvers:
+  - name: alex        # enroll with: upds-broker enroll-link --approver alex
+    login: alex-gh    # GitHub login: nobody approves their own run or their own policy change
+  - name: sam
+    login: sam-gh
+
+admins:
+  approvals: 2        # approvals a policy change needs (default 2, 1 with a single admin)
+  proposers:          # the pipeline that may propose changes
+    repository: acme/infra
+    ref: refs/heads/main
+    workflow_ref: acme/infra/.github/workflows/upds-policy.yml@refs/heads/main
+
+targets:
+  - name: prod
+    platform: gcp
+    gcp:
+      project: REPLACE-PROJECT
+      member: serviceAccount:terraform-apply@REPLACE-PROJECT.iam.gserviceaccount.com
+    claims:
+      repository: acme/infra
+      ref: refs/heads/main
+      workflow_ref: acme/infra/.github/workflows/deploy.yml@refs/heads/main
+    ttl: 30m
+    max_ttl: 1h
+    # The state bucket is read and written by every apply.
+    extra: [storage.objects.get, storage.objects.create, storage.objects.delete, storage.objects.list]
+    approvals: 1
+    approvals_risky: 2       # a plan that edits IAM or acts as another identity needs two people
+    distinct_approver: true  # whoever started the run cannot approve it
+    fail_closed: true        # refuse plans with resources upds knows nothing about

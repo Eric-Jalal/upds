@@ -70,13 +70,18 @@ Per target, the broker's configuration can require:
    service account (no roles) and workload identity federation for the repository. It is the one
    deployment that cannot go through the broker itself; `upds permissions` on its plan lists the
    27 permissions it needs.
-2. **Configure** it: copy [broker.example.yaml](../deploy/gcp-cloud-run/broker.example.yaml), set
-   the targets and approvers, store it as the `upds-broker-config` secret, and add a broker key:
+2. **Configure** it: copy [broker.example.yaml](../deploy/gcp-cloud-run/broker.example.yaml)
+   (the URL, the state bucket, the trusted issuers, notifications), store it as the
+   `upds-broker-config` secret, and add a broker key:
    `openssl rand -base64 32 | gcloud secrets versions add upds-broker-key --data-file=-`.
-3. **Enroll the approvers.** For each person, `upds-broker enroll-link --config broker.yaml
+3. **Write the first policy**: copy [policy.example.yaml](../deploy/gcp-cloud-run/policy.example.yaml)
+   (approvers, targets, and the admins who approve later changes) into the infrastructure
+   repository, then `upds-broker policy init --config broker.yaml --file upds/policy.yaml
+   --reason "first policy"`. Every later change goes through a proposal (below).
+4. **Enroll the approvers.** For each person, `upds-broker enroll-link --config broker.yaml
    --approver alex` prints a link that works once, for 15 minutes. Open it on that person's phone
    and create the passkey. `--method totp` enrolls an authenticator app instead.
-4. **Use it in the pipeline:**
+5. **Use it in the pipeline:**
 
 ```yaml
 # .github/workflows/deploy.yml
@@ -148,6 +153,101 @@ account), the grant can go to the run itself:
 Another run of the same repository then holds nothing, even during the grant. Not every Google
 Cloud service accepts federated identities directly; check the service before relying on it.
 
+## Changing approvers and targets without a restart
+
+With `policy: store` in the configuration, the broker keeps who may approve and what may be
+granted (the policy) in its state bucket, and the configuration file holds only what is set once:
+the URL, the bucket, the trusted issuers and the notifications. The policy changes while the
+broker runs, the same way production does: a pipeline proposes it, people approve it on their
+phones.
+
+```text
+upds/policy.yaml in the infra repository
+  pull request, review, merge to main
+        │
+        ▼
+upds policy propose ──▶ broker: checks the proposer, parses and checks the new policy,
+                        lists every change in words, marks those that loosen it ──▶ admins' phones
+                        applies it after admins.approvals approvals ◀────────────── passkey or code
+                        every instance uses it from the next request on: no restart, no new image
+```
+
+```yaml
+# upds/policy.yaml
+approvers:
+  - name: alex
+    login: alex-gh
+  - name: sam
+    login: sam-gh
+admins:                      # who approves changes to this file
+  approvals: 2               # default: 2 (1 with a single admin)
+  proposers:                 # which pipeline may propose them
+    repository: acme/infra
+    ref: refs/heads/main
+    workflow_ref: acme/infra/.github/workflows/upds-policy.yml@refs/heads/main
+targets:
+  - name: prod
+    # as in the configuration file
+```
+
+```yaml
+# .github/workflows/upds-policy.yml
+on:
+  push:
+    branches: [main]
+    paths: [upds/policy.yaml]
+permissions:
+  contents: read
+  id-token: write
+concurrency: upds-policy
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - run: go install github.com/Eric-Jalal/upds/cmd/upds@main
+      - run: upds policy propose upds/policy.yaml --broker ${{ vars.UPDS_BROKER }}
+```
+
+The approval page lists each change in words ("approver dana added", "target prod: approvals 2 →
+1", "target prod: every grant also carries iam.serviceAccounts.actAs") and marks the ones that
+loosen the policy: more people may approve, fewer approvals, wider claims, longer grants, more
+permissions, grants going somewhere else, a safety switch turned off. Below it is the text
+compared line by line. A passkey approval signs the proposal's digest, which covers the proposed
+text and the version it replaces.
+
+The rules:
+
+* A proposal applies only onto the version it was made against. If the policy changes first, it
+  lapses and has to be proposed again, so nobody approves a change against a policy they did not
+  see.
+* A newer proposal replaces an undecided older one, and proposing the policy in force (a revert)
+  closes the undecided one.
+* The person whose push or merge started the proposing run cannot approve it (every admin needs
+  a `login`). GitHub's token does not name the author of a change someone else merged, so keep
+  `admins.approvals` at 2 (the default with two or more admins): a second admin always looks.
+* A change is decided under the rules in force. Lowering `admins.approvals` from 2 to 1 still
+  takes two approvals.
+* It applies at once. An approver who is removed cannot decide any more, and approvals they gave
+  to pending requests stop counting. A request waiting for approval lapses if its target is
+  removed or changes what it grants or who may ask (project, member, claims, grant length, extra
+  permissions, `deny_risky`, `fail_closed`); the run asks again. Grants already made are still
+  taken away when they end.
+* Proposing a file equal to the policy in force does nothing, and the job succeeds.
+
+Every version is kept in the bucket under `policy/versions/` with who approved it and the run
+that proposed it. `upds-broker policy show` prints the one in force.
+
+**When no admin can approve** (they left, or lost their phones), `upds-broker policy set --file
+upds/policy.yaml --reason "..."` writes a version with the operator's own access to the bucket,
+recorded as set by the operator with the reason. It needs write access to the state bucket, which
+only the broker and the project's owners have.
+
+With `policy: file` (the default), approvers and targets are written in the configuration file
+itself, and a change needs a new secret version and a restart.
+
 ## AWS
 
 The target names an IAM role the pipeline assumes through GitHub's OIDC provider, with no
@@ -180,13 +280,16 @@ the role before the grant.
 | phishes an approver | a passkey works only on the broker's own domain. One-time codes can be phished, so prefer passkeys and keep codes as the fallback. |
 | replays an approval | every ceremony is single use, its challenge covers the request digest and the decision, and a code is accepted once. |
 | approves their own change | `distinct_approver: true` refuses it. |
+| gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. |
+| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. An author whose change someone else merged can, so `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 
 **The broker itself is the trust anchor.** Whoever controls it can grant the `upds_*` roles
-anything. Keep it small (one Go binary, about 2,800 lines of broker code on top of the grant
-code, readable in an afternoon), keep its configuration in Secret Manager, and restrict who can
-deploy it. One limit to
+anything. Keep it small (one Go binary, readable in an afternoon), keep its configuration in
+Secret Manager, and restrict who can deploy it and who can write its state bucket: the bucket
+holds the policy, and writing it directly (as `upds-broker policy set` does) needs no approval.
+One limit to
 know: Google Cloud cannot restrict `iam.roles.update` to some custom roles, so the broker can
 edit any custom role defined in the project. Define the custom roles other identities use at
 organization level or in another project. The broker logs a warning at start for every other

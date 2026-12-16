@@ -43,9 +43,11 @@ func Final(status string) bool {
 	return true
 }
 
-// Request is one run's request for permissions.
+// Request is one run's request for permissions, or a pipeline's proposal of a new policy (Kind
+// "policy").
 type Request struct {
 	ID       string    `json:"id"`
+	Kind     string    `json:"kind,omitempty"`
 	Target   string    `json:"target"`
 	Phase    string    `json:"phase"`
 	Platform string    `json:"platform"`
@@ -61,6 +63,9 @@ type Request struct {
 	Grantee    string `json:"grantee"`
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
 	Tool       string `json:"tool"`
+	// TargetDigest is the target's Digest when the request was made: if what the target grants
+	// or who may ask changes before the decision, the request lapses.
+	TargetDigest string `json:"target_digest,omitempty"`
 
 	Changes     []derive.Change  `json:"changes"`
 	Usages      []derive.Usage   `json:"usages"`
@@ -90,6 +95,8 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
+	// Policy is the proposed policy of a request of kind "policy".
+	Policy *PolicyChange `json:"policy,omitempty"`
 }
 
 // Decision is an approver's yes or no.
@@ -166,6 +173,15 @@ func (r *Request) Actor() string {
 
 // hashOf is the digest of everything an approval covers.
 func hashOf(r *Request) string {
+	if r.Kind == KindPolicy {
+		// The policy text and the version it replaces.
+		b, _ := json.Marshal(struct {
+			Kind, ID, SHA256 string
+			From             int
+		}{r.Kind, r.ID, r.Policy.SHA256, r.Policy.From})
+		sum := sha256.Sum256(b)
+		return hex.EncodeToString(sum[:])
+	}
 	b, _ := json.Marshal(struct {
 		ID, Target, Phase, Platform, Grantee, PlanSHA256 string
 		TTL                                              int64

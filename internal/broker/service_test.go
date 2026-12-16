@@ -64,7 +64,7 @@ func (f *fakeGranter) Grant(_ context.Context, t *Target, r *Request) (*grant.Re
 	return rec, nil
 }
 
-func (f *fakeGranter) Revoke(_ context.Context, _ *Target, rec *grant.Record) error {
+func (f *fakeGranter) Revoke(_ context.Context, rec *grant.Record) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.revoked = append(f.revoked, rec.ID)

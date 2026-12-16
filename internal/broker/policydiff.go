@@ -1,0 +1,325 @@
+package broker
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// PolicyNote is one change of a policy proposal in words. Weakens marks a change that lets more
+// people approve, more pipelines ask, more permissions be granted, grants last longer or go
+// somewhere else: what an admin should read twice.
+type PolicyNote struct {
+	Text    string `json:"text"`
+	Weakens bool   `json:"weakens,omitempty"`
+}
+
+type notes []PolicyNote
+
+func (n *notes) add(weakens bool, format string, a ...any) {
+	*n = append(*n, PolicyNote{Text: fmt.Sprintf(format, a...), Weakens: weakens})
+}
+
+// policyNotes describes the changes from one policy to the next.
+func policyNotes(old, next *Policy) []PolicyNote {
+	var n notes
+	approverNotes(&n, old, next)
+	adminNotes(&n, old.Admins, next.Admins)
+	oldT := map[string]*Target{}
+	for _, t := range old.Targets {
+		oldT[t.Name] = t
+	}
+	for _, t := range next.Targets {
+		if o := oldT[t.Name]; o != nil {
+			targetNotes(&n, o, t)
+			delete(oldT, t.Name)
+			continue
+		}
+		n.add(true, "target %s added: %s, %d approval(s), claims %s", t.Name, where(t), t.Approvals, claimsText(t.Claims))
+	}
+	for _, name := range slices.Sorted(maps.Keys(oldT)) {
+		n.add(false, "target %s removed; grants it made are still taken away when they end", name)
+	}
+	if len(n) == 0 {
+		n.add(false, "no change in effect: only the text (comments, order or spacing) differs")
+	}
+	return n
+}
+
+func approverNotes(n *notes, old, next *Policy) {
+	before := map[string]string{}
+	for _, a := range old.Approvers {
+		before[a.Name] = a.Login
+	}
+	for _, a := range next.Approvers {
+		login, ok := before[a.Name]
+		switch {
+		case !ok:
+			n.add(true, "approver %s added (login %s)", a.Name, orNone(a.Login))
+		case login != a.Login:
+			n.add(true, "approver %s: login %s → %s", a.Name, orNone(login), orNone(a.Login))
+		}
+		delete(before, a.Name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(before)) {
+		n.add(false, "approver %s removed: their approvals stop counting at once", name)
+	}
+}
+
+func adminNotes(n *notes, old, next *Admins) {
+	if old == nil {
+		old = &Admins{}
+	}
+	if next == nil {
+		next = &Admins{}
+	}
+	listNotes(n, "admins", old.Approvers, next.Approvers)
+	if next.Approvals != old.Approvals {
+		n.add(next.Approvals < old.Approvals, "admins: approvals per change %d → %d", old.Approvals, next.Approvals)
+	}
+	claimNotes(n, "admins: proposers", old.Proposers, next.Proposers)
+}
+
+// listNotes compares name lists where empty means everyone.
+func listNotes(n *notes, what string, old, next []string) {
+	switch {
+	case len(old) == 0 && len(next) == 0:
+	case len(next) == 0:
+		n.add(true, "%s: every approver now (was %s)", what, strings.Join(old, ", "))
+	case len(old) == 0:
+		n.add(false, "%s: only %s now (was every approver)", what, strings.Join(next, ", "))
+	default:
+		if added := minus(next, old); len(added) > 0 {
+			n.add(true, "%s: %s added", what, strings.Join(added, ", "))
+		}
+		if removed := minus(old, next); len(removed) > 0 {
+			n.add(false, "%s: %s removed", what, strings.Join(removed, ", "))
+		}
+	}
+}
+
+func claimNotes(n *notes, what string, old, next map[string]string) {
+	for _, k := range slices.Sorted(maps.Keys(union(old, next))) {
+		o, inOld := old[k]
+		x, inNext := next[k]
+		switch {
+		case !inOld:
+			n.add(false, "%s: also requires %s = %s", what, k, x)
+		case !inNext:
+			n.add(true, "%s: no longer requires %s (was %s)", what, k, o)
+		case o != x:
+			n.add(true, "%s: %s %s → %s", what, k, o, x)
+		}
+	}
+}
+
+func targetNotes(n *notes, o, t *Target) {
+	name := "target " + t.Name
+	if w, x := where(o), where(t); w != x {
+		n.add(true, "%s: grants go to %s (was %s)", name, x, w)
+	}
+	claimNotes(n, name+": claims", o.Claims, t.Claims)
+	if t.TTL != o.TTL {
+		n.add(t.TTL > o.TTL, "%s: ttl %s → %s", name, time.Duration(o.TTL), time.Duration(t.TTL))
+	}
+	if t.MaxTTL != o.MaxTTL {
+		n.add(t.MaxTTL > o.MaxTTL, "%s: max_ttl %s → %s", name, time.Duration(o.MaxTTL), time.Duration(t.MaxTTL))
+	}
+	if added := minus(t.Extra, o.Extra); len(added) > 0 {
+		n.add(true, "%s: every grant also carries %s", name, strings.Join(added, ", "))
+	}
+	if removed := minus(o.Extra, t.Extra); len(removed) > 0 {
+		n.add(false, "%s: grants no longer carry %s", name, strings.Join(removed, ", "))
+	}
+	listNotes(n, name+": approvers", o.Approvers, t.Approvers)
+	if t.Approvals != o.Approvals {
+		n.add(t.Approvals < o.Approvals, "%s: approvals %d → %d", name, o.Approvals, t.Approvals)
+	}
+	if t.ApprovalsRisky != o.ApprovalsRisky {
+		n.add(t.ApprovalsRisky < o.ApprovalsRisky, "%s: approvals_risky %d → %d", name, o.ApprovalsRisky, t.ApprovalsRisky)
+	}
+	for _, f := range []struct {
+		field     string
+		was, now  bool
+		weakensOn bool // the value that weakens
+	}{
+		{"distinct_approver", o.DistinctApprover, t.DistinctApprover, false},
+		{"deny_risky", o.DenyRisky, t.DenyRisky, false},
+		{"fail_closed", o.FailClosed, t.FailClosed, false},
+	} {
+		if f.was != f.now {
+			n.add(f.now == f.weakensOn, "%s: %s %t → %t", name, f.field, f.was, f.now)
+		}
+	}
+	if t.PlanReads != o.PlanReads {
+		n.add(t.PlanReads == "auto", "%s: plan_reads %s → %s", name, o.PlanReads, t.PlanReads)
+	}
+	if t.Tool != o.Tool {
+		n.add(false, "%s: tool %s → %s", name, o.Tool, t.Tool)
+	}
+	if t.Slots != o.Slots {
+		n.add(false, "%s: slots %d → %d", name, o.Slots, t.Slots)
+	}
+}
+
+// where says where a target's grants go.
+func where(t *Target) string {
+	switch {
+	case t.GCP != nil:
+		return fmt.Sprintf("%s in project %s (role %s)", t.GCP.Member, t.GCP.Project, t.GCP.RoleID)
+	case t.AWS != nil:
+		return fmt.Sprintf("AWS role %s (policy %s)", t.AWS.Role, t.AWS.PolicyName)
+	}
+	return t.Platform
+}
+
+func claimsText(c map[string]string) string {
+	parts := make([]string, 0, len(c))
+	for _, k := range slices.Sorted(maps.Keys(c)) {
+		parts = append(parts, k+" = "+c[k])
+	}
+	return strings.Join(parts, ", ")
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
+func minus(a, b []string) []string {
+	out := []string{}
+	for _, x := range a {
+		if !slices.Contains(b, x) {
+			out = append(out, x)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func union(a, b map[string]string) map[string]string {
+	out := maps.Clone(a)
+	if out == nil {
+		out = map[string]string{}
+	}
+	maps.Copy(out, b)
+	return out
+}
+
+// DiffLine is a line of the text comparison: Op is " " kept, "-" removed, "+" added, or "~" for
+// unchanged lines left out (Text says how many).
+type DiffLine struct {
+	Op   string `json:"op"`
+	Text string `json:"text"`
+}
+
+const diffContext = 3
+
+// lineDiff compares two texts line by line (longest common subsequence) and keeps three lines of
+// context around each change.
+func lineDiff(a, b string) []DiffLine {
+	x, y := splitLines(a), splitLines(b)
+	var full []DiffLine
+	if len(x)*len(y) > 4_000_000 {
+		for _, l := range x {
+			full = append(full, DiffLine{"-", l})
+		}
+		for _, l := range y {
+			full = append(full, DiffLine{"+", l})
+		}
+	} else {
+		full = lcsDiff(x, y)
+	}
+	return compact(full)
+}
+
+func splitLines(s string) []string {
+	s = strings.TrimSuffix(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+func lcsDiff(x, y []string) []DiffLine {
+	n, m := len(x), len(y)
+	// l[i][j] is the length of the longest common subsequence of x[i:] and y[j:].
+	l := make([][]int32, n+1)
+	for i := range l {
+		l[i] = make([]int32, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if x[i] == y[j] {
+				l[i][j] = l[i+1][j+1] + 1
+			} else {
+				l[i][j] = max(l[i+1][j], l[i][j+1])
+			}
+		}
+	}
+	var out []DiffLine
+	i, j := 0, 0
+	for i < n && j < m {
+		switch {
+		case x[i] == y[j]:
+			out = append(out, DiffLine{" ", x[i]})
+			i++
+			j++
+		case l[i+1][j] >= l[i][j+1]:
+			out = append(out, DiffLine{"-", x[i]})
+			i++
+		default:
+			out = append(out, DiffLine{"+", y[j]})
+			j++
+		}
+	}
+	for ; i < n; i++ {
+		out = append(out, DiffLine{"-", x[i]})
+	}
+	for ; j < m; j++ {
+		out = append(out, DiffLine{"+", y[j]})
+	}
+	return out
+}
+
+// compact replaces long runs of unchanged lines with a "~" line.
+func compact(full []DiffLine) []DiffLine {
+	keep := make([]bool, len(full))
+	for i, d := range full {
+		if d.Op != " " {
+			for k := max(0, i-diffContext); k <= min(len(full)-1, i+diffContext); k++ {
+				keep[k] = true
+			}
+		}
+	}
+	var out []DiffLine
+	skipped := 0
+	flush := func() {
+		if skipped > 0 {
+			out = append(out, DiffLine{"~", fmt.Sprintf("%d unchanged %s", skipped, plural(skipped, "line", "lines"))})
+			skipped = 0
+		}
+	}
+	for i, d := range full {
+		if keep[i] {
+			flush()
+			out = append(out, d)
+		} else {
+			skipped++
+		}
+	}
+	flush()
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}

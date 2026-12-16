@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,6 +36,15 @@ const usage = `upds-broker: approve and grant the permissions a pipeline's plan 
   upds-broker enroll-link  --config broker.yaml --approver NAME [--method passkey|totp] [--ttl 15m]
   upds-broker reset        --config broker.yaml --approver NAME
   upds-broker check        --config broker.yaml
+  upds-broker policy init  --config broker.yaml --file policy.yaml --reason TEXT
+  upds-broker policy set   --config broker.yaml --file policy.yaml --reason TEXT
+  upds-broker policy show  --config broker.yaml
+  upds-broker policy check --file policy.yaml
+
+With "policy: store" in the configuration, approvers and targets live in the store. "policy init"
+writes the first version; after that a pipeline proposes changes (upds policy propose) and the
+policy's admins approve them on their phones, with no restart. "policy set" writes a version
+without approvals, with your own access to the store: for when no admin can approve.
 
 The broker key (32 random bytes, base64; openssl rand -base64 32) comes from UPDS_BROKER_KEY.
 It seals one-time code secrets and signs enrollment links.
@@ -54,6 +65,8 @@ func main() {
 		err = reset(os.Args[2:])
 	case "check":
 		err = check(os.Args[2:])
+	case "policy":
+		err = policyCmd(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
@@ -98,36 +111,94 @@ func keys() (*broker.Keys, error) {
 	return broker.NewKeys(v)
 }
 
-func needs(cfg *broker.Config) (gcp, aws bool) {
-	for _, t := range cfg.Targets {
-		gcp = gcp || t.Platform == "gcp"
-		aws = aws || t.Platform == "aws"
+// clouds makes the broker's cloud clients on first use: with the policy in the store, the
+// platforms its targets use are known only when they are asked for.
+type clouds struct {
+	mu  sync.Mutex
+	g   broker.CloudGranter
+	gcp *http.Client
+}
+
+func (c *clouds) googleClient() (*http.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gcp == nil {
+		// The client outlives any one request: its token refreshes use a background context.
+		cl, err := google.DefaultClient(context.Background(), "https://www.googleapis.com/auth/cloud-platform")
+		if err != nil {
+			return nil, fmt.Errorf("Google credentials: %w", err)
+		}
+		c.gcp = cl
 	}
-	gcp = gcp || strings.HasPrefix(cfg.Store, "gs://")
-	return gcp, aws
+	return c.gcp, nil
+}
+
+// granter returns a granter that can act on a platform.
+func (c *clouds) granter(platform string) (broker.CloudGranter, error) {
+	switch platform {
+	case "gcp":
+		cl, err := c.googleClient()
+		if err != nil {
+			return broker.CloudGranter{}, err
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.g.GCP == nil {
+			c.g.GCP = grant.NewGCP(cl)
+		}
+	case "aws":
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.g.AWS == nil {
+			ac, err := awsconfig.LoadDefaultConfig(context.Background())
+			if err != nil {
+				return broker.CloudGranter{}, fmt.Errorf("AWS credentials: %w", err)
+			}
+			c.g.AWS = &grant.AWS{IAM: iam.NewFromConfig(ac), STS: sts.NewFromConfig(ac), Now: time.Now}
+		}
+	default:
+		return broker.CloudGranter{}, fmt.Errorf("platform %q", platform)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.g, nil
+}
+
+// Grant implements broker.Granter.
+func (c *clouds) Grant(ctx context.Context, t *broker.Target, r *broker.Request) (*grant.Record, error) {
+	g, err := c.granter(t.Platform)
+	if err != nil {
+		return nil, err
+	}
+	return g.Grant(ctx, t, r)
+}
+
+// Revoke implements broker.Granter.
+func (c *clouds) Revoke(ctx context.Context, rec *grant.Record) error {
+	g, err := c.granter(rec.Platform)
+	if err != nil {
+		return err
+	}
+	return g.Revoke(ctx, rec)
+}
+
+// openStore opens the configured store, with Google credentials for Cloud Storage.
+func openStore(cfg *broker.Config, c *clouds) (broker.Store, error) {
+	var gclient *http.Client
+	if strings.HasPrefix(cfg.Store, "gs://") {
+		cl, err := c.googleClient()
+		if err != nil {
+			return nil, err
+		}
+		gclient = cl
+	}
+	return broker.OpenStore(cfg.Store, gclient)
 }
 
 // service builds the service with the broker's own cloud credentials.
 func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker.Service, error) {
-	useGCP, useAWS := needs(cfg)
-	var gclient *http.Client
-	var granter broker.CloudGranter
-	if useGCP {
-		c, err := google.DefaultClient(ctx, "https://www.googleapis.com/auth/cloud-platform")
-		if err != nil {
-			return nil, fmt.Errorf("Google credentials: %w", err)
-		}
-		gclient = c
-		granter.GCP = grant.NewGCP(c)
-	}
-	if useAWS {
-		ac, err := awsconfig.LoadDefaultConfig(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("AWS credentials: %w", err)
-		}
-		granter.AWS = &grant.AWS{IAM: iam.NewFromConfig(ac), STS: sts.NewFromConfig(ac), Now: time.Now}
-	}
-	store, err := broker.OpenStore(cfg.Store, gclient)
+	c := &clouds{}
+	store, err := openStore(cfg, c)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +229,7 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 	for _, is := range cfg.Issuers {
 		verifiers[is.Issuer] = &oidc.Verifier{Issuer: is.Issuer, Audience: is.Audience, AllowHTTP: strings.HasPrefix(is.Issuer, "http://")}
 	}
-	svc := &broker.Service{Config: cfg, Store: store, Registry: reg, Granter: granter, Verifiers: verifiers, Log: log}
+	svc := &broker.Service{Config: cfg, Store: store, Registry: reg, Granter: c, Verifiers: verifiers, Log: log}
 	n := &broker.Notifier{Config: cfg.Notify, Log: log, ApproveURL: svc.ApproveURL}
 	svc.Notify = n.Send
 	return svc, nil
@@ -192,7 +263,23 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	warnCustomRoles(ctx, cfg, svc, log)
+	targets := 0
+	if p, err := svc.Policy(ctx); err != nil {
+		if cfg.InStore() {
+			log.Warn("no policy in force yet: requests are refused until upds-broker policy init", "event", "broker.no_policy", "error", err.Error())
+		} else {
+			return err
+		}
+	} else {
+		targets = len(p.Targets)
+		if err := checkClouds(svc, p); err != nil {
+			if !cfg.InStore() {
+				return err
+			}
+			log.Warn("cloud credentials", "event", "broker.credentials", "error", err.Error())
+		}
+		warnCustomRoles(ctx, p, svc, log)
+	}
 	go func() {
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
@@ -212,7 +299,7 @@ func serve(args []string) error {
 		ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.ListenAndServe() }()
-	log.Info("listening", "event", "broker.start", "addr", *listen, "url", cfg.PublicURL, "targets", len(cfg.Targets))
+	log.Info("listening", "event", "broker.start", "addr", *listen, "url", cfg.PublicURL, "policy", cfg.PolicyIn, "targets", targets)
 	select {
 	case err := <-errc:
 		return err
@@ -223,20 +310,39 @@ func serve(args []string) error {
 	return hs.Shutdown(shut)
 }
 
+// checkClouds makes the cloud clients the policy's targets need, so missing credentials show at
+// start.
+func checkClouds(svc *broker.Service, p *broker.Policy) error {
+	c, ok := svc.Granter.(*clouds)
+	if !ok {
+		return nil
+	}
+	for _, t := range p.Targets {
+		if _, err := c.granter(t.Platform); err != nil {
+			return fmt.Errorf("target %s: %w", t.Name, err)
+		}
+	}
+	return nil
+}
+
 // warnCustomRoles logs every custom role of a target project that is not a upds role: the broker
 // can write custom roles (Google Cloud cannot limit that to some of them), so those roles are
 // within its reach.
-func warnCustomRoles(ctx context.Context, cfg *broker.Config, svc *broker.Service, log *slog.Logger) {
-	g, ok := svc.Granter.(broker.CloudGranter)
-	if !ok || g.GCP == nil {
+func warnCustomRoles(ctx context.Context, p *broker.Policy, svc *broker.Service, log *slog.Logger) {
+	c, ok := svc.Granter.(*clouds)
+	if !ok {
 		return
 	}
 	seen := map[string]bool{}
-	for _, t := range cfg.Targets {
+	for _, t := range p.Targets {
 		if t.GCP == nil || seen[t.GCP.Project] {
 			continue
 		}
 		seen[t.GCP.Project] = true
+		g, err := c.granter("gcp")
+		if err != nil {
+			return
+		}
 		names, err := g.GCP.CustomRoles(ctx, t.GCP.Project)
 		if err != nil {
 			log.Warn("could not list custom roles", "event", "broker.custom_roles", "project", t.GCP.Project, "error", err.Error())
@@ -271,12 +377,12 @@ func enrollLink(args []string) error {
 	if err != nil {
 		return err
 	}
-	known := false
-	for _, a := range cfg.Approvers {
-		known = known || a.Name == *approver
+	p, err := policyOf(context.Background(), cfg)
+	if err != nil {
+		return err
 	}
-	if !known {
-		return fmt.Errorf("--approver %q is not in the configuration", *approver)
+	if p.Approver(*approver) == nil {
+		return fmt.Errorf("--approver %q is not an approver of the policy in force (version %d)", *approver, p.Version)
 	}
 	if *method != "passkey" && *method != "totp" {
 		return fmt.Errorf("--method %q: passkey or totp", *method)
@@ -298,13 +404,7 @@ func reset(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	var gclient *http.Client
-	if strings.HasPrefix(cfg.Store, "gs://") {
-		if gclient, err = google.DefaultClient(ctx, "https://www.googleapis.com/auth/devstorage.read_write"); err != nil {
-			return err
-		}
-	}
-	store, err := broker.OpenStore(cfg.Store, gclient)
+	store, err := openStore(cfg, &clouds{})
 	if err != nil {
 		return err
 	}
@@ -315,13 +415,37 @@ func reset(args []string) error {
 	return nil
 }
 
+// policyOf returns the policy in force: the file's, or the store's current version.
+func policyOf(ctx context.Context, cfg *broker.Config) (*broker.Policy, error) {
+	if !cfg.InStore() {
+		return &cfg.Policy, nil
+	}
+	store, err := openStore(cfg, &clouds{})
+	if err != nil {
+		return nil, err
+	}
+	svc := &broker.Service{Config: cfg, Store: store}
+	return svc.Policy(ctx)
+}
+
 func check(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	cfg, err := loadConfig(fs, args, nil)
 	if err != nil {
 		return err
 	}
-	for _, t := range cfg.Targets {
+	if cfg.InStore() {
+		fmt.Println("configuration OK; approvers and targets live in the store (upds-broker policy show)")
+		return nil
+	}
+	describe(&cfg.Policy)
+	fmt.Println("configuration OK")
+	return nil
+}
+
+// describe prints what a policy grants and who approves.
+func describe(p *broker.Policy) {
+	for _, t := range p.Targets {
 		grantee := ""
 		if t.GCP != nil {
 			grantee = t.GCP.Member + " via projects/" + t.GCP.Project + "/roles/" + t.GCP.RoleID
@@ -332,6 +456,82 @@ func check(args []string) error {
 		fmt.Printf("target %s (%s): %s; %d approval(s), %d when risky; ttl %s, max %s\n", t.Name, t.Platform, grantee,
 			t.Approvals, t.ApprovalsRisky, time.Duration(t.TTL), time.Duration(t.MaxTTL))
 	}
-	fmt.Println("configuration OK")
-	return nil
+	if a := p.Admins; a != nil {
+		who := strings.Join(a.Approvers, ", ")
+		if who == "" {
+			who = "every approver"
+		}
+		claims := make([]string, 0, len(a.Proposers))
+		for k, v := range a.Proposers {
+			claims = append(claims, k+" = "+v)
+		}
+		sort.Strings(claims)
+		fmt.Printf("policy changes: %d approval(s) of %s, proposed by pipelines with %s\n", a.Approvals, who, strings.Join(claims, ", "))
+		if len(a.Proposers) == 0 {
+			fmt.Println("  no proposers: only upds-broker policy set can change it")
+		}
+	}
+}
+
+func policyCmd(args []string) error {
+	if len(args) == 0 {
+		return errors.New("policy: init, set, show or check")
+	}
+	sub, args := args[0], args[1:]
+	fs := flag.NewFlagSet("policy "+sub, flag.ExitOnError)
+	file := fs.String("file", "", "policy file (YAML)")
+	reason := fs.String("reason", "", "why: kept with the version")
+	if sub == "check" {
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(*file)
+		if err != nil {
+			return err
+		}
+		p, err := broker.ParsePolicy(raw)
+		if err != nil {
+			return err
+		}
+		describe(p)
+		fmt.Println("policy OK")
+		return nil
+	}
+	cfg, err := loadConfig(fs, args, nil)
+	if err != nil {
+		return err
+	}
+	if !cfg.InStore() {
+		return errors.New("the configuration keeps its policy in the file (policy: file): edit it there")
+	}
+	ctx := context.Background()
+	store, err := openStore(cfg, &clouds{})
+	if err != nil {
+		return err
+	}
+	switch sub {
+	case "show":
+		rec, err := broker.CurrentPolicy(ctx, store)
+		if errors.Is(err, broker.ErrNotFound) {
+			return errors.New("no policy yet: upds-broker policy init")
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "version %d, set %s by %s (%s)\n", rec.Version, rec.At.Format(time.RFC3339), strings.Join(rec.By, ", "), rec.Source)
+		fmt.Print(rec.YAML)
+		return nil
+	case "init", "set":
+		raw, err := os.ReadFile(*file)
+		if err != nil {
+			return err
+		}
+		rec, err := broker.SetPolicy(ctx, store, raw, *reason, time.Now(), sub == "init")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("policy version %d is in force\n", rec.Version)
+		return nil
+	}
+	return fmt.Errorf("policy %q: init, set, show or check", sub)
 }

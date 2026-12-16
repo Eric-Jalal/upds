@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>upds · {{.R.Repository}} proposes policy version {{next .R.Policy.From}}</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<main data-request="{{.R.ID}}" data-hash="{{.R.Hash}}">
+  <p class="eyebrow">upds · policy change · version {{.R.Policy.From}} → {{next .R.Policy.From}}</p>
+  <h1>{{.R.Repository}} proposes a new policy</h1>
+
+  <p class="status status-{{.R.Status}}" role="status">
+    {{- if eq .R.Status "pending"}}Waiting for {{.R.Needed}} {{plural .R.Needed "admin approval" "admin approvals"}}{{if .R.Approvals}} ({{len .R.Approvals}} given){{end}}, {{left .R.Deadline}} left
+    {{- else if eq .R.Status "applied"}}Version {{.R.Policy.Version}} is the policy in force
+    {{- else if eq .R.Status "denied"}}Denied by {{.R.Denial.Approver}}
+    {{- else if eq .R.Status "failed"}}Approved, but it could not be applied: {{.R.Error}}
+    {{- else}}{{.R.Status}}{{with .Outcome}}: {{.}}{{end}}{{end -}}
+  </p>
+
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+
+  <dl class="facts">
+    <dt>Run</dt><dd>{{if .RunURL}}<a href="{{.RunURL}}" rel="noreferrer">{{or .R.Run.run_id .R.Run.pipeline_id}}</a>{{else}}{{or .R.Run.run_id .R.Run.pipeline_id .R.Run.sub}}{{end}}{{with .R.Actor}} by {{.}}{{end}}</dd>
+    {{with .R.Run.ref}}<dt>Ref</dt><dd>{{.}}{{with $.R.Run.sha}} at <code>{{short .}}</code>{{end}}</dd>{{end}}
+    {{with .R.Run.workflow}}<dt>Workflow</dt><dd>{{.}}</dd>{{end}}
+    <dt>Text</dt><dd><code>{{short .R.Policy.SHA256}}</code> (SHA-256 of the proposed file)</dd>
+    <dt>Applies to</dt><dd>version {{.R.Policy.From}} only: if the policy changes first, this proposal lapses</dd>
+  </dl>
+
+  <section{{if .R.Policy.Weakens}} class="risky"{{end}}>
+    <h2>{{len .R.Policy.Notes}} {{plural (len .R.Policy.Notes) "change" "changes"}}{{with .R.Policy.Weakens}}, {{.}} {{plural . "loosens" "loosen"}} the policy{{end}}</h2>
+    <ul class="notes">
+      {{range .R.Policy.Notes}}<li>{{.Text}}{{if .Weakens}} <span class="tag">loosens</span>{{end}}</li>{{end}}
+    </ul>
+  </section>
+
+  {{if .Pending}}{{template "decide" .}}{{end}}
+
+  <section>
+    <details{{if le (len .R.Policy.Diff) 60}} open{{end}}>
+      <summary><h2>The text, compared</h2></summary>
+      <pre class="diff">{{range .R.Policy.Diff}}<span class="{{diffClass .Op}}">{{if eq .Op "~"}}··· {{.Text}}{{else}}{{.Op}} {{.Text}}{{end}}</span>
+{{end}}</pre>
+    </details>
+  </section>
+
+  <section>
+    <details>
+      <summary><h2>History</h2></summary>
+      <ol class="events">{{range .R.Events}}<li><time>{{when .At}}</time> {{.What}}</li>{{end}}</ol>
+    </details>
+  </section>
+
+  <footer>Proposal <code>{{.R.ID}}</code> · digest <code>{{short .R.Hash}}</code>. A passkey approval signs this digest, which covers the proposed text and the version it replaces.</footer>
+</main>
+</body>
+</html>

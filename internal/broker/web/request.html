@@ -55,29 +55,7 @@
   </section>
   {{end}}
 
-  {{if .Pending}}
-  <section class="decide" id="decide">
-    <button class="approve" data-decision="approve">Approve with passkey</button>
-    <button class="deny" data-decision="deny">Deny</button>
-    <p class="hint" id="passkey-msg" aria-live="polite"></p>
-    <details>
-      <summary>Use a one-time code instead</summary>
-      <form method="post" action="/r/{{.R.ID}}/code" class="code">
-        <input type="hidden" name="hash" value="{{.R.Hash}}">
-        <label>Approver
-          <select name="approver">{{range .Approvers}}<option>{{.}}</option>{{end}}</select>
-        </label>
-        <label>Code from the authenticator app
-          <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
-        </label>
-        <div class="row">
-          <button class="approve" name="decision" value="approve">Approve</button>
-          <button class="deny" name="decision" value="deny">Deny</button>
-        </div>
-      </form>
-    </details>
-  </section>
-  {{end}}
+  {{if .Pending}}{{template "decide" .}}{{end}}
 
   {{if .Writes}}
   <section>

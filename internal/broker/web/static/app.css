@@ -83,6 +83,14 @@ input[name="code"] { font-size: 1.4rem; letter-spacing: 0.3em; }
 .hint { color: var(--muted); margin: 4px 0; }
 .hint:empty { display: none; }
 .secret { font-size: 1.1rem; letter-spacing: 0.08em; }
+ul.notes { margin: 0; padding-left: 18px; }
+ul.notes > li { padding: 3px 0; overflow-wrap: anywhere; }
+pre.diff { margin: 8px 0 0; padding: 10px 0; overflow-x: auto; font: 0.8rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); border-radius: 10px; }
+pre.diff > span { display: block; padding: 0 10px; white-space: pre; }
+pre.diff .add { background: var(--ok-bg); color: var(--ok); }
+pre.diff .del { background: var(--bad-bg); color: var(--bad); }
+pre.diff .skip { color: var(--muted); font-style: italic; }
+.status-applied { background: var(--ok-bg); color: var(--ok); }
 .events { padding-left: 18px; color: var(--muted); font-size: 0.9rem; }
 footer { color: var(--muted); font-size: 0.8rem; margin-top: 24px; overflow-wrap: anywhere; }
 @media (min-width: 640px) {

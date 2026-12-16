@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Eric-Jalal/upds/internal/derive"
@@ -21,10 +22,11 @@ import (
 	"github.com/Eric-Jalal/upds/internal/risk"
 )
 
-// Granter makes and takes away grants.
+// Granter makes and takes away grants. Revoke needs only the grant's record, so a grant is taken
+// away even after its target was removed from the policy.
 type Granter interface {
 	Grant(ctx context.Context, t *Target, r *Request) (*grant.Record, error)
-	Revoke(ctx context.Context, t *Target, rec *grant.Record) error
+	Revoke(ctx context.Context, rec *grant.Record) error
 }
 
 // Service holds the broker's logic, independent of HTTP.
@@ -37,6 +39,11 @@ type Service struct {
 	Notify    func(ctx context.Context, r *Request, text string)
 	Now       func() time.Time
 	Log       *slog.Logger
+
+	// The parsed policy of the store version policyVer (policy: store).
+	policyMu  sync.Mutex
+	policy    *Policy
+	policyVer string
 }
 
 // Error is a refusal with an HTTP status.
@@ -91,7 +98,11 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		return nil, "", refuse(401, "%v", err)
 	}
 	run := flatten(claims)
-	t := s.Config.Target(in.Target)
+	p, err := s.Policy(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	t := p.Target(in.Target)
 	if t == nil {
 		return nil, "", refuse(404, "no target %q", in.Target)
 	}
@@ -109,7 +120,7 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	r := &Request{
 		ID: newToken(16), Target: t.Name, Platform: t.Platform, Status: StatusPending,
 		Created: now, Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), TTL: int64(ttl / time.Second),
-		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256,
+		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(),
 	}
 	rep, err := s.derive(t, in, r)
 	if err != nil {
@@ -400,15 +411,23 @@ func (s *Service) ForPipeline(ctx context.Context, id, poll string) (*Request, e
 
 // Decide records an approver's decision. The approver's identity has been verified by the
 // caller (passkey or one-time code). When enough approvals are in, it grants.
+// The policy in force at the moment of the decision applies: an approver removed since the
+// request was made may not decide, and their earlier approvals stop counting.
 func (s *Service) Decide(ctx context.Context, id string, d Decision, approve bool, hash string) (*Request, error) {
+	p, err := s.Policy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cur, err := s.Get(ctx, id); err != nil {
+		return nil, err
+	} else if cur.Kind == KindPolicy {
+		return s.decidePolicy(ctx, p, id, d, approve, hash)
+	}
 	t := (*Target)(nil)
 	grantNow := false
 	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {
 		grantNow = false
-		t = s.Config.Target(r.Target)
-		if t == nil {
-			return refuse(409, "target %q is no longer configured", r.Target)
-		}
+		t = p.Target(r.Target)
 		now := s.now()
 		if r.Status == StatusPending && now.After(r.Deadline) {
 			r.end(now, StatusExpired, "expired without a decision")
@@ -420,8 +439,12 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		if hash != r.Hash {
 			return refuse(409, "the request changed since the page was loaded; reload it")
 		}
+		if why := lapsed(p, r); why != "" {
+			r.end(now, StatusSuperseded, why)
+			return nil
+		}
 		auto := d.Approver == "policy" && s.autoGrantable(t, r)
-		if !auto && !t.MayApprove(d.Approver) {
+		if !auto && !p.MayDecide(t, d.Approver) {
 			return refuse(403, "%s may not decide on target %s", d.Approver, t.Name)
 		}
 		if !approve {
@@ -430,7 +453,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return nil
 		}
 		if t.DistinctApprover && !auto {
-			login, actor := s.loginOf(d.Approver), r.Actor()
+			login, actor := p.LoginOf(d.Approver), r.Actor()
 			switch {
 			case login == "" || actor == "":
 				return refuse(403, "distinct_approver: cannot tell who started this run, so nobody may approve it here")
@@ -443,7 +466,11 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		}
 		r.Approvals = append(r.Approvals, d)
 		r.event(now, d.Approver+" approved with "+d.Method)
-		if len(r.Approvals) >= r.Needed || auto {
+		r.Needed = t.Approvals
+		if r.Risky > 0 {
+			r.Needed = t.ApprovalsRisky
+		}
+		if countValid(p, t, r.Approvals) >= r.Needed || auto {
 			r.Status = StatusGranting
 			grantNow = true
 		}
@@ -455,11 +482,11 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 	s.Log.Info("decision", "event", "request.decision", "request", id, "approver", d.Approver, "method", d.Method,
 		"approve", approve, "status", r.Status)
 	if !grantNow {
-		if r.Status == StatusDenied {
-			if err := s.endPrevious(ctx, r, "the job's later request was denied"); err != nil {
+		if r.Status == StatusDenied || r.Status == StatusSuperseded {
+			if err := s.endPrevious(ctx, r, "the job's later request was "+r.Status); err != nil {
 				s.Log.Error("revoking the job's earlier grant", "event", "request.revoke_failed", "request", id, "error", err.Error())
 			}
-			if s.Notify != nil {
+			if r.Status == StatusDenied && s.Notify != nil {
 				s.Notify(ctx, r, fmt.Sprintf("upds: %s denied the request of %s for %s.", d.Approver, r.Repository(), r.Target))
 			}
 		}
@@ -471,13 +498,44 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 	return s.grant(gctx, t, r)
 }
 
-func (s *Service) loginOf(approver string) string {
-	for _, a := range s.Config.Approvers {
-		if a.Name == approver {
-			return a.Login
+// lapsed says why a pending grant request can no longer be decided under a policy: its target
+// is gone, or what it grants or who may ask for it changed since the request was made. "" if
+// it still stands.
+func lapsed(p *Policy, r *Request) string {
+	if r.Kind == KindPolicy {
+		if r.Policy.From != p.Version {
+			return fmt.Sprintf("the policy became version %d after this proposal; propose again", p.Version)
 		}
+		return ""
+	}
+	t := p.Target(r.Target)
+	switch {
+	case t == nil:
+		return fmt.Sprintf("target %s is no longer in the policy", r.Target)
+	case r.TargetDigest != "" && r.TargetDigest != t.Digest():
+		return fmt.Sprintf("target %s changed since this request (policy version %d); run again", r.Target, p.Version)
 	}
 	return ""
+}
+
+// mayDecide reports whether a person may decide on a request under a policy: an admin for a
+// policy proposal, an approver of the target for a grant.
+func (s *Service) mayDecide(p *Policy, r *Request, name string) bool {
+	if r.Kind == KindPolicy {
+		return p.IsAdmin(name)
+	}
+	return p.MayDecide(p.Target(r.Target), name)
+}
+
+// countValid counts the approvals of people who may still decide on the target.
+func countValid(p *Policy, t *Target, approvals []Decision) int {
+	n := 0
+	for _, a := range approvals {
+		if p.MayDecide(t, a.Approver) {
+			n++
+		}
+	}
+	return n
 }
 
 // lease holds a grant slot of a target for one request.
@@ -573,7 +631,7 @@ func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, e
 	})
 	if err != nil {
 		// The grant exists but could not be recorded: take it away rather than leave it unseen.
-		if rerr := s.Granter.Revoke(context.WithoutCancel(ctx), t, rec); rerr != nil {
+		if rerr := s.Granter.Revoke(context.WithoutCancel(ctx), rec); rerr != nil {
 			s.Log.Error("grant made but not recorded, and revoking it failed", "event", "grant.orphan", "request", r.ID, "error", rerr.Error())
 		}
 		return nil, err
@@ -646,14 +704,10 @@ func (s *Service) revokeRequest(ctx context.Context, id, why string) error {
 	if r.Status != StatusGranted || r.Grant == nil {
 		return nil
 	}
-	t := s.Config.Target(r.Target)
-	if t == nil {
-		return fmt.Errorf("target %q is no longer configured", r.Target)
-	}
-	if err := s.Granter.Revoke(ctx, t, r.Grant); err != nil {
+	if err := s.Granter.Revoke(ctx, r.Grant); err != nil {
 		return err
 	}
-	s.releaseSlot(ctx, t.Name, r.Slot, r.ID)
+	s.releaseSlot(ctx, r.Target, r.Slot, r.ID)
 	status := StatusRevoked
 	if s.now().After(r.Grant.Expires) {
 		status = StatusExpired
@@ -705,6 +759,10 @@ func (s *Service) Sweep(ctx context.Context) error {
 		case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
 			err = s.revokeRequest(ctx, id, "expired")
 		case r.Status == StatusGranting && now.Sub(r.Created) > time.Duration(s.Config.ApprovalWindow)+10*time.Minute:
+			if r.Kind == KindPolicy {
+				err = s.sweepPolicy(ctx, r)
+				break
+			}
 			_, err = s.fail(ctx, id, errors.New("the grant did not finish; any binding it made carries its own expiry"))
 		}
 		if err != nil {
@@ -721,6 +779,17 @@ func (s *Service) Sweep(ctx context.Context) error {
 // announce is the notification text for a new request.
 func (s *Service) announce(r *Request) string {
 	var b strings.Builder
+	if r.Kind == KindPolicy {
+		fmt.Fprintf(&b, "upds: %s proposes policy version %d: %d change(s)", r.Repository(), r.Policy.From+1, len(r.Policy.Notes))
+		if w := r.Policy.Weakens(); w > 0 {
+			fmt.Fprintf(&b, ", %d loosen it", w)
+		}
+		if a := r.Actor(); a != "" {
+			fmt.Fprintf(&b, ", by %s", a)
+		}
+		fmt.Fprintf(&b, ". Review: %s", s.ApproveURL(r.ID))
+		return b.String()
+	}
 	fmt.Fprintf(&b, "upds: %s asks for %d %s permissions on target %s", r.Repository(), len(r.Permissions), r.Platform, r.Target)
 	if r.Risky > 0 {
 		fmt.Fprintf(&b, " (%d can widen access)", r.Risky)
@@ -780,7 +849,7 @@ func (g CloudGranter) Grant(ctx context.Context, t *Target, r *Request) (*grant.
 }
 
 // Revoke implements Granter.
-func (g CloudGranter) Revoke(ctx context.Context, t *Target, rec *grant.Record) error {
+func (g CloudGranter) Revoke(ctx context.Context, rec *grant.Record) error {
 	switch rec.Platform {
 	case "gcp":
 		if g.GCP == nil {

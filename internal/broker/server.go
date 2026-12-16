@@ -71,11 +71,19 @@ func NewServer(svc *Service, keys *Keys) (*Server, error) {
 			}
 			return template.HTML(strings.Join(parts, ".<wbr>"))
 		},
-		"plural": func(n int, one, many string) string {
-			if n == 1 {
-				return one
+		"plural": plural,
+		"next":   func(n int) int { return n + 1 },
+		// diffClass names the style of a line of a policy comparison.
+		"diffClass": func(op string) string {
+			switch op {
+			case "+":
+				return "add"
+			case "-":
+				return "del"
+			case "~":
+				return "skip"
 			}
-			return many
+			return "keep"
 		},
 	}).ParseFS(webFiles, "web/*.html")
 	if err != nil {
@@ -104,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/requests", s.apiCreate)
 	mux.HandleFunc("GET /api/v1/requests/{id}", s.apiStatus)
 	mux.HandleFunc("POST /api/v1/requests/{id}/done", s.apiDone)
+	mux.HandleFunc("POST /api/v1/policy/proposals", s.apiPropose)
 	mux.HandleFunc("GET /r/{id}", s.page)
 	mux.HandleFunc("POST /r/{id}/begin", s.sameOrigin(s.approveBegin))
 	mux.HandleFunc("POST /r/{id}/finish", s.sameOrigin(s.approveFinish))
@@ -200,8 +209,45 @@ func (s *Server) logError(r *http.Request, err error) {
 	s.Svc.Log.Error("request failed", "event", "http.error", "path", r.URL.Path, "error", err.Error())
 }
 
+// apiPropose takes a pipeline's proposal of a new policy.
+func (s *Server) apiPropose(w http.ResponseWriter, r *http.Request) {
+	tok := bearer(r)
+	if tok == "" {
+		writeError(w, refuse(401, "an OIDC token from the CI system is required (Authorization: Bearer)"))
+		return
+	}
+	var in ProposeInput
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxPolicySize))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeError(w, refuse(400, "request body: %v", err))
+		return
+	}
+	req, poll, err := s.Svc.Propose(r.Context(), tok, in)
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	if req == nil {
+		p, err := s.Svc.Policy(r.Context())
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"status": "unchanged", "version": p.Version})
+		return
+	}
+	doc := statusDoc(s.Svc, req)
+	doc["poll_token"] = poll
+	writeJSON(w, http.StatusCreated, doc)
+}
+
 // statusDoc is what the pipeline sees of a request.
 func statusDoc(svc *Service, r *Request) map[string]any {
+	if r.Kind == KindPolicy {
+		return policyDoc(svc, r)
+	}
 	doc := map[string]any{
 		"id": r.ID, "status": r.Status, "target": r.Target, "phase": r.Phase, "platform": r.Platform,
 		"grantee": r.Grantee, "approve_url": svc.ApproveURL(r.ID), "permissions": r.Permissions,
@@ -227,6 +273,32 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	}
 	if r.Error != "" {
 		doc["error"] = r.Error
+	}
+	return doc
+}
+
+// policyDoc is what the proposing pipeline sees of its proposal.
+func policyDoc(svc *Service, r *Request) map[string]any {
+	doc := map[string]any{
+		"id": r.ID, "kind": r.Kind, "status": r.Status, "approve_url": svc.ApproveURL(r.ID),
+		"from_version": r.Policy.From, "notes": r.Policy.Notes, "approvals_needed": r.Needed, "deadline": r.Deadline,
+	}
+	approvals := []map[string]any{}
+	for _, d := range r.Approvals {
+		approvals = append(approvals, map[string]any{"approver": d.Approver, "method": d.Method, "at": d.At})
+	}
+	doc["approvals"] = approvals
+	if r.Denial != nil {
+		doc["denied_by"] = r.Denial.Approver
+	}
+	if r.Policy.Version > 0 {
+		doc["version"] = r.Policy.Version
+	}
+	if r.Error != "" {
+		doc["error"] = r.Error
+	}
+	if n := len(r.Events); n > 0 && Final(r.Status) {
+		doc["outcome"] = r.Events[n-1].What
 	}
 	return doc
 }
@@ -357,7 +429,11 @@ func (s *Server) approveBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) approverByHandle(ctx context.Context, handle []byte) (*Approver, error) {
-	for _, cfg := range s.Svc.Config.Approvers {
+	p, err := s.Svc.Policy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, cfg := range p.Approvers {
 		a, err := loadApprover(ctx, s.Svc.Store, cfg.Name)
 		if err != nil {
 			return nil, err
@@ -366,7 +442,7 @@ func (s *Server) approverByHandle(ctx context.Context, handle []byte) (*Approver
 			return a, nil
 		}
 	}
-	return nil, errors.New("this passkey belongs to no configured approver")
+	return nil, errors.New("this passkey belongs to no approver of the policy in force")
 }
 
 // verifyPasskey checks an assertion against a ceremony and returns the approver and the
@@ -459,12 +535,16 @@ func (s *Server) approveCode(w http.ResponseWriter, r *http.Request) {
 		s.message(w, 404, "Not found", "There is no such request.")
 		return
 	}
-	t := s.Svc.Config.Target(req.Target)
+	p, err := s.Svc.Policy(r.Context())
+	if err != nil {
+		s.renderPage(w, r, id, statusOf(err), err.Error())
+		return
+	}
 	switch {
 	case req.Status != StatusPending:
 		s.renderPage(w, r, id, 409, "this request is "+req.Status)
 		return
-	case t == nil || !t.MayApprove(name):
+	case !s.Svc.mayDecide(p, req, name):
 		s.renderPage(w, r, id, 403, "this approver may not decide on this request")
 		return
 	case req.Approved(name):
@@ -515,6 +595,8 @@ type pageView struct {
 	Writes    []derive.Usage
 	Reads     []derive.Usage
 	Codes     bool
+	// Outcome is the last event of a finished request.
+	Outcome string
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
@@ -530,13 +612,28 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 	if req.Status == StatusPending && s.Svc.now().After(req.Deadline) {
 		req.Status = StatusExpired // the sweep records it shortly
 	}
+	p, perr := s.Svc.Policy(r.Context())
+	if perr == nil && req.Status == StatusPending {
+		if why := lapsed(p, req); why != "" {
+			// It can no longer be decided; the next decision records it.
+			req.Status = StatusSuperseded
+			req.event(s.Svc.now(), why)
+		}
+	}
 	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg}
-	if t := s.Svc.Config.Target(req.Target); t != nil {
-		for _, a := range s.Svc.Config.Approvers {
-			if t.MayApprove(a.Name) && !req.Approved(a.Name) {
+	if perr == nil {
+		for _, a := range p.Approvers {
+			if s.Svc.mayDecide(p, req, a.Name) && !req.Approved(a.Name) {
 				v.Approvers = append(v.Approvers, a.Name)
 			}
 		}
+	}
+	page := "request.html"
+	if req.Kind == KindPolicy {
+		page = "policy.html"
+	}
+	if n := len(req.Events); n > 0 && Final(req.Status) {
+		v.Outcome = req.Events[n-1].What
 	}
 	labels := make([]string, 0, len(req.Counts))
 	for label, n := range req.Counts {
@@ -556,7 +653,7 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	if err := s.tmpl.ExecuteTemplate(w, "request.html", v); err != nil {
+	if err := s.tmpl.ExecuteTemplate(w, page, v); err != nil {
 		s.Svc.Log.Error("template", "error", err.Error())
 	}
 }
@@ -573,12 +670,12 @@ func (s *Server) enrollment(ctx context.Context, token string) (*Enrollment, err
 	if err != nil {
 		return nil, refuse(403, "%v", err)
 	}
-	known := false
-	for _, a := range s.Svc.Config.Approvers {
-		known = known || a.Name == e.Approver
+	p, err := s.Svc.Policy(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if !known {
-		return nil, refuse(403, "%s is not a configured approver", e.Approver)
+	if p.Approver(e.Approver) == nil {
+		return nil, refuse(403, "%s is not an approver of the policy in force", e.Approver)
 	}
 	if _, _, err := s.Svc.Store.Get(ctx, "enroll-used/"+e.Nonce); err == nil {
 		return nil, refuse(403, "this enrollment link has been used; ask for a new one")
