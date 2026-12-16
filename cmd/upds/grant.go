@@ -73,7 +73,7 @@ func cmdGrant(args []string, stdout io.Writer) error {
 	g.register(fs)
 	project := fs.String("gcp-project", "", "Google Cloud project that receives the grant")
 	member := fs.String("gcp-member", "", "the apply identity, e.g. serviceAccount:apply@p.iam.gserviceaccount.com")
-	roleID := fs.String("gcp-role-id", "upds_apply", "custom role that holds the granted permissions")
+	roleID := fs.String("gcp-role-id", "", "custom role that holds the granted permissions (default: upds_<apply identity>)")
 	awsRole := fs.String("aws-role", "", "AWS role (name) that receives the grant")
 	policyName := fs.String("aws-policy-name", "upds-grant", "inline policy the grant is written to")
 	ttl := fs.Duration("ttl", time.Hour, "how long the grant lasts; it expires on its own")
@@ -96,6 +96,12 @@ func cmdGrant(args []string, stdout io.Writer) error {
 		perms, err := g.permissions(pos[0], "gcp")
 		if err != nil {
 			return err
+		}
+		if *roleID == "" {
+			*roleID = grant.DefaultRoleID(*member)
+		}
+		if _, other := grant.SplitProjectLevel(perms); len(other) > 0 {
+			fmt.Fprintf(os.Stderr, "upds: warning: not granted (a project role cannot hold them, the apply identity needs them at organization, folder or billing level): %s\n", strings.Join(other, ", "))
 		}
 		req := grant.GCPRequest{Project: *project, Member: *member, RoleID: *roleID, Permissions: perms, TTL: *ttl, Reason: *reason}
 		if err := req.Validate(); err != nil {
