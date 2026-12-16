@@ -138,13 +138,16 @@ func (l *loop) post(path string, body, into any) {
 func (l *loop) decide(decision string) {
 	ctx := context.Background()
 	var id string
-	for i := 0; i < 100 && id == ""; i++ {
+	for deadline := time.Now().Add(time.Minute); id == "" && time.Now().Before(deadline); {
 		keys, _ := l.svc.Store.List(ctx, "open/")
 		if len(keys) > 0 {
 			id = strings.TrimPrefix(keys[0], "open/")
 		} else {
 			time.Sleep(50 * time.Millisecond)
 		}
+	}
+	if id == "" {
+		l.t.Fatal("the pipeline made no request within a minute")
 	}
 	r, err := l.svc.Get(ctx, id)
 	if err != nil {
