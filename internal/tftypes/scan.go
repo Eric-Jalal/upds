@@ -14,9 +14,15 @@ import (
 
 var blockPattern = regexp.MustCompile(`^\s*(resource|data)\s+"?([a-z][a-z0-9_]*)"?\s+"?[A-Za-z_][A-Za-z0-9_-]*"?\s*\{`)
 
-// Scan returns the sorted resource and data source types used in a root module directory and in
-// the modules `terraform init` installed for it (.terraform/modules/modules.json).
-func Scan(root string) ([]string, error) {
+// Types are the managed resource and data source types a configuration uses, sorted.
+type Types struct {
+	Resources []string
+	Data      []string
+}
+
+// Scan returns the resource and data source types used in a root module directory and in the
+// modules `terraform init` installed for it (.terraform/modules/modules.json).
+func Scan(root string) (Types, error) {
 	dirs := []string{root}
 	if raw, err := os.ReadFile(filepath.Join(root, ".terraform", "modules", "modules.json")); err == nil {
 		var mods struct {
@@ -32,7 +38,7 @@ func Scan(root string) ([]string, error) {
 			}
 		}
 	}
-	types := map[string]bool{}
+	types := map[string]bool{} // "resource|type" or "data|type"
 	seen := map[string]bool{}
 	for _, dir := range dirs {
 		dir = filepath.Clean(dir)
@@ -43,7 +49,7 @@ func Scan(root string) ([]string, error) {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			if dir == filepath.Clean(root) {
-				return nil, err
+				return Types{}, err
 			}
 			continue // a module directory that is gone is not fatal
 		}
@@ -53,20 +59,26 @@ func Scan(root string) ([]string, error) {
 			case e.IsDir():
 			case strings.HasSuffix(name, ".tf"):
 				if err := scanHCL(filepath.Join(dir, name), types); err != nil {
-					return nil, err
+					return Types{}, err
 				}
 			case strings.HasSuffix(name, ".tf.json"):
 				if err := scanJSON(filepath.Join(dir, name), types); err != nil {
-					return nil, err
+					return Types{}, err
 				}
 			}
 		}
 	}
-	out := make([]string, 0, len(types))
-	for t := range types {
-		out = append(out, t)
+	var out Types
+	for key := range types {
+		kind, t, _ := strings.Cut(key, "|")
+		if kind == "data" {
+			out.Data = append(out.Data, t)
+		} else {
+			out.Resources = append(out.Resources, t)
+		}
 	}
-	sort.Strings(out)
+	sort.Strings(out.Resources)
+	sort.Strings(out.Data)
 	return out, nil
 }
 
@@ -95,7 +107,7 @@ func scanHCL(path string, types map[string]bool) error {
 			continue
 		}
 		if m := blockPattern.FindStringSubmatch(line); m != nil {
-			types[m[2]] = true
+			types[m[1]+"|"+m[2]] = true
 		}
 	}
 	return sc.Err()
@@ -114,7 +126,7 @@ func scanJSON(path string, types map[string]bool) error {
 		var blocks map[string]json.RawMessage
 		if json.Unmarshal(doc[kind], &blocks) == nil {
 			for t := range blocks {
-				types[t] = true
+				types[kind+"|"+t] = true
 			}
 		}
 	}

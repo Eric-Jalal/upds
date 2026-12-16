@@ -528,3 +528,20 @@ func TestSlotsLetRunsOverlap(t *testing.T) {
 		t.Fatal(g.SlotRole(2))
 	}
 }
+
+// Data sources with no declaration do not trip fail_closed in the plan phase.
+func TestPlanPhaseUndeclaredDataSources(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "distinct_approver: true", "distinct_approver: true\n    fail_closed: true", 1))
+	r, _, err := f.svc.Create(context.Background(), f.token(nil), CreateInput{Target: "prod", Phase: PhasePlan,
+		Types: []string{"google_pubsub_topic"}, DataTypes: []string{"google_client_config", "google_storage_bucket"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.UndeclaredData) != 1 || r.UndeclaredData[0] != "google_client_config" || !contains(r.Permissions, "storage.buckets.get") {
+		t.Fatalf("undeclared %v permissions %v", r.UndeclaredData, r.Permissions)
+	}
+	if _, _, err := f.svc.Create(context.Background(), f.token(map[string]any{"run_id": "2"}), CreateInput{Target: "prod", Phase: PhasePlan,
+		Types: []string{"google_no_such_resource"}}); status(err) != 422 {
+		t.Fatalf("an undeclared managed resource must still trip fail_closed: %v", err)
+	}
+}

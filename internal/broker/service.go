@@ -65,9 +65,11 @@ type CreateInput struct {
 	// Plan is the plan document, reduced by `upds request` (the broker reduces it again).
 	Plan       json.RawMessage `json:"plan,omitempty"`
 	PlanSHA256 string          `json:"plan_sha256,omitempty"`
-	// Types are the resource and data source types to read, for the plan phase.
-	Types []string `json:"types,omitempty"`
-	TTL   string   `json:"ttl,omitempty"`
+	// Types and DataTypes are the managed resource and data source types to read, for the plan
+	// phase.
+	Types     []string `json:"types,omitempty"`
+	DataTypes []string `json:"data_types,omitempty"`
+	TTL       string   `json:"ttl,omitempty"`
 	// Previous is the job's earlier request (the plan phase), proved by its poll token. Only a
 	// request proved this way is replaced; parallel jobs of one run never touch each other.
 	Previous *PreviousRequest `json:"previous,omitempty"`
@@ -189,22 +191,33 @@ func (s *Service) derive(t *Target, in CreateInput, r *Request) (*derive.Report,
 		return derive.Derive(p, s.Registry), nil
 	case PhasePlan:
 		r.Phase = PhasePlan
-		if len(in.Types) == 0 || len(in.Types) > maxTypes {
-			return nil, refuse(400, "types: between 1 and %d resource types", maxTypes)
+		if len(in.Types)+len(in.DataTypes) == 0 || len(in.Types)+len(in.DataTypes) > maxTypes {
+			return nil, refuse(400, "types: between 1 and %d resource and data source types", maxTypes)
 		}
-		types := map[string]bool{}
-		for _, typ := range in.Types {
-			if !typePattern(typ) {
-				return nil, refuse(400, "%q is not a resource type name", typ)
+		clean := func(in []string) ([]string, error) {
+			set := map[string]bool{}
+			for _, typ := range in {
+				if !typePattern(typ) {
+					return nil, refuse(400, "%q is not a resource type name", typ)
+				}
+				set[typ] = true
 			}
-			types[typ] = true
+			out := make([]string, 0, len(set))
+			for typ := range set {
+				out = append(out, typ)
+			}
+			sort.Strings(out)
+			return out, nil
 		}
-		list := make([]string, 0, len(types))
-		for typ := range types {
-			list = append(list, typ)
+		types, err := clean(in.Types)
+		if err != nil {
+			return nil, err
 		}
-		sort.Strings(list)
-		return derive.Reads(t.Tool, list, s.Registry), nil
+		data, err := clean(in.DataTypes)
+		if err != nil {
+			return nil, err
+		}
+		return derive.Reads(t.Tool, types, data, s.Registry), nil
 	}
 	return nil, refuse(400, "phase %q: want plan or apply", in.Phase)
 }
@@ -261,6 +274,7 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 		}
 	}
 	r.Changes, r.Missing, r.Gaps, r.Counts = rep.Changes, rep.Missing, rep.Gaps, rep.Counts()
+	r.UndeclaredData = rep.UndeclaredData
 	for _, c := range rep.Changes {
 		if strings.Contains(strings.Join(c.Actions, ","), "delete") {
 			r.Destructive = append(r.Destructive, c.Address)

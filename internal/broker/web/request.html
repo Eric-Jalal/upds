@@ -95,6 +95,16 @@
   </section>
   {{end}}
 
+  {{if .R.UndeclaredData}}
+  <section>
+    <details>
+      <summary><h2>{{len .R.UndeclaredData}} data {{plural (len .R.UndeclaredData) "source has" "sources have"}} no declaration</h2></summary>
+      <p>Many data sources make no calls at all. One that does will fail the plan for lack of permission: nothing is granted for them.</p>
+      <ul>{{range .R.UndeclaredData}}<li><code>{{.}}</code></li>{{end}}</ul>
+    </details>
+  </section>
+  {{end}}
+
   {{if .R.Gaps}}
   <section>
     <details>

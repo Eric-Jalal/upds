@@ -69,17 +69,19 @@ type Request struct {
 	Elsewhere   map[string]int   `json:"other_platforms,omitempty"` // permissions on platforms this target does not grant
 	Missing     []derive.Missing `json:"missing_manifests,omitempty"`
 	Gaps        []derive.Gap     `json:"incomplete_manifests,omitempty"`
-	Destructive []string         `json:"destructive,omitempty"`
-	Counts      map[string]int   `json:"counts"`
-	Risky       int              `json:"risky"`
-	Hash        string           `json:"hash"`
-	Needed      int              `json:"approvals_needed"`
-	Approvals   []Decision       `json:"approvals,omitempty"`
-	Denial      *Decision        `json:"denial,omitempty"`
-	Grant       *grant.Record    `json:"grant,omitempty"`
-	Error       string           `json:"error,omitempty"`
-	PollHash    string           `json:"poll_hash"`
-	Previous    string           `json:"previous,omitempty"` // the job's earlier request that may hold a grant
+	// UndeclaredData are data sources with no declaration (plan phase); nothing is granted for them.
+	UndeclaredData []string       `json:"data_sources_without_declaration,omitempty"`
+	Destructive    []string       `json:"destructive,omitempty"`
+	Counts         map[string]int `json:"counts"`
+	Risky          int            `json:"risky"`
+	Hash           string         `json:"hash"`
+	Needed         int            `json:"approvals_needed"`
+	Approvals      []Decision     `json:"approvals,omitempty"`
+	Denial         *Decision      `json:"denial,omitempty"`
+	Grant          *grant.Record  `json:"grant,omitempty"`
+	Error          string         `json:"error,omitempty"`
+	PollHash       string         `json:"poll_hash"`
+	Previous       string         `json:"previous,omitempty"` // the job's earlier request that may hold a grant
 	// CodeFailures counts wrong one-time codes per approver on this request.
 	CodeFailures map[string]int `json:"code_failures,omitempty"`
 	// Slot is the target's grant slot this request's grant uses.

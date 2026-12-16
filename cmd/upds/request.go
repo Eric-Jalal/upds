@@ -86,16 +86,17 @@ func cmdRequest(args []string, stdout io.Writer) error {
 		body["plan"] = json.RawMessage(reduced)
 		body["plan_sha256"] = hex.EncodeToString(sum[:])
 	case "plan":
-		var list []string
+		var found tftypes.Types
 		if *types != "" {
-			list = strings.Split(*types, ",")
-		} else if list, err = tftypes.Scan(*typesFrom); err != nil {
+			found.Resources = strings.Split(*types, ",")
+		} else if found, err = tftypes.Scan(*typesFrom); err != nil {
 			return err
 		}
-		if len(list) == 0 {
+		if len(found.Resources)+len(found.Data) == 0 {
 			return fmt.Errorf("no resource or data source types found in %s", *typesFrom)
 		}
-		body["types"] = list
+		body["types"] = found.Resources
+		body["data_types"] = found.Data
 	default:
 		return exitCode{exitUsage, "request: --phase is plan or apply"}
 	}

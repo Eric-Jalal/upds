@@ -37,7 +37,8 @@ resource google_storage_bucket assets {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"aws_caller_identity", "aws_s3_bucket", "google_compute_network", "google_project", "google_pubsub_topic", "google_storage_bucket"}
+	want := Types{Resources: []string{"aws_s3_bucket", "google_compute_network", "google_pubsub_topic", "google_storage_bucket"},
+		Data: []string{"aws_caller_identity", "google_project"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v\nwant %v", got, want)
 	}
@@ -48,7 +49,7 @@ func TestExampleStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) < 8 {
+	if len(got.Resources) < 8 {
 		t.Fatalf("example stack types: %v", got)
 	}
 }
