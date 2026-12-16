@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+	"golang.org/x/term"
 
 	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/risk"
@@ -237,14 +238,25 @@ func cmdExec(args []string, stdout io.Writer) error {
 		cancel()
 		return err
 	}
-	creds, err := a.Scoped(ctx, actions, *ttl, *roleARN)
+	creds, widened, err := a.Scoped(ctx, actions, *ttl, *roleARN)
 	cancel()
 	if err != nil {
 		return err
 	}
+	if len(widened) > 0 {
+		fmt.Fprintf(os.Stderr, "upds: the session policy was too long for AWS's limit; %d read-only actions of services that return no data were widened to service wildcards\n", len(widened))
+	}
 	cmd := exec.Command(pos[1], pos[2:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, os.Stderr
 	cmd.Env = grant.ScopedEnv(os.Environ(), creds)
+	// Terraform stops cleanly on one interrupt and quits at once, lock held, on a second. At a
+	// terminal Ctrl-C already reaches the child (same process group), so upds must not repeat it.
+	// Without a terminal (CI) the child gets its own process group and upds forwards each signal
+	// once.
+	interactive := isTerminal(os.Stdin)
+	if !interactive {
+		ownProcessGroup(cmd)
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -252,7 +264,10 @@ func cmdExec(args []string, stdout io.Writer) error {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		for s := range signals {
-			_ = cmd.Process.Signal(s) // let terraform stop cleanly and release its state lock
+			if interactive && s == os.Interrupt {
+				continue
+			}
+			_ = cmd.Process.Signal(s)
 		}
 	}()
 	err = cmd.Wait()
@@ -283,6 +298,11 @@ func awsClients(ctx context.Context) (*grant.AWS, error) {
 		return nil, fmt.Errorf("AWS credentials: %w", err)
 	}
 	return &grant.AWS{IAM: iam.NewFromConfig(cfg), STS: sts.NewFromConfig(cfg), Now: time.Now}, nil
+}
+
+// isTerminal reports whether f is a terminal (a character device such as /dev/null is not).
+func isTerminal(f *os.File) bool {
+	return term.IsTerminal(int(f.Fd()))
 }
 
 func writeRecord(path string, rec *grant.Record) error {
