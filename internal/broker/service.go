@@ -466,6 +466,54 @@ func (s *Service) loginOf(approver string) string {
 	return ""
 }
 
+// lease holds a grant slot of a target for one request.
+type lease struct {
+	Request string    `json:"request"`
+	Until   time.Time `json:"until"`
+}
+
+func slotKey(target string, slot int) string { return fmt.Sprintf("slots/%s/%d.json", target, slot) }
+
+// acquireSlot takes a free grant slot of the target. A slot is free when nobody holds it, or its
+// holder's request has ended, or its lease ran out. The store's conditional writes make sure two
+// broker instances never take the same slot.
+func (s *Service) acquireSlot(ctx context.Context, t *Target, r *Request) (int, error) {
+	now := s.now()
+	mine := lease{Request: r.ID, Until: now.Add(time.Duration(r.TTL)*time.Second + 10*time.Minute)}
+	for slot := 0; slot < t.Slots; slot++ {
+		key := slotKey(t.Name, slot)
+		var held lease
+		ver, err := getJSON(ctx, s.Store, key, &held)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			ver = ""
+		case err != nil:
+			return 0, err
+		case held.Request == r.ID:
+			return slot, nil
+		case now.Before(held.Until):
+			if h, err := s.Get(ctx, held.Request); err == nil && !Final(h.Status) {
+				continue // in use
+			}
+		}
+		if _, err := putJSON(ctx, s.Store, key, mine, ver); errors.Is(err, ErrConflict) {
+			continue // another instance took it
+		} else if err != nil {
+			return 0, err
+		}
+		return slot, nil
+	}
+	return 0, fmt.Errorf("all %d grant slots of target %s are in use by runs holding grants; wait for one to finish (or raise slots)", t.Slots, t.Name)
+}
+
+// releaseSlot frees a slot if this request still holds it.
+func (s *Service) releaseSlot(ctx context.Context, target string, slot int, id string) {
+	var held lease
+	if _, err := getJSON(ctx, s.Store, slotKey(target, slot), &held); err == nil && held.Request == id {
+		s.Store.Delete(ctx, slotKey(target, slot))
+	}
+}
+
 // endPrevious takes away the grants of the job's earlier requests.
 func (s *Service) endPrevious(ctx context.Context, r *Request, why string) error {
 	var errs []error
@@ -489,8 +537,18 @@ func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, e
 	if err := s.endPrevious(ctx, r, "replaced by "+r.ID); err != nil {
 		return s.fail(ctx, r.ID, fmt.Errorf("revoking the job's earlier grant: %w", err))
 	}
+	slot, err := s.acquireSlot(ctx, t, r)
+	if err != nil {
+		return s.fail(ctx, r.ID, err)
+	}
+	r.Slot = slot
+	if _, err := update(ctx, s.Store, "requests/"+r.ID+".json", func(x *Request) error { x.Slot = slot; return nil }); err != nil {
+		s.releaseSlot(ctx, t.Name, slot, r.ID)
+		return s.fail(ctx, r.ID, err)
+	}
 	rec, err := s.Granter.Grant(ctx, t, r)
 	if err != nil {
+		s.releaseSlot(ctx, t.Name, slot, r.ID)
 		return s.fail(ctx, r.ID, err)
 	}
 	out, err := update(ctx, s.Store, "requests/"+r.ID+".json", func(x *Request) error {
@@ -581,6 +639,7 @@ func (s *Service) revokeRequest(ctx context.Context, id, why string) error {
 	if err := s.Granter.Revoke(ctx, t, r.Grant); err != nil {
 		return err
 	}
+	s.releaseSlot(ctx, t.Name, r.Slot, r.ID)
 	status := StatusRevoked
 	if s.now().After(r.Grant.Expires) {
 		status = StatusExpired
@@ -694,13 +753,13 @@ func (g CloudGranter) Grant(ctx context.Context, t *Target, r *Request) (*grant.
 		if g.GCP == nil {
 			return nil, errors.New("no Google Cloud credentials")
 		}
-		return g.GCP.Grant(ctx, grant.GCPRequest{Project: t.GCP.Project, Member: r.Grantee, RoleID: t.GCP.RoleID,
+		return g.GCP.Grant(ctx, grant.GCPRequest{Project: t.GCP.Project, Member: r.Grantee, RoleID: t.GCP.SlotRole(r.Slot),
 			Permissions: r.Permissions, TTL: ttl, Reason: reason(r)})
 	case "aws":
 		if g.AWS == nil {
 			return nil, errors.New("no AWS credentials")
 		}
-		return g.AWS.Grant(ctx, grant.AWSRequest{Role: t.AWS.Role, PolicyName: t.AWS.PolicyName, Actions: r.Permissions,
+		return g.AWS.Grant(ctx, grant.AWSRequest{Role: t.AWS.Role, PolicyName: t.AWS.SlotPolicy(r.Slot), Actions: r.Permissions,
 			TTL: ttl, Reason: reason(r)})
 	}
 	return nil, fmt.Errorf("platform %q", t.Platform)

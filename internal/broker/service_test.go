@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -487,5 +488,43 @@ func TestPlanReadsAuto(t *testing.T) {
 	}
 	if _, err := ParseConfig([]byte(strings.ReplaceAll(strings.Replace(testConfig, "- name: bob", "- name: policy", 1), "ISSUER", "https://i.example"))); err == nil {
 		t.Fatal("approver named policy accepted")
+	}
+}
+
+func TestSlotsLetRunsOverlap(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 1\n    slots: 2", 1))
+	ctx := context.Background()
+	var reqs []*Request
+	var polls []string
+	for i := 0; i < 3; i++ {
+		r, poll, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": fmt.Sprint(100 + i), "actor": "carol"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqs, polls = append(reqs, r), append(polls, poll)
+	}
+	var got []*Request
+	for _, r := range reqs {
+		out, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, out)
+	}
+	if got[0].Status != StatusGranted || got[1].Status != StatusGranted || got[0].Slot == got[1].Slot {
+		t.Fatalf("two runs should hold grants side by side in different slots: %s/%d %s/%d", got[0].Status, got[0].Slot, got[1].Status, got[1].Slot)
+	}
+	if got[2].Status != StatusFailed || !strings.Contains(got[2].Error, "slots") {
+		t.Fatalf("third run with two slots: %s %q", got[2].Status, got[2].Error)
+	}
+	// When a run is done its slot is free again.
+	f.svc.Done(ctx, reqs[0].ID, polls[0])
+	r, _, _ := f.svc.Create(ctx, f.token(map[string]any{"run_id": "200", "actor": "carol"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if out, _ := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash); out.Status != StatusGranted || out.Slot != got[0].Slot {
+		t.Fatalf("freed slot not reused: %s slot %d", out.Status, out.Slot)
+	}
+	g := &GCPTarget{RoleID: "upds_prod"}
+	if g.SlotRole(0) != "upds_prod" || g.SlotRole(2) != "upds_prod_2" {
+		t.Fatal(g.SlotRole(2))
 	}
 }

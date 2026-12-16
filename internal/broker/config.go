@@ -101,6 +101,9 @@ type Target struct {
 	FailClosed bool `yaml:"fail_closed"`
 	// Tool is terraform or opentofu.
 	Tool string `yaml:"tool"`
+	// Slots is how many runs of this target may hold a grant at the same time (default 3). Each
+	// slot has its own role (role_id, role_id_1, ...) or inline policy (policy_name-1, ...).
+	Slots int `yaml:"slots"`
 	// PlanReads is "approve" (default): a plan-phase request waits for a person like any other,
 	// or "auto": it is granted at once when every permission only reads and none is risky
 	// (reading secrets is risky), so a deploy needs one approval, for the apply.
@@ -318,6 +321,12 @@ func (t *Target) check(approvers map[string]string) error {
 	if t.Tool == "" {
 		t.Tool = "terraform"
 	}
+	if t.Slots == 0 {
+		t.Slots = 3
+	}
+	if t.Slots < 1 || t.Slots > 20 {
+		return fmt.Errorf("slots: between 1 and 20")
+	}
 	switch t.PlanReads {
 	case "":
 		t.PlanReads = "approve"
@@ -386,4 +395,20 @@ func (t *Target) Matches(claims map[string]string) (bool, string) {
 		}
 	}
 	return true, ""
+}
+
+// SlotRole is the custom role id of a grant slot on Google Cloud.
+func (t *GCPTarget) SlotRole(slot int) string {
+	if slot == 0 {
+		return t.RoleID
+	}
+	return fmt.Sprintf("%s_%d", t.RoleID, slot)
+}
+
+// SlotPolicy is the inline policy name of a grant slot on AWS.
+func (t *AWSTarget) SlotPolicy(slot int) string {
+	if slot == 0 {
+		return t.PolicyName
+	}
+	return fmt.Sprintf("%s-%d", t.PolicyName, slot)
 }
