@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -554,14 +555,27 @@ func TestPolicySweepAfterLaterVersion(t *testing.T) {
 }
 
 type fakeChanges struct {
-	changes *github.FileChanges
-	err     error
-	calls   []string
+	changes     *github.FileChanges
+	err         error
+	notAncestor bool
+	files       map[string]string // path -> text at every commit
+	calls       []string
 }
 
 func (f *fakeChanges) FileChanges(_ context.Context, repo, path, base, head string) (*github.FileChanges, error) {
 	f.calls = append(f.calls, repo+" "+path+" "+base+"..."+head)
+	if f.notAncestor && base != "" {
+		return nil, fmt.Errorf("%w: diverged", github.ErrNotAncestor)
+	}
 	return f.changes, f.err
+}
+
+func (f *fakeChanges) FileSHA256(_ context.Context, repo, path, ref string) (string, error) {
+	text, ok := f.files[path]
+	if !ok {
+		return "", &github.HTTPError{Status: 404, Message: "Not Found"}
+	}
+	return digest(text), nil
 }
 
 // Review findings of #4: everyone who changed the policy file since the version in force (pull
@@ -575,9 +589,11 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	look := &fakeChanges{changes: &github.FileChanges{Commits: []string{"aaaaaaaaaaaa", "cccccccccccc"}, PullRequests: []int{12},
-		Openers: []github.Author{{Login: "Alice-GH", ID: 11}}, Committers: []github.Author{{Login: "carol-gh", ID: 33}}, Direct: []string{"cccccccccccc"}}}
+		Openers: []github.Author{{Login: "Alice-GH", ID: 11}}, Committers: []github.Author{{Login: "carol-gh", ID: 33}}, Direct: []string{"cccccccccccc"}},
+		files: map[string]string{}}
 	f.svc.Changes = look
 	propose := func(text, sha, path string) (*Request, error) {
+		look.files[path] = text // the file in git holds the proposed text
 		r, _, err := f.svc.Propose(ctx, f.proposerToken(map[string]any{"sha": sha}), ProposeInput{Policy: text, Path: path})
 		return r, err
 	}
@@ -626,11 +642,27 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 	if !strings.Contains(r.Policy.Unchecked, "only the file's latest change was checked") || !strings.HasSuffix(look.calls[len(look.calls)-1], " ..."+head) {
 		t.Fatalf("unknown range: %q %v", r.Policy.Unchecked, look.calls)
 	}
+	// The text must be the file's content at the commit: another path (or a doctored text) is
+	// refused, so the history read is the policy file's.
+	look.files["README.md"] = "# readme\n"
+	if _, _, err := f.svc.Propose(ctx, f.proposerToken(map[string]any{"sha": head}), ProposeInput{Policy: testPolicy + "# sneaky\n", Path: "README.md"}); status(err) != 422 || !strings.Contains(err.Error(), "not the content") {
+		t.Fatalf("path that does not hold the text: %v", err)
+	}
+	if _, _, err := f.svc.Propose(ctx, f.proposerToken(map[string]any{"sha": head}), ProposeInput{Policy: testPolicy + "# x\n", Path: "nope.yaml"}); status(err) != 422 {
+		t.Fatalf("no such file: %v", err)
+	}
+	// The recorded commit is not behind this one (history rewritten): the latest change only, said.
+	look.notAncestor = true
+	r, err = propose(testPolicy+"# after a force push\n", head, "upds/policy.yaml")
+	if err != nil || !strings.Contains(r.Policy.Unchecked, "is not an ancestor") || !strings.HasSuffix(look.calls[len(look.calls)-1], " ..."+head) {
+		t.Fatalf("not an ancestor: %v %q", err, r.Policy.Unchecked)
+	}
+	look.notAncestor = false
 	// No path, or the lookup failing: refused, never taken without the check.
 	if _, err := propose(testPolicy+"# no path\n", head, ""); status(err) != 422 {
 		t.Fatalf("no path: %v", err)
 	}
-	for st, want := range map[int]int{403: 424, 404: 424, 502: 503} {
+	for st, want := range map[int]int{403: 424, 404: 422, 502: 503} {
 		look.err = &github.HTTPError{Status: st, Message: "x"}
 		if _, err := propose(testPolicy+"# failing\n", head, "upds/policy.yaml"); status(err) != want {
 			t.Errorf("GitHub %d: want %d, got %v", st, want, err)
@@ -648,5 +680,32 @@ func TestPolicyChangersMayNotApprove(t *testing.T) {
 	g.propose(t, testPolicy+"# from elsewhere\n", nil)
 	if len(other.calls) != 0 {
 		t.Fatal("looked up a run from another GitHub")
+	}
+}
+
+// Review finding: a pull request's merge ref is not a base later runs build on, so it is not
+// recorded.
+func TestPolicyRecordsBranchCommitsOnly(t *testing.T) {
+	appConfig := storeConfig + "github: {app_id: \"1\", installation_id: 2, client_id: Iv1.test, actions_issuer: ISSUER}\n"
+	f := newFixture(t, appConfig)
+	ctx := t.Context()
+	prPolicy := strings.Replace(testPolicy, "ref: refs/heads/main\ntargets:", "ref: \"refs/pull/*/merge\"\ntargets:", 1)
+	if prPolicy == testPolicy {
+		t.Fatal("fixture: proposers ref not replaced")
+	}
+	SetPolicy(ctx, f.svc.Store, []byte(prPolicy), "first", f.now, true)
+	look := &fakeChanges{changes: &github.FileChanges{}, files: map[string]string{"upds/policy.yaml": prPolicy + "# pr\n"}}
+	f.svc.Changes = look
+	r, _, err := f.svc.Propose(ctx, f.proposerToken(map[string]any{"ref": "refs/pull/7/merge", "sha": strings.Repeat("7", 40)}),
+		ProposeInput{Policy: prPolicy + "# pr\n", Path: "upds/policy.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approve(f, r, "alice")
+	if r, _ = approve(f, r, "bob"); r.Status != StatusApplied {
+		t.Fatalf("%+v", r)
+	}
+	if rec, _ := CurrentPolicy(ctx, f.svc.Store); rec.Commit != "" || rec.Path != "upds/policy.yaml" {
+		t.Fatalf("a merge ref's commit was recorded: %+v", rec)
 	}
 }

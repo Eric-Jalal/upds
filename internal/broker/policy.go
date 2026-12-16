@@ -70,15 +70,20 @@ type PolicyChange struct {
 	Unchecked string              `json:"unchecked,omitempty"`
 }
 
-// ChangeLookup says who changed a file between two commits (github.App).
+// ChangeLookup says who changed a file between two commits, and what a file holds at a commit
+// (github.App).
 type ChangeLookup interface {
 	FileChanges(ctx context.Context, repo, path, base, head string) (*github.FileChanges, error)
+	FileSHA256(ctx context.Context, repo, path, ref string) (string, error)
 }
 
 // changesOf looks up who changed the policy file since the version in force, when the run comes
 // from the GitHub the broker's app belongs to. Without the app, or from another CI system, there
 // is nothing to look up and only the run's actor is kept from approving.
-func (s *Service) changesOf(ctx context.Context, run map[string]string, path string, rec *PolicyRecord) (*github.FileChanges, string, error) {
+//
+// The file at path in the run's commit must hold exactly the proposed text (digest sha): the path
+// is the pipeline's word, and the history read is that file's.
+func (s *Service) changesOf(ctx context.Context, run map[string]string, path, sha string, rec *PolicyRecord) (*github.FileChanges, string, error) {
 	if s.Changes == nil || !s.sameGitHub(run["iss"]) {
 		return nil, "", nil
 	}
@@ -89,22 +94,40 @@ func (s *Service) changesOf(ctx context.Context, run map[string]string, path str
 	case path == "":
 		return nil, "", refuse(422, "the proposal names no file path: update upds (upds policy propose sends it)")
 	}
+	fail := func(err error) error {
+		s.Log.Warn("policy change history unknown", "event", "policy.history_failed", "repository", repo, "error", err.Error())
+		var he *github.HTTPError
+		switch {
+		case errors.As(err, &he) && (he.Status == 401 || he.Status == 403):
+			return refuse(424, "the broker's GitHub App cannot read %s (%v): give it Contents: read and Pull requests: read on that repository", repo, err)
+		case errors.As(err, &he) && he.Status == 404:
+			return refuse(422, "there is no file %s at %s in %s, or the broker's GitHub App cannot read that repository (it needs Contents: read and Pull requests: read): %v", path, head, repo, err)
+		case errors.As(err, &he):
+			return refuse(503, "cannot look up who changed the policy (%v): try again", err)
+		}
+		return refuse(422, "cannot check who changed the policy: %v", err)
+	}
+	got, err := s.Changes.FileSHA256(ctx, repo, path, head)
+	if err != nil {
+		return nil, "", fail(err)
+	}
+	if got != sha {
+		return nil, "", refuse(422, "the proposed text is not the content of %s at commit %s in %s", path, head, repo)
+	}
 	base, unchecked := rec.Commit, ""
 	if base == "" || rec.Repo != repo || rec.Path != path {
 		base = ""
 		unchecked = fmt.Sprintf("version %d has no recorded commit of %s in %s (set by the operator without --commit, or from elsewhere): only the file's latest change was checked", rec.Version, path, repo)
 	}
 	ch, err := s.Changes.FileChanges(ctx, repo, path, base, head)
+	if errors.Is(err, github.ErrNotAncestor) {
+		// The recorded commit is not behind this one (a rewritten history, another branch): the
+		// range is not known, and the page says so.
+		unchecked = fmt.Sprintf("version %d's commit %.12s is not an ancestor of %.12s (%v): only the file's latest change was checked", rec.Version, base, head, err)
+		ch, err = s.Changes.FileChanges(ctx, repo, path, "", head)
+	}
 	if err != nil {
-		s.Log.Warn("policy change history unknown", "event", "policy.history_failed", "repository", repo, "error", err.Error())
-		var he *github.HTTPError
-		if errors.As(err, &he) && (he.Status == 401 || he.Status == 403 || he.Status == 404) {
-			return nil, "", refuse(424, "the broker's GitHub App cannot read the history of %s in %s (%v): give it Contents: read and Pull requests: read on that repository", path, repo, err)
-		}
-		if errors.As(err, &he) {
-			return nil, "", refuse(503, "cannot look up who changed the policy (%v): try again", err)
-		}
-		return nil, "", refuse(422, "cannot check who changed the policy: %v", err)
+		return nil, "", fail(err)
 	}
 	return ch, unchecked, nil
 }
@@ -279,7 +302,7 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		}
 		return nil, "", nil
 	}
-	changes, unchecked, err := s.changesOf(ctx, run, in.Path, rec)
+	changes, unchecked, err := s.changesOf(ctx, run, in.Path, sha, rec)
 	if err != nil {
 		return nil, "", err
 	}
@@ -428,7 +451,8 @@ func (s *Service) applyPolicy(ctx context.Context, r *Request) (*Request, error)
 	}
 	rec := &PolicyRecord{Version: r.Policy.From + 1, YAML: r.Policy.YAML, SHA256: r.Policy.SHA256, At: now, By: by,
 		Proposal: r.ID, Source: proposer(r), Repo: r.Run["repository"], Path: r.Policy.Path}
-	if hexCommit(r.Run["sha"]) {
+	// Only a branch's commit is a base later runs build on (a pull request's merge ref is not).
+	if hexCommit(r.Run["sha"]) && strings.HasPrefix(r.Run["ref"], "refs/heads/") {
 		rec.Commit = r.Run["sha"]
 	}
 	lapse := func() (*Request, error) {

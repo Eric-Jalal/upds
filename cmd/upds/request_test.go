@@ -289,3 +289,19 @@ func TestPolicyPropose(t *testing.T) {
 		t.Fatalf("want exit %d, got %v\n%s", exitDenied, err, out.String())
 	}
 }
+
+func TestRepoPath(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "infra", "upds"), 0o700)
+	file := filepath.Join(root, "infra", "upds", "policy.yaml")
+	os.WriteFile(file, []byte("x"), 0o600)
+	t.Setenv("GITHUB_WORKSPACE", root)
+	// Run from a subdirectory: the path is still from the repository's root.
+	t.Chdir(filepath.Join(root, "infra"))
+	if got := repoPath("upds/policy.yaml"); got != "infra/upds/policy.yaml" {
+		t.Fatalf("got %q", got)
+	}
+	if got := repoPath(filepath.Join(t.TempDir(), "elsewhere.yaml")); got != "" {
+		t.Fatalf("outside the repository: %q", got)
+	}
+}

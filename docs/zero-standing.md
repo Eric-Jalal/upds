@@ -237,10 +237,13 @@ The rules:
     metadata is chosen by whoever makes the commit;
   * commits that came in **without a pull request** are listed on the page.
 
-  If the history cannot be read, the proposal is refused rather than taken without the check: a
-  missing permission is reported once (424), GitHub being unavailable asks for a retry (503). If
-  the version in force has no recorded commit (set by the operator without `--commit`), only the
-  file's latest change is checked and the page says so. Without the app, GitHub's token names
+  The file at the proposing commit must hold exactly the proposed text, so the history read is
+  the policy file's. If it cannot be read, the proposal is refused rather than taken without the
+  check: a missing permission is reported as such (424), GitHub being unavailable asks for a
+  retry (503). If the version in force has no recorded commit (set by the operator without
+  `--commit`), or its commit is not behind the proposing one (a rewritten history), only the
+  file's latest change is checked and the page says so. Only commits on a branch are recorded
+  as the next base, not a pull request's merge ref. Without the app, GitHub's token names
   only who pushed or merged, so keep `admins.approvals` at 2 (the default with two or more
   admins): a second admin always looks.
 * A change is decided under the rules in force. Lowering `admins.approvals` from 2 to 1 still
@@ -309,8 +312,8 @@ the app.
 
 * the organisation permission **Members: read**, to read the approver teams;
 * the repository permissions **Contents: read** and **Pull requests: read**, installed on the
-  repository that proposes policy changes, to read who changed the policy file (its history and
-  pull requests; the broker reads nothing else there). The broker warns at start about any
+  repository that proposes policy changes, to read who changed the policy file (the file, its
+  history and the pull requests it came through; the broker reads nothing else there). The broker warns at start about any
   permission the installation lacks;
 * the callback URL `https://<broker>/enroll/github/callback`;
 * no webhook.

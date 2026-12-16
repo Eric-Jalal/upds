@@ -209,6 +209,33 @@ func (f *fake) repoHandlers(mux *http.ServeMux) {
 			http.Error(w, `{"message":"Not Found"}`, 404)
 		}
 	})
+	touches := map[byte][]string{'a': {"upds/policy.yaml"}, 'c': {"README.md"}, 'd': {"upds/policy.yaml", "x"}, 'e': {"upds/policy.yaml"}, 'f': {"README.md"}}
+	mux.HandleFunc("GET /repos/acme/infra/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		c := r.PathValue("sha")
+		user := func(login string, id int) map[string]any { return map[string]any{"login": login, "id": id} }
+		files := []map[string]string{}
+		for _, name := range touches[c[0]] {
+			files = append(files, map[string]string{"filename": name})
+		}
+		out := map[string]any{"sha": c, "files": files, "author": user("Erin", 5), "committer": user("web-flow", 19864447)}
+		if c[0] == 'd' {
+			out["author"], out["committer"] = user("frank", 6), user("frank", 6)
+		}
+		json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("GET /repos/acme/infra/contents/upds/policy.yaml", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		if r.URL.Query().Get("ref") != sha('f') {
+			http.Error(w, `{"message":"Not Found"}`, 404)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"type": "file", "encoding": "base64", "content": "YXBwcm92ZXJz\nOiBbXQo=\n"})
+	})
 	mux.HandleFunc("GET /repos/acme/infra/commits", func(w http.ResponseWriter, r *http.Request) {
 		if !auth(w, r) || r.URL.Query().Get("path") != "upds/policy.yaml" {
 			w.Write([]byte("[]"))
@@ -252,28 +279,41 @@ func (f *fake) repoHandlers(mux *http.ServeMux) {
 }
 
 func TestFileChanges(t *testing.T) {
-	a, _ := newApp(t)
-	a.RetryWait = time.Millisecond
-	ch, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('b'), sha('f'))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, _ := json.Marshal(ch)
 	want := `{"commits":["eeeeeeeeeeee","dddddddddddd","aaaaaaaaaaaa"],"pull_requests":[13,12],` +
 		`"openers":[{"login":"gail","id":7},{"login":"Erin","id":5}],"committers":[{"login":"frank","id":6}],"direct":["dddddddddddd"]}`
-	if string(got) != want {
-		t.Fatalf("got  %s\nwant %s", got, want)
+	// Commit by commit (a short range), then through the file's history (a long one): the same.
+	for _, limit := range []int{100, 0} {
+		a, _ := newApp(t)
+		a.RetryWait = time.Millisecond
+		detailLimit = limit
+		ch, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('b'), sha('f'))
+		detailLimit = 100
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := json.Marshal(ch); string(got) != want {
+			t.Fatalf("limit %d:\ngot  %s\nwant %s", limit, got, want)
+		}
+	}
+	a, _ := newApp(t)
+	a.RetryWait = time.Millisecond
+	// The proposed text is checked against the file at the commit.
+	if d, err := a.FileSHA256(t.Context(), "acme/infra", "upds/policy.yaml", sha('f')); err != nil || d != "a72ce13ad1b91864a471afdff1254ea7ef5445f101db288921285df8ae516656" { // sha256 of "approvers: []\n"
+		t.Fatalf("%q %v", d, err)
+	}
+	var he *HTTPError
+	if _, err := a.FileSHA256(t.Context(), "acme/infra", "upds/policy.yaml", sha('a')); !errors.As(err, &he) || he.Status != 404 {
+		t.Fatalf("no such file at that commit: %v", err)
 	}
 	// No base: the file's latest change only.
 	if ch, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", "", sha('f')); err != nil || strings.Join(ch.Commits, ",") != "eeeeeeeeeeee" {
 		t.Fatalf("latest change: %v %+v", err, ch)
 	}
-	var he *HTTPError
-	if _, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('9'), sha('f')); err == nil || !strings.Contains(err.Error(), "not an ancestor") {
+	if _, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('9'), sha('f')); !errors.Is(err, ErrNotAncestor) {
 		t.Fatalf("rewritten history: %v", err)
 	}
-	if _, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('7'), sha('f')); !errors.As(err, &he) || he.Status != 404 {
-		t.Fatalf("unknown base: %v", err)
+	if _, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('7'), sha('f')); !errors.Is(err, ErrNotAncestor) {
+		t.Fatalf("a base GitHub does not know: %v", err)
 	}
 	for _, bad := range [][3]string{{"acme", "x.yaml", sha('b')}, {"acme/infra", "../x", sha('b')}, {"acme/infra", "x.yaml", "main"}} {
 		if _, err := a.FileChanges(t.Context(), bad[0], bad[1], bad[2], sha('f')); err == nil {
