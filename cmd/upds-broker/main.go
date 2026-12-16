@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -460,7 +461,12 @@ func describe(p *broker.Policy) {
 		if who == "" {
 			who = "every approver"
 		}
-		fmt.Printf("policy changes: %d approval(s) of %s; proposed by pipelines with %v\n", a.Approvals, who, a.Proposers)
+		claims := make([]string, 0, len(a.Proposers))
+		for k, v := range a.Proposers {
+			claims = append(claims, k+" = "+v)
+		}
+		sort.Strings(claims)
+		fmt.Printf("policy changes: %d approval(s) of %s, proposed by pipelines with %s\n", a.Approvals, who, strings.Join(claims, ", "))
 		if len(a.Proposers) == 0 {
 			fmt.Println("  no proposers: only upds-broker policy set can change it")
 		}
