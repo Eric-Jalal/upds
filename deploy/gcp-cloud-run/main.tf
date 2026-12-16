@@ -45,6 +45,11 @@ variable "deploy_ref" {
   type        = string
   default     = "refs/heads/main"
 }
+variable "github_app" {
+  description = "Approvers from GitHub teams and the sign-in with GitHub: secrets for the GitHub App's private key and client secret"
+  type        = bool
+  default     = false
+}
 
 locals {
   # Every grant slot's role: upds_<target> for slot 0, upds_<target>_<n> for the others.
@@ -122,8 +127,30 @@ resource "google_secret_manager_secret" "config" {
   }
 }
 
+# With github_app: the GitHub App's private key (PEM) and client secret. Add their values by hand:
+#   gcloud secrets versions add upds-broker-github-key --data-file=app.private-key.pem
+#   printf %s "$CLIENT_SECRET" | gcloud secrets versions add upds-broker-github-client-secret --data-file=-
+locals {
+  github_secrets = var.github_app ? {
+    UPDS_GITHUB_APP_KEY       = "upds-broker-github-key"
+    UPDS_GITHUB_CLIENT_SECRET = "upds-broker-github-client-secret"
+  } : {}
+}
+
+resource "google_secret_manager_secret" "github" {
+  for_each  = local.github_secrets
+  project   = var.project
+  secret_id = each.value
+  replication {
+    auto {}
+  }
+}
+
 resource "google_secret_manager_secret_iam_member" "broker_reads" {
-  for_each  = { key = google_secret_manager_secret.key.id, config = google_secret_manager_secret.config.id }
+  for_each = merge(
+    { key = google_secret_manager_secret.key.id, config = google_secret_manager_secret.config.id },
+    { for env, s in google_secret_manager_secret.github : env => s.id },
+  )
   secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = google_service_account.broker.member
@@ -147,6 +174,18 @@ resource "google_cloud_run_v2_service" "broker" {
           secret_key_ref {
             secret  = google_secret_manager_secret.key.secret_id
             version = "latest"
+          }
+        }
+      }
+      dynamic "env" {
+        for_each = local.github_secrets
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.github[env.key].secret_id
+              version = "latest"
+            }
           }
         }
       }

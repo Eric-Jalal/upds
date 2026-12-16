@@ -31,8 +31,10 @@ var webFiles embed.FS
 type Server struct {
 	Svc  *Service
 	Keys *Keys
-	wa   *webauthn.WebAuthn
-	tmpl *template.Template
+	// SignIn, when set, lets approvers enroll by signing in with GitHub.
+	SignIn SignIn
+	wa     *webauthn.WebAuthn
+	tmpl   *template.Template
 }
 
 // NewServer prepares the HTTP side of a service.
@@ -120,6 +122,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /enroll", s.enrollPage)
 	mux.HandleFunc("POST /enroll/begin", s.sameOrigin(s.enrollBegin))
 	mux.HandleFunc("POST /enroll/finish", s.sameOrigin(s.enrollFinish))
+	mux.HandleFunc("GET /enroll/github", s.signInStart)
+	mux.HandleFunc("GET /enroll/github/callback", s.signInCallback)
 	static, _ := fs.Sub(webFiles, "web/static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	return s.headers(mux)
@@ -350,6 +354,8 @@ type ceremony struct {
 	EnrollNonce string                `json:"enroll_nonce,omitempty"`
 	Data        *webauthn.SessionData `json:"data,omitempty"`
 	Secret      string                `json:"secret,omitempty"` // sealed TOTP secret being enrolled
+	GitHubID    int64                 `json:"github_id,omitempty"`
+	GitHubLogin string                `json:"github_login,omitempty"`
 	Expires     time.Time             `json:"expires"`
 	Used        bool                  `json:"used,omitempty"`
 }
@@ -428,13 +434,16 @@ func (s *Server) approveBegin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"session": id, "publicKey": assertion.Response})
 }
 
+// approverByHandle finds the enrolled approver a passkey belongs to. Whether they may decide is
+// checked against the policy in force when the decision is recorded.
 func (s *Server) approverByHandle(ctx context.Context, handle []byte) (*Approver, error) {
-	p, err := s.Svc.Policy(ctx)
+	keys, err := s.Svc.Store.List(ctx, "approvers/")
 	if err != nil {
 		return nil, err
 	}
-	for _, cfg := range p.Approvers {
-		a, err := loadApprover(ctx, s.Svc.Store, cfg.Name)
+	for _, k := range keys {
+		name := strings.TrimSuffix(strings.TrimPrefix(k, "approvers/"), ".json")
+		a, err := loadApprover(ctx, s.Svc.Store, name)
 		if err != nil {
 			return nil, err
 		}
@@ -442,7 +451,13 @@ func (s *Server) approverByHandle(ctx context.Context, handle []byte) (*Approver
 			return a, nil
 		}
 	}
-	return nil, errors.New("this passkey belongs to no approver of the policy in force")
+	return nil, errors.New("this passkey belongs to no enrolled approver")
+}
+
+// mayDecide reports whether a person may decide on a request; a failure to tell is a no.
+func (s *Server) mayDecide(ctx context.Context, p *Policy, req *Request, name string) bool {
+	ok, err := s.Svc.mayDecide(ctx, p, req, name)
+	return err == nil && ok
 }
 
 // verifyPasskey checks an assertion against a ceremony and returns the approver and the
@@ -544,7 +559,7 @@ func (s *Server) approveCode(w http.ResponseWriter, r *http.Request) {
 	case req.Status != StatusPending:
 		s.renderPage(w, r, id, 409, "this request is "+req.Status)
 		return
-	case !s.Svc.mayDecide(p, req, name):
+	case !s.mayDecide(r.Context(), p, req, name):
 		s.renderPage(w, r, id, 403, "this approver may not decide on this request")
 		return
 	case req.Approved(name):
@@ -621,11 +636,11 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 		}
 	}
 	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg}
-	if perr == nil {
-		for _, a := range p.Approvers {
-			if s.Svc.mayDecide(p, req, a.Name) && !req.Approved(a.Name) {
-				v.Approvers = append(v.Approvers, a.Name)
-			}
+	if perr == nil && v.Pending {
+		if names, err := s.Svc.deciders(r.Context(), p, req); err == nil {
+			v.Approvers = names
+		} else {
+			v.Error = err.Error()
 		}
 	}
 	page := "request.html"
@@ -674,7 +689,22 @@ func (s *Server) enrollment(ctx context.Context, token string) (*Enrollment, err
 	if err != nil {
 		return nil, err
 	}
-	if p.Approver(e.Approver) == nil {
+	if e.GitHubID != 0 {
+		// After a sign-in with GitHub: still the same approver, and still nothing enrolled.
+		name, err := s.Svc.approverForGitHub(ctx, p, e.GitHubLogin, e.GitHubID)
+		if err != nil {
+			return nil, err
+		}
+		if name != e.Approver {
+			return nil, refuse(403, "this sign-in no longer matches approver %s; sign in again", e.Approver)
+		}
+		if err := s.firstFactor(ctx, e.Approver, e.GitHubID); err != nil {
+			return nil, err
+		}
+	} else if who, err := s.Svc.person(ctx, p, e.Approver); err != nil {
+		return nil, err
+	} else if who == nil {
+		// A named approver, or an enrolled member of an approver team (adding a device).
 		return nil, refuse(403, "%s is not an approver of the policy in force", e.Approver)
 	}
 	if _, _, err := s.Svc.Store.Get(ctx, "enroll-used/"+e.Nonce); err == nil {
@@ -687,6 +717,11 @@ func (s *Server) enrollment(ctx context.Context, token string) (*Enrollment, err
 
 func (s *Server) enrollPage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("t")
+	if token == "" && s.SignIn != nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		s.tmpl.ExecuteTemplate(w, "start.html", map[string]any{"Host": s.wa.Config.RPID})
+		return
+	}
 	e, err := s.enrollment(r.Context(), token)
 	if err != nil {
 		s.message(w, statusOf(err), "Enrollment link not usable", err.Error())
@@ -731,7 +766,8 @@ func (s *Server) enrollBegin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		id, err := s.newCeremony(ctx, &ceremony{Kind: "enroll", Approver: e.Approver, Method: "passkey", EnrollNonce: e.Nonce, Data: data})
+		id, err := s.newCeremony(ctx, &ceremony{Kind: "enroll", Approver: e.Approver, Method: "passkey", EnrollNonce: e.Nonce, Data: data,
+			GitHubID: e.GitHubID, GitHubLogin: e.GitHubLogin})
 		if err != nil {
 			writeError(w, err)
 			return
@@ -748,7 +784,8 @@ func (s *Server) enrollBegin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		id, err := s.newCeremony(ctx, &ceremony{Kind: "enroll", Approver: e.Approver, Method: "totp", EnrollNonce: e.Nonce, Secret: sealed})
+		id, err := s.newCeremony(ctx, &ceremony{Kind: "enroll", Approver: e.Approver, Method: "totp", EnrollNonce: e.Nonce, Secret: sealed,
+			GitHubID: e.GitHubID, GitHubLogin: e.GitHubLogin})
 		if err != nil {
 			writeError(w, err)
 			return
@@ -792,6 +829,9 @@ func (s *Server) enrollFinish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = updateApprover(ctx, s.Svc.Store, c.Approver, now, func(a *Approver) error {
+			if err := signedIn(a, c); err != nil {
+				return err
+			}
 			a.Credentials = append(a.Credentials, *cred)
 			return nil
 		})
@@ -827,6 +867,9 @@ func (s *Server) enrollFinish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = updateApprover(ctx, s.Svc.Store, c.Approver, now, func(a *Approver) error {
+			if err := signedIn(a, c); err != nil {
+				return err
+			}
 			a.TOTPSecret, a.TOTPLast, a.Failures, a.LockedUntil = sealed, counter, 0, time.Time{}
 			return nil
 		})
@@ -835,8 +878,43 @@ func (s *Server) enrollFinish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.Svc.Log.Info("enrolled", "event", "approver.enrolled", "approver", c.Approver, "method", c.Method)
+	s.Svc.Log.Info("enrolled", "event", "approver.enrolled", "approver", c.Approver, "method", c.Method, "github", c.GitHubLogin)
+	if s.Svc.Notify != nil {
+		// Every new factor is announced: a surprise here means someone else enrolled.
+		how := "with an enrollment link"
+		if c.GitHubLogin != "" {
+			how = "after signing in with GitHub as " + c.GitHubLogin
+		}
+		factor := map[string]string{"passkey": "a passkey", "totp": "a one-time code app"}[c.Method]
+		s.Svc.Notify(ctx, nil, fmt.Sprintf("upds: %s enrolled %s %s.", c.Approver, factor, how))
+	}
 	writeJSON(w, 200, map[string]string{"status": "enrolled"})
+}
+
+// signedIn applies the rules of an enrollment that followed a sign-in with GitHub: a first factor
+// only (more come from an operator's link), for the same GitHub user, who is then recorded.
+func signedIn(a *Approver, c *ceremony) error {
+	if c.GitHubID == 0 {
+		return nil
+	}
+	if a.enrolled() {
+		return refuse(409, "%s has a passkey or code already; to add another device, ask an operator for an enrollment link", a.Name)
+	}
+	if a.GitHubID != 0 && a.GitHubID != c.GitHubID {
+		return refuse(409, "approver %s belongs to another GitHub user; ask the admins", a.Name)
+	}
+	a.GitHubID, a.GitHubLogin = c.GitHubID, c.GitHubLogin
+	return nil
+}
+
+// firstFactor refuses a sign-in enrollment for an approver who has a factor already, or who
+// belongs to another GitHub user.
+func (s *Server) firstFactor(ctx context.Context, name string, id int64) error {
+	a, err := loadApprover(ctx, s.Svc.Store, name)
+	if err != nil {
+		return err
+	}
+	return signedIn(a, &ceremony{GitHubID: id})
 }
 
 // useEnrollment burns an enrollment link; a second use fails.

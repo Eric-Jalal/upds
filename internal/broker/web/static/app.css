@@ -69,6 +69,11 @@ button {
   min-height: 48px; cursor: pointer; width: 100%; margin: 4px 0;
 }
 button:disabled { opacity: 0.5; cursor: default; }
+a.button {
+  display: block; text-align: center; text-decoration: none; font-weight: 600; border-radius: 12px;
+  padding: 14px 18px; min-height: 48px; margin: 4px 0;
+}
+a.button.approve { background: var(--ok); color: var(--surface); }
 button.approve { background: var(--ok); color: var(--surface); }
 button.deny { background: var(--bad-bg); color: var(--bad); }
 .row { display: flex; gap: 10px; }

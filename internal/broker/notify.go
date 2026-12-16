@@ -19,12 +19,16 @@ type Notifier struct {
 	ApproveURL func(id string) string
 }
 
-// Send delivers a message about a request to every configured destination, in the background.
+// Send delivers a message about a request (or, with r nil, about the broker, such as an
+// enrollment) to every configured destination, in the background.
 func (n *Notifier) Send(ctx context.Context, r *Request, text string) {
 	if len(n.Config.Webhooks) == 0 && len(n.Config.Ntfy) == 0 {
 		return
 	}
-	link := n.ApproveURL(r.ID)
+	link, title := "", "upds"
+	if r != nil {
+		link, title = n.ApproveURL(r.ID), "upds: approval needed"
+	}
 	ctx = context.WithoutCancel(ctx)
 	go func() {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -34,9 +38,11 @@ func (n *Notifier) Send(ctx context.Context, r *Request, text string) {
 			n.post(ctx, u, "application/json", body, nil)
 		}
 		for _, u := range n.Config.Ntfy {
-			n.post(ctx, u, "text/plain", []byte(text), map[string]string{
-				"Title": "upds: approval needed", "Click": link, "Priority": "high", "Tags": "key",
-			})
+			headers := map[string]string{"Title": title, "Priority": "high", "Tags": "key"}
+			if link != "" {
+				headers["Click"] = link
+			}
+			n.post(ctx, u, "text/plain", []byte(text), headers)
 		}
 	}()
 }
