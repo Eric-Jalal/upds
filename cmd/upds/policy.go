@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -41,6 +43,12 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The broker checks who changed this file since the policy in force: it needs the file's
+	// path in the repository (and refuses a path that does not hold this text).
+	path := repoPath(pos[0])
+	if path == "" {
+		fmt.Fprintln(os.Stderr, "upds: the policy file is not inside the repository, so its path is not sent; a broker with a GitHub App refuses the proposal")
+	}
 	aud := *audience
 	if aud == "" {
 		aud = base
@@ -52,7 +60,22 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 		return err
 	}
 	var created map[string]any
-	if err := call(ctx, http.MethodPost, base+"/api/v1/policy/proposals", token, map[string]string{"policy": string(raw)}, &created); err != nil {
+	body := map[string]string{"policy": string(raw)}
+	if path != "" {
+		body["path"] = path
+	}
+	// The broker reads who changed the file on GitHub before it answers: allow it time.
+	propose := func() error {
+		return callWithin(ctx, 3*time.Minute, http.MethodPost, base+"/api/v1/policy/proposals", token, body, &created)
+	}
+	err = propose()
+	if err != nil && path != "" && strings.Contains(err.Error(), `unknown field "path"`) {
+		// A broker older than this upds: propose without the path.
+		fmt.Fprintln(os.Stderr, "upds: the broker does not take the file's path yet; proposing without it")
+		delete(body, "path")
+		err = propose()
+	}
+	if err != nil {
 		return err
 	}
 	if str(created["status"]) == "unchanged" {
@@ -100,6 +123,38 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 		return exitCode{1, "approved, but the broker could not apply it: " + str(doc["error"])}
 	}
 	return exitCode{exitDenied, "proposal " + str(doc["status"]) + ": " + str(doc["outcome"])}
+}
+
+// repoPath is a file's path from the root of the repository that holds it ("" outside it): the
+// root is git's top level from the file's own directory, else GITHUB_WORKSPACE, else the current
+// directory.
+func repoPath(file string) string {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return ""
+	}
+	root := ""
+	if out, err := exec.Command("git", "-C", filepath.Dir(abs), "rev-parse", "--show-toplevel").Output(); err == nil {
+		root = strings.TrimSpace(string(out))
+	}
+	if root == "" {
+		root = os.Getenv("GITHUB_WORKSPACE")
+	}
+	if root == "" {
+		root, _ = os.Getwd()
+	}
+	// Both resolved, so a symlinked checkout (macOS /tmp, /var) compares as one.
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	if a, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = a
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }
 
 // announceProposal makes the link easy to find in CI.

@@ -8,11 +8,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,6 +55,7 @@ func (f *fake) handler() http.Handler {
 		}
 		json.NewEncoder(w).Encode(out)
 	})
+	f.repoHandlers(mux)
 	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
 		sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
@@ -173,5 +176,159 @@ func TestSignIn(t *testing.T) {
 	}
 	if _, err := a.Exchange(t.Context(), "the-code", "wrong-verifier", "x"); err == nil {
 		t.Fatal("a wrong PKCE verifier was accepted")
+	}
+}
+
+func sha(c byte) string { return strings.Repeat(string(c), 40) }
+
+// repoHandlers is a policy repository. The file upds/policy.yaml was changed by 0 and 1 (before
+// the version in force, at base bbbb), then by aaaa (PR 12, opened by Erin), dddd (pushed
+// directly by frank) and eeee (PR 13, opened by gail), up to head ffff; later 8888 (PR 14, linked
+// to its commit only on the second ask) up to 9999. Base 2222 has a rewritten history (3333).
+func (f *fake) repoHandlers(mux *http.ServeMux) {
+	auth := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") != "Bearer inst-token" {
+			http.Error(w, `{"message":"Resource not accessible by integration"}`, 403)
+			return false
+		}
+		return true
+	}
+	user := func(login string, id int) map[string]any { return map[string]any{"login": login, "id": id} }
+	entry := func(c byte) map[string]any {
+		e := map[string]any{"sha": sha(c), "author": user("Erin", 5), "committer": user("web-flow", 19864447)}
+		switch c {
+		case 'd':
+			e["author"], e["committer"] = user("frank", 6), user("frank", 6)
+		case '0', '1', '3':
+			e["author"], e["committer"] = user("old", 9), user("old", 9)
+		}
+		return e
+	}
+	histories := map[string]string{ // ref -> the file's history from it
+		sha('f'): "eda10", sha('b'): "10", sha('9'): "8eda10", sha('c'): "eda10", sha('2'): "310",
+	}
+	mux.HandleFunc("GET /repos/acme/infra/commits", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		q := r.URL.Query()
+		hist, ok := histories[q.Get("sha")]
+		if !ok {
+			http.Error(w, `{"message":"No commit found for SHA"}`, 422)
+			return
+		}
+		if q.Get("path") != "upds/policy.yaml" {
+			hist = ""
+		}
+		var per, page int
+		fmt.Sscan(q.Get("per_page"), &per)
+		fmt.Sscan(q.Get("page"), &page)
+		out := []map[string]any{}
+		for i := (page - 1) * per; i < len(hist) && i < page*per; i++ {
+			out = append(out, entry(hist[i]))
+		}
+		json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("GET /repos/acme/infra/contents/upds/policy.yaml", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		if r.URL.Query().Get("ref") != sha('f') {
+			http.Error(w, `{"message":"Not Found"}`, 404)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"type": "file", "encoding": "base64", "content": "YXBwcm92ZXJz\nOiBbXQo=\n"})
+	})
+	var mu sync.Mutex
+	asks := map[string]int{}
+	mux.HandleFunc("GET /repos/acme/infra/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		c := r.PathValue("sha")
+		mu.Lock()
+		asks[c]++
+		n := asks[c]
+		mu.Unlock()
+		pr := func(n int, login string, id int) {
+			json.NewEncoder(w).Encode([]map[string]any{{"number": n, "user": user(login, id)}})
+		}
+		switch {
+		case c == sha('a'):
+			pr(12, "Erin", 5)
+		case c == sha('e'):
+			pr(13, "gail", 7)
+		case c == sha('8') && n > 1:
+			pr(14, "hal", 8)
+		default:
+			w.Write([]byte("[]"))
+		}
+	})
+	mux.HandleFunc("GET /repos/acme/limited/commits", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Ratelimit-Remaining", "0")
+		http.Error(w, `{"message":"API rate limit exceeded for installation"}`, 403)
+	})
+	mux.HandleFunc("GET /app/installations/42", func(w http.ResponseWriter, r *http.Request) {
+		if err := f.checkJWT(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
+			http.Error(w, `{"message":"bad jwt"}`, 401)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"permissions": map[string]string{"members": "read", "contents": "read"}})
+	})
+}
+
+func TestFileChanges(t *testing.T) {
+	a, _ := newApp(t)
+	a.RetryWait = time.Millisecond
+	ch, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('b'), sha('f'))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"commits":["eeeeeeeeeeee","dddddddddddd","aaaaaaaaaaaa"],"pull_requests":[13,12],` +
+		`"openers":[{"login":"gail","id":7},{"login":"Erin","id":5}],"direct":["dddddddddddd"],"others":["eeeeeeeeeeee"],"committers":[{"login":"frank","id":6}]}`
+	if got, _ := json.Marshal(ch); string(got) != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	// A pull request merged a moment ago, beside a direct push: every commit with no pull request
+	// is asked again, so the direct one cannot use up the retry the new one needs.
+	ch, err = a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('b'), sha('9'))
+	if err != nil || strings.Join(ch.Direct, ",") != "dddddddddddd" || ch.PullRequests[0] != 14 || ch.Partial != "" {
+		t.Fatalf("late link beside a direct push: %v %+v", err, ch)
+	}
+	// No base, a rewritten history, a base GitHub does not know: the latest change, and why.
+	for base, why := range map[string]string{"": "no commit", sha('2'): "not in the history", sha('7'): "does not know"} {
+		ch, err := a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", base, sha('f'))
+		if err != nil || strings.Join(ch.Commits, ",") != "eeeeeeeeeeee" || !strings.Contains(ch.Partial, why) {
+			t.Fatalf("base %q: %v %+v", base, err, ch)
+		}
+	}
+	// More changes than are looked up: the newest, and why.
+	MaxChanges = 2
+	ch, err = a.FileChanges(t.Context(), "acme/infra", "upds/policy.yaml", sha('b'), sha('f'))
+	MaxChanges = 200
+	if err != nil || strings.Join(ch.Commits, ",") != "eeeeeeeeeeee,dddddddddddd" || !strings.Contains(ch.Partial, "the newest 2 were checked") {
+		t.Fatalf("too many: %v %+v", err, ch)
+	}
+	// A rate limit is told apart from a missing permission (both are 403).
+	var limited *HTTPError
+	if _, err := a.FileChanges(t.Context(), "acme/limited", "upds/policy.yaml", sha('b'), sha('f')); !errors.As(err, &limited) || !limited.RateLimited {
+		t.Fatalf("rate limit: %v", err)
+	}
+	// The proposed text is checked against the file at the commit.
+	if d, err := a.FileSHA256(t.Context(), "acme/infra", "upds/policy.yaml", sha('f')); err != nil || d != "a72ce13ad1b91864a471afdff1254ea7ef5445f101db288921285df8ae516656" { // sha256 of "approvers: []\n"
+		t.Fatalf("%q %v", d, err)
+	}
+	var he *HTTPError
+	if _, err := a.FileSHA256(t.Context(), "acme/infra", "upds/policy.yaml", sha('a')); !errors.As(err, &he) || he.Status != 404 {
+		t.Fatalf("no such file at that commit: %v", err)
+	}
+	for _, bad := range [][3]string{{"acme", "x.yaml", sha('b')}, {"acme/infra", "../x", sha('b')}, {"acme/infra", "x.yaml", "main"}} {
+		if _, err := a.FileChanges(t.Context(), bad[0], bad[1], bad[2], sha('f')); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	perms, err := a.Permissions(t.Context())
+	if err != nil || perms["members"] != "read" || perms["pull_requests"] != "" {
+		t.Fatalf("%v %v", perms, err)
 	}
 }

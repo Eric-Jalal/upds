@@ -77,7 +77,9 @@ Per target, the broker's configuration can require:
 3. **Write the first policy**: copy [policy.example.yaml](../deploy/gcp-cloud-run/policy.example.yaml)
    (approvers, targets, and the admins who approve later changes) into the infrastructure
    repository, then `upds-broker policy init --config broker.yaml --file upds/policy.yaml
-   --reason "first policy"`. Every later change goes through a proposal (below).
+   --reason "first policy" --repo acme/infra --commit <the commit's full SHA> --path
+   upds/policy.yaml`. The git location lets the first proposal be checked for who changed the
+   file since. Every later change goes through a proposal (below).
 4. **Enroll the approvers.** For each person, `upds-broker enroll-link --config broker.yaml
    --approver alex` prints a link that works once, for 15 minutes. Open it on that person's phone
    and create the passkey. `--method totp` enrolls an authenticator app instead.
@@ -226,8 +228,38 @@ The rules:
 * A newer proposal replaces an undecided older one, and proposing the policy in force (a revert)
   closes the undecided one.
 * The person whose push or merge started the proposing run cannot approve it (every admin needs
-  a `login`). GitHub's token does not name the author of a change someone else merged, so keep
-  `admins.approvals` at 2 (the default with two or more admins): a second admin always looks.
+  a `login`). With the broker's GitHub App (below), the broker also reads every commit that
+  changed the policy file since the version in force: the file's history from the proposing
+  commit, less its history from the commit the version in force came from (each version records
+  it). For those commits:
+  * whoever **opened** the pull requests they came through cannot approve. This is reliable: it
+    is the GitHub account that opened them;
+  * the authors and committers the commits name are shown, not blocked: git metadata is chosen
+    by whoever commits, so blocking on it would let anyone with a commit keep chosen admins from
+    approving;
+  * where who changed the file is **not known in full** (commits that came in without a pull
+    request, commits in a pull request that name someone other than its opener as maker, or a
+    history that could not be read in full), the change needs at least two approvals, so at
+    least one approver is not its unknown author. This applies only when two admins who may
+    approve it remain (not its pusher, not an opener), so a change never waits for approvals
+    nobody can give. The page says why.
+
+  One gap git cannot close: someone who pushes a commit into another person's pull request and
+  writes that person's name into it looks like the opener. With `admins.approvals: 2` every
+  change has a second approver whatever the history says: that is the strict two-person rule.
+
+  The file at the proposing commit must hold exactly the proposed text, so the history read is
+  the policy file's. If GitHub cannot be asked, the proposal is refused rather than taken without
+  the check: a missing permission is reported as such (424); GitHub being unavailable, rate
+  limiting or unreachable asks for a retry (503). If the history since the version in force cannot be read in full (no recorded
+  commit because the operator set it without `--commit`, a rewritten history, a file history of
+  more than 3000 commits, more than 200 changes), what could be read is checked (the newest
+  changes, or the file's latest change), the page says so and two approvals are needed: a
+  proposal is never blocked for good. The lookup is bounded to 90 seconds; past that the
+  pipeline is asked to try again. Only commits on a branch are recorded as the next base, not a pull
+  request's merge ref. Without the app, GitHub's token names
+  only who pushed or merged, so keep `admins.approvals` at 2 (the default with two or more
+  admins): a second admin always looks.
 * A change is decided under the rules in force. Lowering `admins.approvals` from 2 to 1 still
   takes two approvals.
 * It applies at once. An approver who is removed cannot decide any more, and approvals they gave
@@ -292,7 +324,11 @@ the app.
 
 **Setting it up.** Create a GitHub App on the organisation with:
 
-* the organisation permission **Members: read**, and nothing else;
+* the organisation permission **Members: read**, to read the approver teams;
+* the repository permissions **Contents: read** and **Pull requests: read**, installed on the
+  repository that proposes policy changes, to read who changed the policy file (the file, its
+  history and the pull requests it came through; the broker reads nothing else there). The broker warns at start about any
+  permission the installation lacks;
 * the callback URL `https://<broker>/enroll/github/callback`;
 * no webhook.
 
@@ -346,8 +382,8 @@ the role before the grant.
 | approves their own change | `distinct_approver: true` refuses it. |
 | takes over an approver's GitHub account | the sign-in enrolls a first factor only, so an approver who already has a passkey is not affected, and every enrollment is announced. |
 | leaves the approver team | within a minute they can decide nothing, and their approvals on pending requests stop counting. |
-| gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. |
-| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. An author whose change someone else merged can, so `admins.approvals: 2` keeps a second admin in every change. |
+| gets a change to the policy file merged | it is only a proposal: the admins see every change, with the loosening ones marked, and must approve it on their phones. With the GitHub App, whoever opened the pull requests that changed the file since the version in force cannot approve it, even if someone else merged it. |
+| proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. With the GitHub App, neither can whoever opened a pull request that changed the file since the version in force, and where that is not known in full (direct pushes, a partial history) the change needs a second approver. Two people who collude (one opens, the other approves) are not stopped: `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 

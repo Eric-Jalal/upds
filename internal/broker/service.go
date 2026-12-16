@@ -41,6 +41,8 @@ type Service struct {
 	Log       *slog.Logger
 	// Teams reads GitHub teams, for a policy with approver teams.
 	Teams TeamDirectory
+	// Changes looks up who changed the policy file for a proposal, so they cannot approve it.
+	Changes ChangeLookup
 
 	// The parsed policy of the store version policyVer (policy: store).
 	policyMu  sync.Mutex

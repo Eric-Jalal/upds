@@ -298,6 +298,12 @@ func policyDoc(svc *Service, r *Request) map[string]any {
 	if r.Policy.Version > 0 {
 		doc["version"] = r.Policy.Version
 	}
+	if r.Policy.Changes != nil {
+		doc["changes"] = r.Policy.Changes
+	}
+	if r.Policy.Unchecked != "" {
+		doc["unchecked"] = r.Policy.Unchecked
+	}
 	if r.Error != "" {
 		doc["error"] = r.Error
 	}

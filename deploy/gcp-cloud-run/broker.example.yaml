@@ -13,9 +13,11 @@ issuers:
 # restart. First version: upds-broker policy init --config broker.yaml --file policy.yaml --reason "first policy"
 policy: store
 
-# Approvers from GitHub teams (teams: in the policy) and the sign-in with GitHub at /enroll:
-# a GitHub App with the organisation permission "Members: read". Its private key and client
-# secret come from the upds-broker-github-* secrets (github_app = true in main.tf).
+# Approvers from GitHub teams (teams: in the policy), the sign-in with GitHub at /enroll, and
+# keeping whoever changed the policy file from approving the change: a GitHub App with the
+# organisation permission "Members: read" and, on the policy repository, "Contents: read" and
+# "Pull requests: read". Its private key and client secret come from the upds-broker-github-*
+# secrets (github_app = true in main.tf).
 # github:
 #   app_id: "123456"
 #   installation_id: 7890123

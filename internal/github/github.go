@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -18,7 +19,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +39,8 @@ type App struct {
 	Web    string
 	Client *http.Client
 	Now    func() time.Time
+	// RetryWait is the pause before asking again for a commit's pull request (default 2s).
+	RetryWait time.Duration
 
 	mu       sync.Mutex
 	token    string
@@ -216,6 +218,358 @@ func (a *App) Members(ctx context.Context, teamRef string) (map[int64]string, er
 	return members, nil
 }
 
+// Author is a GitHub account.
+type Author struct {
+	Login string `json:"login"`
+	ID    int64  `json:"id"`
+}
+
+// HTTPError is an answer from GitHub other than success.
+type HTTPError struct {
+	Status  int
+	Message string
+	// RateLimited: GitHub refused for its rate limits (403 or 429), not for permissions.
+	RateLimited bool
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message) }
+
+// FileChanges says who changed a file between two commits, as far as GitHub knows.
+type FileChanges struct {
+	// Commits changed the file in the range (short SHAs, newest first).
+	Commits []string `json:"commits"`
+	// PullRequests brought those commits in; Openers opened them. An opener is the GitHub
+	// account that opened the pull request: reliable.
+	PullRequests []int    `json:"pull_requests,omitempty"`
+	Openers      []Author `json:"openers,omitempty"`
+	// Direct are the commits that came in through no pull request: who made them is not known
+	// reliably.
+	Direct []string `json:"direct,omitempty"`
+	// Others are commits in pull requests that name someone other than the pull request's opener
+	// as author or committer (or no account at all): someone besides the opener may have made
+	// them, so who changed the file is not known in full.
+	Others []string `json:"others,omitempty"`
+	// Committers are the commits' authors and committers that GitHub links to accounts: git
+	// metadata, chosen by whoever commits. Shown, not proof.
+	Committers []Author `json:"committers,omitempty"`
+	// Partial says why the range could not be read in full ("" when it was): then Commits are the
+	// newest that could be read, or the file's latest change only.
+	Partial string `json:"partial,omitempty"`
+}
+
+// Limits of FileChanges: commits read in each of the file's two histories, and commits in the
+// range whose pull requests are looked up.
+const MaxFileHistory = 3000
+
+var MaxChanges = 200
+
+// webFlow is the account GitHub commits merges made on its website as.
+const webFlow = "web-flow"
+
+type histCommit struct {
+	SHA    string `json:"sha"`
+	Author *Author
+	Commit *Author
+}
+
+// FileChanges returns the commits that changed path in repo ("owner/repo") since base, up to
+// head, with the pull requests they came through and who opened them: the commits in the file's
+// history from head that are not in its history from base. When that cannot be read in full,
+// Partial says why and the newest changes that could be read are returned (with base "", or a
+// history rewritten since base, the file's latest change). It needs the repository permissions
+// Contents: read and Pull requests: read.
+func (a *App) FileChanges(ctx context.Context, repo, path, base, head string) (*FileChanges, error) {
+	api, err := a.repoAPI(repo)
+	if err != nil || base != "" && !hexSHA(base) || !hexSHA(head) || !cleanPath(path) {
+		return nil, fmt.Errorf("changes of %s in %s %s...%s: want owner/repo, a file path and commit SHAs", path, repo, base, head)
+	}
+	tok, err := a.installationToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	get := func(u string, into any) error { return a.do(ctx, http.MethodGet, u, "Bearer "+tok, nil, into) }
+	latest := func(why string) (*FileChanges, error) {
+		list, _, err := a.history(get, api, path, head, 1)
+		if err != nil {
+			return nil, err
+		}
+		out, err := a.whoChanged(ctx, get, api, list)
+		if out != nil {
+			out.Partial = why
+		}
+		return out, err
+	}
+	if base == "" {
+		return latest("there is no commit to read the change from")
+	}
+	fromHead, full, err := a.history(get, api, path, head, MaxFileHistory)
+	if err != nil {
+		return nil, err
+	}
+	fromBase, fullBase, err := a.history(get, api, path, base, MaxFileHistory)
+	var he *HTTPError
+	if errors.As(err, &he) && (he.Status == 404 || he.Status == 422) {
+		return latest(fmt.Sprintf("GitHub does not know commit %.12s", base))
+	}
+	if err != nil {
+		return nil, err
+	}
+	old := map[string]bool{}
+	for _, c := range fromBase {
+		old[c.SHA] = true
+	}
+	inHead := map[string]bool{}
+	for _, c := range fromHead {
+		inHead[c.SHA] = true
+	}
+	// The file's history at base must still be in its history at head; if its latest change is
+	// not, the history was rewritten (or base is on another branch).
+	if len(fromBase) > 0 && !inHead[fromBase[0].SHA] {
+		return latest(fmt.Sprintf("the change %.12s is not in the history at %.12s (rewritten, or another branch)", fromBase[0].SHA, head))
+	}
+	var touching []histCommit
+	for _, c := range fromHead {
+		if !old[c.SHA] {
+			touching = append(touching, c)
+		}
+	}
+	partial := ""
+	if !full || !fullBase {
+		// Commits past the window of either history may show as changes: more people kept from
+		// approving, never fewer.
+		partial = fmt.Sprintf("the history of %s is longer than %d commits", path, MaxFileHistory)
+	}
+	if len(touching) > MaxChanges {
+		partial = fmt.Sprintf("%d commits changed %s since %.12s; the newest %d were checked", len(touching), path, base, MaxChanges)
+		touching = touching[:MaxChanges]
+	}
+	out, err := a.whoChanged(ctx, get, api, touching)
+	if out != nil {
+		out.Partial = partial
+	}
+	return out, err
+}
+
+// history lists the commits that changed path, newest first, from ref, up to max. full is false
+// when there were more.
+func (a *App) history(get func(string, any) error, api, path, ref string, max int) ([]histCommit, bool, error) {
+	var out []histCommit
+	per := min(100, max)
+	for page := 1; ; page++ {
+		var list []struct {
+			SHA       string  `json:"sha"`
+			Author    *Author `json:"author"`
+			Committer *Author `json:"committer"`
+		}
+		u := fmt.Sprintf("%s/commits?sha=%s&path=%s&per_page=%d&page=%d", api, ref, url.QueryEscape(path), per, page)
+		if err := get(u, &list); err != nil {
+			return nil, false, fmt.Errorf("history of %s at %.12s: %w", path, ref, err)
+		}
+		for _, c := range list {
+			out = append(out, histCommit{SHA: c.SHA, Author: c.Author, Commit: c.Committer})
+		}
+		if len(list) < per {
+			return out, true, nil
+		}
+		if len(out) >= max {
+			return out[:max], false, nil
+		}
+	}
+}
+
+// pullRetries is how many times every commit that showed no pull request is asked again (all
+// together, after a pause): GitHub links a commit to its pull request a moment after the merge.
+const pullRetries = 2
+
+// whoChanged looks up the pull requests of the commits (eight at a time) and sorts out who
+// opened, authored and committed them.
+func (a *App) whoChanged(ctx context.Context, get func(string, any) error, api string, touching []histCommit) (*FileChanges, error) {
+	pulls := make([][]pull, len(touching))
+	ask := func(idx []int) error {
+		errs := make([]error, len(touching))
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		for _, i := range idx {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer func() { <-sem; wg.Done() }()
+				var list []pull
+				if err := get(api+"/commits/"+touching[i].SHA+"/pulls?per_page=100", &list); err != nil {
+					errs[i] = fmt.Errorf("pull requests of %.12s: %w", touching[i].SHA, err)
+					return
+				}
+				pulls[i] = list
+			}()
+		}
+		wg.Wait()
+		return errors.Join(errs...)
+	}
+	all := make([]int, len(touching))
+	for i := range all {
+		all[i] = i
+	}
+	if err := ask(all); err != nil {
+		return nil, err
+	}
+	for round := 0; round < pullRetries; round++ {
+		var none []int
+		for i := range touching {
+			if len(pulls[i]) == 0 {
+				none = append(none, i)
+			}
+		}
+		if len(none) == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(a.retryWait()):
+		}
+		if err := ask(none); err != nil {
+			return nil, err
+		}
+	}
+	out := &FileChanges{}
+	seen := map[int64]bool{}
+	add := func(list *[]Author, u *Author) {
+		if u != nil && u.ID != 0 && u.Login != webFlow && !seen[u.ID] {
+			seen[u.ID] = true
+			*list = append(*list, Author{Login: u.Login, ID: u.ID})
+		}
+	}
+	prSeen := map[int]bool{}
+	for i, c := range touching {
+		out.Commits = append(out.Commits, c.SHA[:12])
+		if len(pulls[i]) == 0 {
+			out.Direct = append(out.Direct, c.SHA[:12])
+		} else if !madeByOpener(c, pulls[i]) {
+			out.Others = append(out.Others, c.SHA[:12])
+		}
+		for _, pr := range pulls[i] {
+			if !prSeen[pr.Number] {
+				prSeen[pr.Number] = true
+				out.PullRequests = append(out.PullRequests, pr.Number)
+			}
+			add(&out.Openers, pr.User)
+		}
+	}
+	for _, c := range touching {
+		add(&out.Committers, c.Author)
+		add(&out.Committers, c.Commit)
+	}
+	return out, nil
+}
+
+// FileSHA256 returns the SHA-256 (hex) of a file's content at a commit. It needs Contents: read.
+func (a *App) FileSHA256(ctx context.Context, repo, path, ref string) (string, error) {
+	api, err := a.repoAPI(repo)
+	if err != nil || !hexSHA(ref) || !cleanPath(path) {
+		return "", fmt.Errorf("file %s in %s at %s: want owner/repo, a file path and a commit SHA", path, repo, ref)
+	}
+	tok, err := a.installationToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Split(path, "/")
+	for i := range parts {
+		parts[i] = url.PathEscape(parts[i])
+	}
+	var f struct {
+		Type     string `json:"type"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	if err := a.do(ctx, http.MethodGet, api+"/contents/"+strings.Join(parts, "/")+"?ref="+ref, "Bearer "+tok, nil, &f); err != nil {
+		return "", fmt.Errorf("file %s at %s: %w", path, ref[:12], err)
+	}
+	if f.Type != "file" || f.Encoding != "base64" {
+		return "", fmt.Errorf("%s at %s is not a file of up to 1 MB", path, ref[:12])
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	if err != nil {
+		return "", fmt.Errorf("file %s: %w", path, err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (a *App) repoAPI(repo string) (string, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || name == "" || strings.ContainsAny(owner+name, "/?#%") {
+		return "", fmt.Errorf("repository %q: want owner/repo", repo)
+	}
+	return fmt.Sprintf("%s/repos/%s/%s", a.api(), url.PathEscape(owner), url.PathEscape(name)), nil
+}
+
+type pull struct {
+	Number int     `json:"number"`
+	User   *Author `json:"user"`
+}
+
+// madeByOpener reports whether a commit names only an opener of its pull requests as author and
+// committer (GitHub's own web-flow committer aside). A commit naming nobody GitHub knows does not
+// count as the opener's.
+func madeByOpener(c histCommit, pulls []pull) bool {
+	opener := map[int64]bool{}
+	for _, pr := range pulls {
+		if pr.User != nil {
+			opener[pr.User.ID] = true
+		}
+	}
+	if c.Author == nil || !opener[c.Author.ID] {
+		return false
+	}
+	return c.Commit == nil || c.Commit.Login == webFlow || opener[c.Commit.ID]
+}
+
+func (a *App) retryWait() time.Duration {
+	if a.RetryWait > 0 {
+		return a.RetryWait
+	}
+	return 2 * time.Second
+}
+
+// Permissions returns the permissions of the app's installation, to check its setup.
+func (a *App) Permissions(ctx context.Context) (map[string]string, error) {
+	j, err := a.jwt()
+	if err != nil {
+		return nil, err
+	}
+	var inst struct {
+		Permissions map[string]string `json:"permissions"`
+	}
+	if err := a.do(ctx, http.MethodGet, fmt.Sprintf("%s/app/installations/%d", a.api(), a.InstallationID), "Bearer "+j, nil, &inst); err != nil {
+		return nil, err
+	}
+	return inst.Permissions, nil
+}
+
+func cleanPath(p string) bool {
+	if p == "" || len(p) > 512 || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\x00?#") {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func hexSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // PKCE returns a random verifier and its S256 challenge.
 func PKCE() (verifier, challenge string) {
 	b := make([]byte, 32)
@@ -335,7 +689,9 @@ func (a *App) send(req *http.Request, into any) error {
 			Message string `json:"message"`
 		}
 		json.Unmarshal(raw, &e)
-		return fmt.Errorf("HTTP %s: %s", strconv.Itoa(resp.StatusCode), e.Message)
+		limited := resp.StatusCode == 429 || resp.StatusCode == 403 &&
+			(resp.Header.Get("X-Ratelimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" || strings.Contains(strings.ToLower(e.Message), "rate limit"))
+		return &HTTPError{Status: resp.StatusCode, Message: e.Message, RateLimited: limited}
 	}
 	return json.Unmarshal(raw, into)
 }
