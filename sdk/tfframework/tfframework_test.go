@@ -40,7 +40,7 @@ func TestChange(t *testing.T) {
 		Plan:   tfsdk.Plan{Raw: planned},
 		Config: tfsdk.Config{Raw: topic("events", map[string]tftypes.Value{"team": tftypes.NewValue(tftypes.String, "a")}, tftypes.NewValue(tftypes.Number, nil))},
 	}
-	ch, ok := change(req, &resource.ModifyPlanResponse{})
+	ch, ok := change(req, &resource.ModifyPlanResponse{}, nil)
 	if !ok || !reflect.DeepEqual(ch.Actions, []string{"create"}) {
 		t.Fatalf("create: %v %v", ok, ch.Actions)
 	}
@@ -62,20 +62,30 @@ func TestChange(t *testing.T) {
 
 	// Same state and plan: nothing to report.
 	same := topic("events", nil, tftypes.NewValue(tftypes.Number, big.NewFloat(3)))
-	if _, ok := change(resource.ModifyPlanRequest{State: tfsdk.State{Raw: same}, Plan: tfsdk.Plan{Raw: same}, Config: tfsdk.Config{Raw: same}}, &resource.ModifyPlanResponse{}); ok {
+	if _, ok := change(resource.ModifyPlanRequest{State: tfsdk.State{Raw: same}, Plan: tfsdk.Plan{Raw: same}, Config: tfsdk.Config{Raw: same}}, &resource.ModifyPlanResponse{}, nil); ok {
 		t.Fatal("no-op reported")
 	}
 	// A replacement, as decided by an attribute plan modifier.
 	ch, _ = change(resource.ModifyPlanRequest{State: tfsdk.State{Raw: same}, Plan: tfsdk.Plan{Raw: topic("other", nil, tftypes.NewValue(tftypes.Number, big.NewFloat(3)))}, Config: tfsdk.Config{Raw: same}},
-		&resource.ModifyPlanResponse{RequiresReplace: path.Paths{path.Root("name")}})
+		&resource.ModifyPlanResponse{RequiresReplace: path.Paths{path.Root("name")}}, nil)
 	if !reflect.DeepEqual(ch.Actions, []string{"delete", "create"}) {
 		t.Fatalf("replace: %v", ch.Actions)
 	}
 	if ch.Before.(map[string]any)["size"] != 3.0 {
 		t.Fatalf("number: %v", ch.Before)
 	}
+	// A rename the declaration lists as a replace trigger: the framework says nothing, the
+	// declaration does.
+	byName := func(before, after, _ any) bool {
+		return before.(map[string]any)["name"] != after.(map[string]any)["name"]
+	}
+	ch, _ = change(resource.ModifyPlanRequest{State: tfsdk.State{Raw: same}, Plan: tfsdk.Plan{Raw: topic("renamed", nil, tftypes.NewValue(tftypes.Number, big.NewFloat(3)))}, Config: tfsdk.Config{Raw: same}},
+		&resource.ModifyPlanResponse{}, byName)
+	if !reflect.DeepEqual(ch.Actions, []string{"delete", "create"}) {
+		t.Fatalf("rename with a replace trigger: %v", ch.Actions)
+	}
 	// Destroy.
-	ch, _ = change(resource.ModifyPlanRequest{State: tfsdk.State{Raw: same}, Plan: tfsdk.Plan{Raw: null}, Config: tfsdk.Config{Raw: null}}, &resource.ModifyPlanResponse{})
+	ch, _ = change(resource.ModifyPlanRequest{State: tfsdk.State{Raw: same}, Plan: tfsdk.Plan{Raw: null}, Config: tfsdk.Config{Raw: null}}, &resource.ModifyPlanResponse{}, nil)
 	if !reflect.DeepEqual(ch.Actions, []string{"delete"}) || ch.After != nil {
 		t.Fatalf("delete: %v %v", ch.Actions, ch.After)
 	}

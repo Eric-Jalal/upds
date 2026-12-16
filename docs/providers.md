@@ -94,6 +94,10 @@ What makes a declaration good:
 * **A purpose for every call a reviewer would ask about.** It is printed in the plan and on the
   approver's phone.
 * **Sensitive permissions** under `risk.sensitive_permissions`, so reviewers see them first.
+* **Replace triggers** under `lifecycle.replace_triggers`: the attributes whose change replaces
+  the resource. terraform-plugin-framework calls a resource's `ModifyPlan` without telling it
+  that an attribute's plan modifier forces a replacement, so the plan-time check learns it from
+  the declaration and asks for delete and create rather than update.
 
 To start from what upds already knows about a type, `upds explain <type>` prints the generated or
 curated declaration in this format. Edit it, set `provenance.method: vendor-declared`, and it

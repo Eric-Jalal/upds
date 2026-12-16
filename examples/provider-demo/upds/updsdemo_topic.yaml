@@ -13,6 +13,9 @@ provider:
   iac: terraform
   source: registry.terraform.io/example/updsdemo
   versions: ">= 0.1.0"
+lifecycle:
+  # A new name is a new topic: Terraform deletes the old one and creates the new one.
+  replace_triggers: [name]
 actions:
   create:
     operations:

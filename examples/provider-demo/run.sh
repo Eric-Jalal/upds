@@ -62,7 +62,14 @@ grep -A 10 "Warning: UPDS" update.out | grep -E "✗|✓"
 grep -q "lacks 1" update.out || fail "update should lack exactly one permission"
 if grep -q "setIamPolicy" update.out; then fail "publishers did not change, setIamPolicy must not be asked"; fi
 
-step "7. the grant ends; the pipeline holds nothing again"
+step "7. a rename replaces the topic: the plan asks for delete and create, not update"
+sed 's/name = "audit"/name = "audit-v2"/' main.tf > main.tf.new && mv main.tf.new main.tf
+terraform plan -no-color > rename.out 2>&1 || fail "rename plan"
+grep -A 12 'Warning: UPDS' rename.out | grep -E '✗|✓' | sort -u
+grep -q "demo.topics.delete" rename.out || fail "a replacement must ask for delete"
+grep -q "✗ demo.topics.create" rename.out || fail "a replacement must ask for create"
+
+step "8. the grant ends; the pipeline holds nothing again"
 grant '[]'
 echo "calls the cloud refused during the demo: $(grep -c DENIED cloud.log || true)"
 echo "OK"

@@ -62,7 +62,9 @@ func (p *Plan) Modify(ctx context.Context, typeName string, req resource.ModifyP
 	if mode == sdk.ModeOff || p.Declarations == nil {
 		return
 	}
-	ch, ok := change(req, resp)
+	ch, ok := change(req, resp, func(before, after, unknown any) bool {
+		return p.Declarations.Replaces(typeName, before, after, unknown)
+	})
 	if !ok {
 		return // nothing changes
 	}
@@ -82,24 +84,26 @@ func (p *Plan) Modify(ctx context.Context, typeName string, req resource.ModifyP
 	}
 }
 
-// change describes the planned change in Terraform's JSON plan terms.
-func change(req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) (sdk.Change, bool) {
+// change describes the planned change in Terraform's JSON plan terms. The framework calls a
+// resource's ModifyPlan with an empty RequiresReplace, whatever its attribute plan modifiers
+// decide, so replaces (from the declaration's replace triggers) says whether an update replaces.
+func change(req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse, replaces func(before, after, unknown any) bool) (sdk.Change, bool) {
 	state, planned := req.State.Raw, req.Plan.Raw
+	before, _ := value(state)
+	after, unknown := value(planned)
 	var actions []string
 	switch {
 	case planned.IsNull():
 		actions = []string{"delete"}
 	case state.IsNull():
 		actions = []string{"create"}
-	case len(resp.RequiresReplace) > 0:
+	case len(resp.RequiresReplace) > 0 || replaces != nil && replaces(before, after, unknown):
 		actions = []string{"delete", "create"}
 	case planned.Equal(state):
 		return sdk.Change{}, false
 	default:
 		actions = []string{"update"}
 	}
-	before, _ := value(state)
-	after, unknown := value(planned)
 	configured := map[string]bool{}
 	paths(req.Config.Raw, "", configured)
 	return sdk.Change{Actions: actions, Before: before, After: after, AfterUnknown: unknown, Configured: configured}, true

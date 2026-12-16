@@ -9,6 +9,8 @@ provider:
   iac: terraform
   source: registry.terraform.io/example/updsdemo
   versions: ">= 0.1.0"
+lifecycle:
+  replace_triggers: [name]
 actions:
   create:
     operations:

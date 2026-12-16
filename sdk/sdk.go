@@ -8,8 +8,10 @@ package sdk
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 
+	"github.com/Eric-Jalal/upds/internal/cond"
 	"github.com/Eric-Jalal/upds/internal/derive"
 	"github.com/Eric-Jalal/upds/internal/plan"
 	"github.com/Eric-Jalal/upds/internal/registry"
@@ -121,6 +123,33 @@ func (d *Declarations) Needs(resourceType, address string, ch Change) ([]Need, e
 		}
 	}
 	return out, nil
+}
+
+// ReplaceTriggers returns the attributes whose change replaces a resource of this type, as the
+// declaration lists them under lifecycle.replace_triggers.
+func (d *Declarations) ReplaceTriggers(resourceType string) []string {
+	m := d.reg.Lookup(d.tool, resourceType)
+	if m == nil || m.Lifecycle == nil {
+		return nil
+	}
+	return m.Lifecycle.ReplaceTriggers
+}
+
+// Replaces reports whether a planned in-place change of a resource is in fact a replacement: a
+// declared replace trigger changes, or its new value is known only at apply. Plugin frameworks do
+// not always tell the resource's plan hook about replacements, so the declaration says it.
+func (d *Declarations) Replaces(resourceType string, before, after, afterUnknown any) bool {
+	for _, attr := range d.ReplaceTriggers(resourceType) {
+		for _, u := range cond.Resolve(afterUnknown, attr) {
+			if b, ok := u.(bool); ok && b {
+				return true
+			}
+		}
+		if !reflect.DeepEqual(cond.Resolve(before, attr), cond.Resolve(after, attr)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Permissions returns the distinct permissions of a list of needs, sorted.

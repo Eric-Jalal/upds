@@ -137,3 +137,16 @@ func TestFindFileAcrossChunks(t *testing.T) {
 		t.Fatalf("%v %v", ms, err)
 	}
 }
+
+func TestReplaces(t *testing.T) {
+	d := MustLoad(bundle(t))
+	if !d.Replaces("updsdemo_topic", map[string]any{"name": "a"}, map[string]any{"name": "b"}, nil) {
+		t.Fatal("rename is a replacement")
+	}
+	if d.Replaces("updsdemo_topic", map[string]any{"name": "a", "labels": map[string]any{}}, map[string]any{"name": "a", "labels": map[string]any{"x": "y"}}, nil) {
+		t.Fatal("label change is not a replacement")
+	}
+	if !d.Replaces("updsdemo_topic", map[string]any{"name": "a"}, map[string]any{}, map[string]any{"name": true}) {
+		t.Fatal("unknown new name counts as a replacement")
+	}
+}
