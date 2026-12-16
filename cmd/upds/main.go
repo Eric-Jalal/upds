@@ -44,6 +44,7 @@ var commands = map[string]func(args []string, stdout io.Writer) error{
 	"bundle":      cmdBundle,
 	"done":        cmdDone,
 	"policy":      cmdPolicy,
+	"lock":        cmdLock,
 	"version":     func([]string, io.Writer) error { fmt.Println("upds", version); return nil },
 }
 
@@ -63,6 +64,7 @@ Usage:
   upds request --phase plan --broker URL --target T  the reads a plan needs, before planning
   upds done                              end the run's grant at the broker
   upds policy propose <policy.yaml> --broker URL   propose new broker approvers and targets; admins approve
+  upds lock take|plan|show|release --pr N          hold a broker target for a pull request (/upds comments)
   upds catalog                           coverage of the built-in catalog
   upds validate [dir]                    check manifests against the UPDS rules
   upds bundle <dir> [-o upds.bundle]     pack a provider's own manifests to embed in its binary

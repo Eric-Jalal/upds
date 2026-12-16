@@ -324,3 +324,41 @@ func TestRepoPathOfACheckoutInASubdirectory(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestLockCommands(t *testing.T) {
+	l := newLoop(t, false)
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "tf.plan")
+	os.WriteFile(plan, []byte("a saved plan"), 0o600)
+	head := strings.Repeat("a", 40)
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := cmdLock(append(args, "--broker", l.ts.URL, "--target", "prod"), &out)
+		return out.String(), err
+	}
+	if out, err := run("take", "--pr", "7", "--head", head); err != nil || !strings.Contains(out, "held for pull request #7") {
+		t.Fatalf("take: %v %s", err, out)
+	}
+	if out, err := run("plan", "--pr", "7", "--head", head, "--plan-file", plan, "--run-id", "41"); err != nil || !strings.Contains(out, "holds the plan") {
+		t.Fatalf("plan: %v %s", err, out)
+	}
+	out, err := run("show")
+	var lock struct {
+		PR         int    `json:"pr"`
+		PlanSHA256 string `json:"plan_sha256"`
+		PlanRun    string `json:"plan_run"`
+		HeadSHA    string `json:"head_sha"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &lock) != nil || lock.PR != 7 || lock.PlanRun != "41" || lock.HeadSHA != head || len(lock.PlanSHA256) != 64 {
+		t.Fatalf("show: %v %s", err, out)
+	}
+	if _, err := run("take", "--pr", "8", "--head", head); err == nil || !strings.Contains(err.Error(), "held by pull request #7") {
+		t.Fatalf("another pull request: %v", err)
+	}
+	if out, err := run("release", "--pr", "7"); err != nil || !strings.Contains(out, "is free") {
+		t.Fatalf("release: %v %s", err, out)
+	}
+	if out, _ := run("show"); strings.TrimSpace(out) != "null" {
+		t.Fatalf("after release: %s", out)
+	}
+}

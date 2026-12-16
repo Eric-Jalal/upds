@@ -46,6 +46,7 @@ func cmdRequest(args []string, stdout io.Writer) error {
 	tokenEnv := fs.String("token-env", "", "read the CI's OIDC token from this variable (GitLab id_tokens); default: GitHub Actions")
 	waitIAM := fs.Duration("wait-iam", 5*time.Minute, "Google Cloud: after the grant, wait until it is in effect for this identity (0 to skip)")
 	out := fs.String("o", ".upds-request.json", "where to keep the request for upds done")
+	pr := fs.Int("pr", 0, "the pull request of the /upds comment flow (a target with require_lock)")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitCode{exitUsage, ""}
@@ -58,6 +59,9 @@ func cmdRequest(args []string, stdout io.Writer) error {
 		return exitCode{exitUsage, "request: --broker must be an https URL"}
 	}
 	body := map[string]any{"target": *target, "phase": *phase}
+	if *pr > 0 {
+		body["pr"] = *pr
+	}
 	if *ttl != "" {
 		body["ttl"] = *ttl
 	}
