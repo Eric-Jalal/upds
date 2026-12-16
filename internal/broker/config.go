@@ -43,6 +43,10 @@ type Config struct {
 	Approvers      []ApproverConfig `yaml:"approvers"`
 	Targets        []*Target        `yaml:"targets"`
 	Notify         NotifyConfig     `yaml:"notify"`
+	// Declarations beyond the built-in catalog: directories of UPDS manifests, provider bundles
+	// or provider binaries that carry their own declarations. The broker derives permissions
+	// itself and never takes them from the pipeline.
+	Declarations []string `yaml:"declarations"`
 }
 
 // IssuerConfig trusts one OIDC issuer for pipeline identities.

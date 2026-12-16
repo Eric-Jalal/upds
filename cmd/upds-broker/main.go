@@ -25,6 +25,7 @@ import (
 	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/oidc"
 	"github.com/Eric-Jalal/upds/internal/registry"
+	"github.com/Eric-Jalal/upds/sdk"
 )
 
 const usage = `upds-broker: approve and grant the permissions a pipeline's plan needs.
@@ -130,7 +131,26 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 	if err != nil {
 		return nil, err
 	}
-	reg, err := registry.Load(registry.Options{})
+	opts := registry.Options{}
+	for _, path := range cfg.Declarations {
+		st, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("declarations: %w", err)
+		}
+		if st.IsDir() {
+			opts.UserDirs = append(opts.UserDirs, path)
+			continue
+		}
+		ms, err := sdk.FindFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("declarations: %w", err)
+		}
+		if len(ms) == 0 {
+			return nil, fmt.Errorf("declarations: %s carries no UPDS bundle", path)
+		}
+		opts.Vendor = append(opts.Vendor, ms...)
+	}
+	reg, err := registry.Load(opts)
 	if err != nil {
 		return nil, err
 	}
