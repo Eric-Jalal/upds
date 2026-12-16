@@ -101,6 +101,14 @@ resource "google_storage_bucket" "state" {
     }
     action { type = "Delete" }
   }
+  # Saved plans of the comment flow, sealed: useless once their lock (7 days) is gone.
+  lifecycle_rule {
+    condition {
+      age            = 30
+      matches_prefix = ["plans/"]
+    }
+    action { type = "Delete" }
+  }
 }
 
 resource "google_storage_bucket_iam_member" "broker_state" {

@@ -115,6 +115,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/requests/{id}", s.apiStatus)
 	mux.HandleFunc("POST /api/v1/requests/{id}/done", s.apiDone)
 	mux.HandleFunc("POST /api/v1/policy/proposals", s.apiPropose)
+	mux.HandleFunc("GET /api/v1/locks/{target}", s.apiLock)
+	mux.HandleFunc("POST /api/v1/locks/{target}", s.apiLock)
+	mux.HandleFunc("POST /api/v1/locks/{target}/plan", s.apiPlanFile)
+	mux.HandleFunc("GET /api/v1/locks/{target}/plan", s.apiPlanFile)
+	mux.HandleFunc("POST /api/v1/locks/{target}/release", s.apiLock)
 	mux.HandleFunc("GET /r/{id}", s.page)
 	mux.HandleFunc("POST /r/{id}/begin", s.sameOrigin(s.approveBegin))
 	mux.HandleFunc("POST /r/{id}/finish", s.sameOrigin(s.approveFinish))
@@ -247,6 +252,104 @@ func (s *Server) apiPropose(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, doc)
 }
 
+// apiLock takes, reads, records a plan in, or releases a target's lock (the comment flow).
+func (s *Server) apiLock(w http.ResponseWriter, r *http.Request) {
+	tok := bearer(r)
+	if tok == "" {
+		writeError(w, refuse(401, "an OIDC token from the CI system is required (Authorization: Bearer)"))
+		return
+	}
+	target := r.PathValue("target")
+	ctx := r.Context()
+	if r.Method == http.MethodGet {
+		l, err := s.Svc.GetLock(ctx, tok, target)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"target": target, "lock": l})
+		return
+	}
+	var in LockInput
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeError(w, refuse(400, "request body: %v", err))
+		return
+	}
+	var l *Lock
+	var err error
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/release"):
+		err = s.Svc.ReleaseLock(ctx, tok, target, in)
+	default:
+		l, err = s.Svc.TakeLock(ctx, tok, target, in)
+	}
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"target": target, "lock": l})
+}
+
+// maxPlanFile bounds a request that keeps a saved plan (Cloud Run takes requests up to 32 MiB):
+// the plan, base64, and its JSON.
+const maxPlanFile = 31 << 20
+
+// apiPlanFile keeps the saved plan /upds plan made (POST, a JSON body {plan: base64 of the plan
+// file, plan_json: the plan as JSON}, with pr and head_sha in the query) and gives it back to
+// /upds apply (GET, with pr).
+func (s *Server) apiPlanFile(w http.ResponseWriter, r *http.Request) {
+	tok := bearer(r)
+	if tok == "" {
+		writeError(w, refuse(401, "an OIDC token from the CI system is required (Authorization: Bearer)"))
+		return
+	}
+	target, q, ctx := r.PathValue("target"), r.URL.Query(), r.Context()
+	pr, _ := strconv.Atoi(q.Get("pr"))
+	if r.Method == http.MethodGet {
+		plan, sum, err := s.Svc.FetchPlan(ctx, s.Keys, tok, target, pr)
+		if err != nil {
+			s.logError(r, err)
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Plan-SHA256", sum)
+		w.Write(plan)
+		return
+	}
+	in := LockInput{PR: pr, HeadSHA: q.Get("head_sha")}
+	// The caller is checked before the body is read: an unknown caller gets nothing buffered.
+	if err := s.Svc.MayStorePlan(ctx, tok, target, in); err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		Plan     []byte          `json:"plan"`
+		PlanJSON json.RawMessage `json:"plan_json"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPlanFile))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeError(w, refuse(400, "request body (up to %d MiB): %v", maxPlanFile>>20, err))
+		return
+	}
+	if len(body.Plan) == 0 || len(body.PlanJSON) == 0 {
+		writeError(w, refuse(400, "want {plan, plan_json}"))
+		return
+	}
+	l, err := s.Svc.StorePlan(ctx, s.Keys, tok, target, in, body.Plan, body.PlanJSON)
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"target": target, "lock": l})
+}
+
 // statusDoc is what the pipeline sees of a request.
 func statusDoc(svc *Service, r *Request) map[string]any {
 	if r.Kind == KindPolicy {
@@ -256,6 +359,9 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 		"id": r.ID, "status": r.Status, "target": r.Target, "phase": r.Phase, "platform": r.Platform,
 		"grantee": r.Grantee, "approve_url": svc.ApproveURL(r.ID), "permissions": r.Permissions,
 		"risky": r.Risky, "approvals_needed": r.Needed, "deadline": r.Deadline, "ttl_seconds": r.TTL,
+	}
+	if r.PR > 0 {
+		doc["pr"] = r.PR
 	}
 	approvals := []map[string]any{}
 	for _, d := range r.Approvals {
@@ -618,6 +724,8 @@ type pageView struct {
 	Codes     bool
 	// Outcome is the last event of a finished request.
 	Outcome string
+	// PRURL links to the pull request of the comment flow.
+	PRURL string
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
@@ -635,13 +743,13 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 	}
 	p, perr := s.Svc.Policy(r.Context())
 	if perr == nil && req.Status == StatusPending {
-		if why := lapsed(p, req); why != "" {
+		if why, err := s.Svc.lapsed(r.Context(), p, req); err == nil && why != "" {
 			// It can no longer be decided; the next decision records it.
 			req.Status = StatusSuperseded
 			req.event(s.Svc.now(), why)
 		}
 	}
-	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg}
+	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL()}
 	if perr == nil && v.Pending {
 		if names, err := s.Svc.deciders(r.Context(), p, req); err == nil {
 			v.Approvers = names

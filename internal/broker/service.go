@@ -84,6 +84,9 @@ type CreateInput struct {
 	// Previous is the job's earlier request (the plan phase), proved by its poll token. Only a
 	// request proved this way is replaced; parallel jobs of one run never touch each other.
 	Previous *PreviousRequest `json:"previous,omitempty"`
+	// PR is the pull request of the comment flow (/upds plan, /upds apply), for a target with
+	// require_lock.
+	PR int `json:"pr,omitempty"`
 }
 
 // PreviousRequest names an earlier request of the same job.
@@ -114,6 +117,10 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		s.Log.Warn("request refused", "event", "request.refused", "target", t.Name, "reason", why, "sub", run["sub"])
 		return nil, "", refuse(403, "this pipeline may not ask for target %q: %s", t.Name, why)
 	}
+	held, err := s.checkLock(ctx, t, run, in)
+	if err != nil {
+		return nil, "", err
+	}
 	ttl := time.Duration(t.TTL)
 	if in.TTL != "" {
 		if ttl, err = time.ParseDuration(in.TTL); err != nil || ttl < time.Minute || ttl > time.Duration(t.MaxTTL) {
@@ -126,11 +133,17 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		Created: now, Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), TTL: int64(ttl / time.Second),
 		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(),
 	}
+	if t.RequireLock {
+		r.PR = in.PR // checked against the lock above; otherwise a number nobody checked is not shown
+	}
 	rep, err := s.derive(t, in, r)
 	if err != nil {
 		return nil, "", err
 	}
 	if err := s.fill(t, r, rep); err != nil {
+		return nil, "", err
+	}
+	if err := samePermissions(held, r); err != nil {
 		return nil, "", err
 	}
 	poll := newToken(32)
@@ -450,7 +463,11 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		if hash != r.Hash {
 			return refuse(409, "the request changed since the page was loaded; reload it")
 		}
-		if why := lapsed(p, r); why != "" {
+		why, err := s.lapsed(ctx, p, r)
+		if err != nil {
+			return err
+		}
+		if why != "" {
 			r.end(now, StatusSuperseded, why)
 			return nil
 		}
@@ -515,21 +532,39 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 // lapsed says why a pending grant request can no longer be decided under a policy: its target
 // is gone, or what it grants or who may ask for it changed since the request was made. "" if
 // it still stands.
-func lapsed(p *Policy, r *Request) string {
+//
+// For a target with require_lock, the pull request must still hold the lock, and an apply must
+// still be of the plan it keeps: a lock released, taken by another pull request or given a new
+// plan while the request waited lets the request lapse.
+func (s *Service) lapsed(ctx context.Context, p *Policy, r *Request) (string, error) {
 	if r.Kind == KindPolicy {
 		if r.Policy.From != p.Version {
-			return fmt.Sprintf("the policy became version %d after this proposal; propose again", p.Version)
+			return fmt.Sprintf("the policy became version %d after this proposal; propose again", p.Version), nil
 		}
-		return ""
+		return "", nil
 	}
 	t := p.Target(r.Target)
 	switch {
 	case t == nil:
-		return fmt.Sprintf("target %s is no longer in the policy", r.Target)
+		return fmt.Sprintf("target %s is no longer in the policy", r.Target), nil
 	case r.TargetDigest != "" && r.TargetDigest != t.Digest():
-		return fmt.Sprintf("target %s changed since this request (policy version %d); run again", r.Target, p.Version)
+		return fmt.Sprintf("target %s changed since this request (policy version %d); run again", r.Target, p.Version), nil
+	case !t.RequireLock:
+		return "", nil
 	}
-	return ""
+	l, _, err := s.lock(ctx, t.Name)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case l == nil:
+		return fmt.Sprintf("the lock of target %s was released; run /upds plan again", t.Name), nil
+	case l.PR != r.PR || l.Repo != r.Run["repository"]:
+		return fmt.Sprintf("target %s is now held by pull request #%d", t.Name, l.PR), nil
+	case r.Phase == PhaseApply && l.PlanSHA256 != r.PlanSHA256:
+		return fmt.Sprintf("pull request #%d has a newer plan; run /upds apply again", r.PR), nil
+	}
+	return "", nil
 }
 
 // lease holds a grant slot of a target for one request.

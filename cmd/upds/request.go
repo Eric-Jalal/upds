@@ -46,6 +46,7 @@ func cmdRequest(args []string, stdout io.Writer) error {
 	tokenEnv := fs.String("token-env", "", "read the CI's OIDC token from this variable (GitLab id_tokens); default: GitHub Actions")
 	waitIAM := fs.Duration("wait-iam", 5*time.Minute, "Google Cloud: after the grant, wait until it is in effect for this identity (0 to skip)")
 	out := fs.String("o", ".upds-request.json", "where to keep the request for upds done")
+	pr := fs.Int("pr", 0, "the pull request of the /upds comment flow (a target with require_lock)")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitCode{exitUsage, ""}
@@ -58,6 +59,9 @@ func cmdRequest(args []string, stdout io.Writer) error {
 		return exitCode{exitUsage, "request: --broker must be an https URL"}
 	}
 	body := map[string]any{"target": *target, "phase": *phase}
+	if *pr > 0 {
+		body["pr"] = *pr
+	}
 	if *ttl != "" {
 		body["ttl"] = *ttl
 	}
@@ -347,6 +351,43 @@ func callWithin(ctx context.Context, limit time.Duration, method, u, bearer stri
 		return fmt.Errorf("%s: HTTP %d: %s", redactURL(u), resp.StatusCode, e.Error)
 	}
 	return json.Unmarshal(raw, into)
+}
+
+// rawCall sends bytes (or nothing) with a bearer token and returns the answer's bytes, for saved
+// plans.
+func rawCall(ctx context.Context, method, u, bearer string, body []byte) ([]byte, http.Header, error) {
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(cctx, method, u, rd)
+	if err != nil {
+		return nil, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/octet-stream")
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("User-Agent", "upds/"+version)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode >= 300 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		json.Unmarshal(raw, &e)
+		return nil, nil, fmt.Errorf("%s: HTTP %d: %s", redactURL(u), resp.StatusCode, e.Error)
+	}
+	return raw, resp.Header, nil
 }
 
 func redactURL(u string) string {
