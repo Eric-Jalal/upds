@@ -100,3 +100,54 @@ func TestRequireLock(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestStoredPlans(t *testing.T) {
+	f := lockFixture(t)
+	ctx := context.Background()
+	keys, _ := NewKeys("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	head := strings.Repeat("a", 40)
+	tok := f.token(nil)
+	plan := []byte("a saved plan with a secret")
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head, RunID: "1"}, plan); status(err) != 409 {
+		t.Fatalf("a plan without the lock: %v", err)
+	}
+	f.svc.TakeLock(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head})
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: strings.Repeat("c", 40), RunID: "1"}, plan); status(err) != 409 {
+		t.Fatalf("a plan of another head: %v", err)
+	}
+	l, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head, RunID: "1"}, plan)
+	if err != nil || len(l.PlanSHA256) != 64 {
+		t.Fatalf("%v %+v", err, l)
+	}
+	got, sum, err := f.svc.FetchPlan(ctx, keys, tok, "prod", 7)
+	if err != nil || string(got) != string(plan) || sum != l.PlanSHA256 {
+		t.Fatalf("fetch: %v %q", err, got)
+	}
+	if _, _, err := f.svc.FetchPlan(ctx, keys, tok, "prod", 8); status(err) != 404 {
+		t.Fatalf("fetch by another pull request: %v", err)
+	}
+	other, _ := NewKeys("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=")
+	if _, _, err := f.svc.FetchPlan(ctx, other, tok, "prod", 7); err == nil {
+		t.Fatal("opened with another broker key")
+	}
+	// A new plan replaces the old one, whose stored copy goes.
+	l2, _ := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head, RunID: "2"}, []byte("plan two"))
+	if names, _ := f.svc.Store.List(ctx, "plans/"); len(names) != 1 || !strings.Contains(names[0], l2.PlanSHA256) {
+		t.Fatalf("stored plans: %v", names)
+	}
+	// The apply is bound to the stored plan's digest, computed by the broker.
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.PR = 7
+	if _, _, err := f.svc.Create(ctx, f.token(map[string]any{"actor": "dave-gh"}), in); status(err) != 409 {
+		t.Fatalf("an apply of another plan than the stored one: %v", err)
+	}
+}
+
+func TestRequireLockNoted(t *testing.T) {
+	old, _ := ParsePolicy([]byte(strings.Replace(testPolicy, "approvals_risky: 1", "approvals_risky: 1\n    require_lock: true", 1)))
+	next, _ := ParsePolicy([]byte(testPolicy))
+	ns := policyNotes(old, next)
+	if len(ns) != 1 || !ns[0].Weakens || !strings.Contains(ns[0].Text, "require_lock true → false") {
+		t.Fatalf("%+v", ns)
+	}
+}
