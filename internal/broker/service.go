@@ -122,10 +122,40 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	}
 	s.Log.Info("request created", "event", "request.created", "request", r.ID, "target", t.Name, "phase", r.Phase,
 		"repository", r.Repository(), "run", r.Run["run_id"], "actor", r.Actor(), "permissions", len(r.Permissions), "risky", r.Risky)
+	if s.autoGrantable(t, r) {
+		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "plan_reads: auto", At: now}, true, r.Hash)
+		if err != nil {
+			return nil, "", err
+		}
+		return granted, poll, nil
+	}
 	if s.Notify != nil {
 		s.Notify(ctx, r, s.announce(r))
 	}
 	return r, poll, nil
+}
+
+// autoGrantable: a plan-phase request of a target with plan_reads: auto, that only reads and
+// asks for nothing risky.
+func (s *Service) autoGrantable(t *Target, r *Request) bool {
+	if r.Phase != PhasePlan || t.PlanReads != "auto" {
+		return false
+	}
+	// The target's extra permissions (state backend) are configured by the broker's owner and
+	// count as approved; everything derived from the configuration must be a plain read.
+	extra := map[string]bool{}
+	for _, p := range t.Extra {
+		extra[p] = true
+	}
+	for _, p := range r.Permissions {
+		if extra[p] {
+			continue
+		}
+		if !derive.IsReadPermission(t.Platform, p) || risk.Classify(t.Platform, p) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // derive computes the report for the request's phase.
@@ -203,15 +233,6 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 		if platform != t.Platform {
 			r.Elsewhere[platform] = len(list)
 		}
-	}
-	if r.Phase == PhasePlan {
-		var reads []string
-		for _, p := range perms {
-			if derive.IsReadPermission(t.Platform, p) {
-				reads = append(reads, p)
-			}
-		}
-		perms = reads
 	}
 	r.Extra = append([]string{}, t.Extra...)
 	perms = append(perms, t.Extra...)
@@ -388,7 +409,8 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		if hash != r.Hash {
 			return refuse(409, "the request changed since the page was loaded; reload it")
 		}
-		if !t.MayApprove(d.Approver) {
+		auto := d.Approver == "policy" && s.autoGrantable(t, r)
+		if !auto && !t.MayApprove(d.Approver) {
 			return refuse(403, "%s may not decide on target %s", d.Approver, t.Name)
 		}
 		if !approve {
@@ -404,7 +426,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		}
 		r.Approvals = append(r.Approvals, d)
 		r.event(now, d.Approver+" approved with "+d.Method)
-		if len(r.Approvals) >= r.Needed {
+		if len(r.Approvals) >= r.Needed || auto {
 			r.Status = StatusGranting
 			grantNow = true
 		}

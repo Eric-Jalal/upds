@@ -367,3 +367,31 @@ func contains(list []string, s string) bool {
 	}
 	return false
 }
+
+func TestPlanReadsAuto(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "distinct_approver: true", "distinct_approver: true\n    plan_reads: auto", 1))
+	ctx := context.Background()
+	r, _, err := f.svc.Create(ctx, f.token(nil), CreateInput{Target: "prod", Phase: PhasePlan, Types: []string{"google_pubsub_topic", "google_storage_bucket"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != StatusGranted || r.Approvals[0].Approver != "policy" || len(f.notes) != 0 {
+		t.Fatalf("plan reads not granted automatically: %s %+v notes=%v", r.Status, r.Approvals, f.notes)
+	}
+	// Reading secret values is risky: a person decides.
+	r, _, err = f.svc.Create(ctx, f.token(map[string]any{"run_id": "8"}), CreateInput{Target: "prod", Phase: PhasePlan, Types: []string{"google_secret_manager_secret_version"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != StatusPending {
+		t.Fatalf("secret reads granted without a person: %+v", r.Permissions)
+	}
+	// The apply never goes without a person.
+	r, _, err = f.svc.Create(ctx, f.token(map[string]any{"run_id": "9"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil || r.Status != StatusPending {
+		t.Fatalf("%v %s", err, r.Status)
+	}
+	if _, err := ParseConfig([]byte(strings.ReplaceAll(strings.Replace(testConfig, "- name: bob", "- name: policy", 1), "ISSUER", "https://i.example"))); err == nil {
+		t.Fatal("approver named policy accepted")
+	}
+}

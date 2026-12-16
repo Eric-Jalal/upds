@@ -101,6 +101,10 @@ type Target struct {
 	FailClosed bool `yaml:"fail_closed"`
 	// Tool is terraform or opentofu.
 	Tool string `yaml:"tool"`
+	// PlanReads is "approve" (default): a plan-phase request waits for a person like any other,
+	// or "auto": it is granted at once when every permission only reads and none is risky
+	// (reading secrets is risky), so a deploy needs one approval, for the apply.
+	PlanReads string `yaml:"plan_reads"`
 }
 
 // GCPTarget grants through a project-level custom role bound with an expiry condition.
@@ -192,6 +196,9 @@ func (c *Config) check() error {
 		}
 		if approvers[a.Name] {
 			return fmt.Errorf("approver %q listed twice", a.Name)
+		}
+		if a.Name == "policy" {
+			return fmt.Errorf("approver name %q is reserved for automatic plan_reads grants", a.Name)
 		}
 		approvers[a.Name] = true
 	}
@@ -288,6 +295,13 @@ func (t *Target) check(approvers map[string]bool) error {
 	}
 	if t.Tool == "" {
 		t.Tool = "terraform"
+	}
+	switch t.PlanReads {
+	case "":
+		t.PlanReads = "approve"
+	case "approve", "auto":
+	default:
+		return fmt.Errorf("plan_reads %q: approve or auto", t.PlanReads)
 	}
 	if t.Tool != "terraform" && t.Tool != "opentofu" {
 		return fmt.Errorf("tool %q: want terraform or opentofu", t.Tool)
