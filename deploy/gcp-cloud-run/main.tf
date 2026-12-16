@@ -26,36 +26,54 @@ variable "github_repository" {
   type        = string
 }
 variable "targets" {
-  description = "Target names the broker grants for; each gets a custom role upds_<name>"
+  description = "Target names the broker grants for; each gets custom roles upds_<name>, upds_<name>_1, ..."
   type        = list(string)
   default     = ["prod"]
 }
-
-locals {
-  roles = [for t in var.targets : "projects/${var.project}/roles/upds_${replace(t, "-", "_")}"]
+variable "slots" {
+  description = "Grant slots per target (the broker config's slots): runs that may hold a grant at once"
+  type        = number
+  default     = 3
+}
+variable "deploy_workflow" {
+  description = "The workflow file that deploys; no other workflow can become the apply identity"
+  type        = string
+  default     = ".github/workflows/deploy.yml"
+}
+variable "deploy_ref" {
+  description = "The branch the deploy workflow runs on"
+  type        = string
+  default     = "refs/heads/main"
 }
 
-# The broker: the only identity that may grant, and only the upds roles.
+locals {
+  # Every grant slot's role: upds_<target> for slot 0, upds_<target>_<n> for the others.
+  roles = flatten([for t in var.targets : [
+    for n in range(var.slots) : "projects/${var.project}/roles/upds_${replace(t, "-", "_")}${n == 0 ? "" : "_${n}"}"
+  ]])
+  workflow_ref = "${var.github_repository}/${var.deploy_workflow}@${var.deploy_ref}"
+}
+
+# The broker: the only identity that may grant, and only the upds roles. Both roles are
+# predefined, so the broker cannot add permissions to its own roles. Role Administrator lets it
+# write the upds custom roles; Google Cloud cannot limit that to some custom roles, so keep the
+# custom roles other identities use at organization level or in another project (the broker logs
+# a warning at start for every other custom role it finds here).
 resource "google_service_account" "broker" {
   project      = var.project
   account_id   = "upds-broker"
   display_name = "upds approval broker"
 }
 
-resource "google_project_iam_custom_role" "granter" {
-  project     = var.project
-  role_id     = "upds_granter"
-  title       = "upds broker: grant the upds roles"
-  description = "Edit the upds custom roles and bind them; the binding is limited to those roles by a condition."
-  permissions = [
-    "iam.roles.get", "iam.roles.create", "iam.roles.update", "iam.roles.undelete",
-    "resourcemanager.projects.getIamPolicy", "resourcemanager.projects.setIamPolicy",
-  ]
+resource "google_project_iam_member" "broker_roles" {
+  project = var.project
+  role    = "roles/iam.roleAdmin"
+  member  = google_service_account.broker.member
 }
 
 resource "google_project_iam_member" "broker_grants" {
   project = var.project
-  role    = google_project_iam_custom_role.granter.id
+  role    = "roles/resourcemanager.projectIamAdmin"
   member  = google_service_account.broker.member
   condition {
     title       = "only the upds roles"
@@ -182,11 +200,14 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   workload_identity_pool_id          = google_iam_workload_identity_pool.ci.workload_identity_pool_id
   workload_identity_pool_provider_id = "github"
   attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.repository" = "assertion.repository"
-    "attribute.run_id"     = "assertion.run_id"
+    "google.subject"         = "assertion.sub"
+    "attribute.repository"   = "assertion.repository"
+    "attribute.workflow_ref" = "assertion.workflow_ref"
+    "attribute.run_id"       = "assertion.run_id"
   }
-  attribute_condition = "assertion.repository == '${var.github_repository}'"
+  # Only the deploy workflow on the deploy branch gets a token here at all: another workflow or
+  # branch of the repository cannot use a grant made for an approved run.
+  attribute_condition = "assertion.repository == '${var.github_repository}' && assertion.workflow_ref == '${local.workflow_ref}'"
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
   }

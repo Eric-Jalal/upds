@@ -22,6 +22,7 @@ targets:
     claims:
       repository: acme/infra
       ref: refs/heads/main
+      workflow_ref: acme/infra/.github/workflows/deploy.yml@refs/heads/main
     ttl: 30m
     max_ttl: 1h
     # The state bucket is read and written by every apply.

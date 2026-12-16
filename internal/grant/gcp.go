@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -520,4 +521,35 @@ func without(v any, member string) []any {
 		}
 	}
 	return out
+}
+
+// CustomRoles lists the names of the project's custom roles (not deleted ones).
+func (g *GCP) CustomRoles(ctx context.Context, project string) ([]string, error) {
+	if !projectPattern.MatchString(project) {
+		return nil, fmt.Errorf("project %q is not a Google Cloud project id", project)
+	}
+	var names []string
+	token := ""
+	for {
+		var page struct {
+			Roles []struct {
+				Name string `json:"name"`
+			} `json:"roles"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		u := g.IAMBase + "projects/" + project + "/roles?pageSize=1000"
+		if token != "" {
+			u += "&pageToken=" + url.QueryEscape(token)
+		}
+		if _, err := g.call(ctx, http.MethodGet, u, nil, &page); err != nil {
+			return nil, err
+		}
+		for _, r := range page.Roles {
+			names = append(names, r.Name)
+		}
+		if page.NextPageToken == "" {
+			return names, nil
+		}
+		token = page.NextPageToken
+	}
 }

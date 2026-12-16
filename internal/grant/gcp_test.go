@@ -297,3 +297,20 @@ func TestDefaultRoleID(t *testing.T) {
 		t.Errorf("principal role ids %s %s", a, b)
 	}
 }
+
+func TestCustomRoles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pageToken") == "" {
+			io.WriteString(w, `{"roles":[{"name":"projects/proj-one/roles/upds_prod"}],"nextPageToken":"x"}`)
+			return
+		}
+		io.WriteString(w, `{"roles":[{"name":"projects/proj-one/roles/deployer"}]}`)
+	}))
+	defer srv.Close()
+	g := NewGCP(srv.Client())
+	g.IAMBase = srv.URL + "/v1/"
+	names, err := g.CustomRoles(context.Background(), "proj-one")
+	if err != nil || len(names) != 2 || names[1] != "projects/proj-one/roles/deployer" {
+		t.Fatalf("%v %v", names, err)
+	}
+}

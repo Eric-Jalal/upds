@@ -192,6 +192,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	warnCustomRoles(ctx, cfg, svc, log)
 	go func() {
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
@@ -220,6 +221,38 @@ func serve(args []string) error {
 	shut, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return hs.Shutdown(shut)
+}
+
+// warnCustomRoles logs every custom role of a target project that is not a upds role: the broker
+// can write custom roles (Google Cloud cannot limit that to some of them), so those roles are
+// within its reach.
+func warnCustomRoles(ctx context.Context, cfg *broker.Config, svc *broker.Service, log *slog.Logger) {
+	g, ok := svc.Granter.(broker.CloudGranter)
+	if !ok || g.GCP == nil {
+		return
+	}
+	seen := map[string]bool{}
+	for _, t := range cfg.Targets {
+		if t.GCP == nil || seen[t.GCP.Project] {
+			continue
+		}
+		seen[t.GCP.Project] = true
+		names, err := g.GCP.CustomRoles(ctx, t.GCP.Project)
+		if err != nil {
+			log.Warn("could not list custom roles", "event", "broker.custom_roles", "project", t.GCP.Project, "error", err.Error())
+			continue
+		}
+		var others []string
+		for _, n := range names {
+			if !strings.HasPrefix(n, "projects/"+t.GCP.Project+"/roles/upds_") {
+				others = append(others, n)
+			}
+		}
+		if len(others) > 0 {
+			log.Warn("the broker can edit these custom roles; move them to organization level or another project",
+				"event", "broker.custom_roles", "project", t.GCP.Project, "roles", others)
+		}
+	}
 }
 
 func enrollLink(args []string) error {
