@@ -339,7 +339,7 @@ func TestLockCommands(t *testing.T) {
 	if out, err := run("take", "--pr", "7", "--head", head); err != nil || !strings.Contains(out, "held for pull request #7") {
 		t.Fatalf("take: %v %s", err, out)
 	}
-	if out, err := run("plan", "--pr", "7", "--head", head, "--plan-file", plan); err != nil || !strings.Contains(out, "keeps the plan") {
+	if out, err := run("plan", "--pr", "7", "--head", head, "--plan-file", plan, "--plan-json", "../../examples/gcp-app/plan-create.json"); err != nil || !strings.Contains(out, "keeps the plan") {
 		t.Fatalf("plan: %v %s", err, out)
 	}
 	// The plan comes back as it went in; another pull request gets nothing.

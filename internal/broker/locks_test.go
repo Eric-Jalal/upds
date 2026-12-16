@@ -2,6 +2,8 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -108,15 +110,19 @@ func TestStoredPlans(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	tok := f.token(nil)
 	plan := []byte("a saved plan with a secret")
-	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, plan); status(err) != 409 {
+	planJSON, err := os.ReadFile("../../examples/gcp-app/plan-create.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, plan, planJSON); status(err) != 409 {
 		t.Fatalf("a plan without the lock: %v", err)
 	}
 	f.svc.TakeLock(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head})
-	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: strings.Repeat("c", 40)}, plan); status(err) != 409 {
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: strings.Repeat("c", 40)}, plan, planJSON); status(err) != 409 {
 		t.Fatalf("a plan of another head: %v", err)
 	}
-	l, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, plan)
-	if err != nil || len(l.PlanSHA256) != 64 {
+	l, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, plan, planJSON)
+	if err != nil || len(l.PlanSHA256) != 64 || l.PlanPermissionCount == 0 {
 		t.Fatalf("%v %+v", err, l)
 	}
 	got, sum, err := f.svc.FetchPlan(ctx, keys, tok, "prod", 7)
@@ -132,16 +138,16 @@ func TestStoredPlans(t *testing.T) {
 	}
 	// The same run cannot keep a second plan (code of the pull request could swap the one shown),
 	// nor can a run that did not take the lock.
-	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("swapped")); status(err) != 409 || !strings.Contains(err.Error(), "already") {
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("swapped"), planJSON); status(err) != 409 || !strings.Contains(err.Error(), "already") {
 		t.Fatalf("second plan of a run: %v", err)
 	}
 	other778 := f.token(map[string]any{"run_id": "778"})
-	if _, err := f.svc.StorePlan(ctx, keys, other778, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("swapped")); status(err) != 409 || !strings.Contains(err.Error(), "only the run that took the lock") {
+	if _, err := f.svc.StorePlan(ctx, keys, other778, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("swapped"), planJSON); status(err) != 409 || !strings.Contains(err.Error(), "only the run that took the lock") {
 		t.Fatalf("a run that did not take the lock: %v", err)
 	}
 	// A new /upds plan (a new run takes the lock) replaces the plan, whose stored copy goes.
 	f.svc.TakeLock(ctx, other778, "prod", LockInput{PR: 7, HeadSHA: head})
-	l2, _ := f.svc.StorePlan(ctx, keys, other778, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("plan two"))
+	l2, _ := f.svc.StorePlan(ctx, keys, other778, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("plan two"), planJSON)
 	if names, _ := f.svc.Store.List(ctx, "plans/"); len(names) != 1 || !strings.Contains(names[0], l2.PlanSHA256) {
 		t.Fatalf("stored plans: %v", names)
 	}
@@ -191,5 +197,44 @@ func TestRequireLockAtDecision(t *testing.T) {
 	r, _, err = plain.svc.Create(ctx, plain.token(map[string]any{"actor": "dave-gh"}), in)
 	if err != nil || r.PR != 0 {
 		t.Fatalf("unchecked pull request kept: %v %d", err, r.PR)
+	}
+}
+
+// Review finding: the apply must need exactly the permissions the broker derived from the plan
+// /upds plan kept, whatever plan JSON the apply's job makes; and a run keeps a plan once, even
+// across a release and a new take.
+func TestKeptPlanBindsPermissions(t *testing.T) {
+	f := lockFixture(t)
+	ctx := context.Background()
+	keys, _ := NewKeys("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	head := strings.Repeat("a", 40)
+	tok := f.token(map[string]any{"actor": "dave-gh"})
+	full, _ := os.ReadFile("../../examples/gcp-app/plan-create.json")
+	var doc map[string]any
+	json.Unmarshal(full, &doc)
+	changes := doc["resource_changes"].([]any)
+	doc["resource_changes"] = changes[:1]
+	smaller, _ := json.Marshal(doc)
+
+	f.svc.TakeLock(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head})
+	plan := []byte("the saved plan")
+	l, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, plan, smaller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The apply's job sends the kept plan's digest with a plan JSON that needs more.
+	in := CreateInput{Target: "prod", Phase: PhaseApply, Plan: full, PlanSHA256: l.PlanSHA256, PR: 7}
+	if _, _, err := f.svc.Create(ctx, tok, in); status(err) != 409 || !strings.Contains(err.Error(), "not the") {
+		t.Fatalf("inflated apply: %v", err)
+	}
+	in.Plan = smaller
+	if r, _, err := f.svc.Create(ctx, tok, in); err != nil || len(r.Permissions) != l.PlanPermissionCount {
+		t.Fatalf("the kept plan's permissions: %v", err)
+	}
+	// A release and a new take by the same run do not let it keep a second plan.
+	f.svc.ReleaseLock(ctx, tok, "prod", LockInput{PR: 7})
+	f.svc.TakeLock(ctx, tok, "prod", LockInput{PR: 7, HeadSHA: head})
+	if _, err := f.svc.StorePlan(ctx, keys, tok, "prod", LockInput{PR: 7, HeadSHA: head}, []byte("swapped"), full); status(err) != 409 {
+		t.Fatalf("second plan after a new take: %v", err)
 	}
 }

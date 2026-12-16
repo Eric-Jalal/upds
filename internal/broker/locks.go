@@ -25,12 +25,16 @@ type Lock struct {
 	// Run is the run that took the lock (from its token): only it may keep a plan in it, once.
 	Run string `json:"run,omitempty"`
 	// PlanSHA256 and PlanRun: the saved plan /upds plan made, and the run that made it.
-	PlanSHA256 string    `json:"plan_sha256,omitempty"`
-	PlanRun    string    `json:"plan_run,omitempty"`
-	By         string    `json:"by,omitempty"`
-	Created    time.Time `json:"created"`
-	Updated    time.Time `json:"updated"`
-	Expires    time.Time `json:"expires"`
+	// PlanPermissions is the digest of the permissions the broker derived from it (and
+	// PlanPermissionCount their number): an apply must need exactly those.
+	PlanSHA256          string    `json:"plan_sha256,omitempty"`
+	PlanRun             string    `json:"plan_run,omitempty"`
+	PlanPermissions     string    `json:"plan_permissions,omitempty"`
+	PlanPermissionCount int       `json:"plan_permission_count,omitempty"`
+	By                  string    `json:"by,omitempty"`
+	Created             time.Time `json:"created"`
+	Updated             time.Time `json:"updated"`
+	Expires             time.Time `json:"expires"`
 }
 
 // LockTTL is how long a lock lasts without a new plan.
@@ -58,6 +62,10 @@ type LockInput struct {
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
 	// Force releases a lock another pull request holds.
 	Force bool `json:"force,omitempty"`
+	// perms and permCount: the permissions the broker derived from the plan (never from the
+	// caller).
+	perms     string
+	permCount int
 }
 
 // lockCaller verifies the pipeline's token and that it may act on the target, as for a request.
@@ -200,6 +208,7 @@ func (s *Service) RecordPlan(ctx context.Context, token, target string, in LockI
 		}
 		old = l.PlanSHA256
 		l.PlanSHA256, l.PlanRun, l.By = in.PlanSHA256, runOf(run), run["actor"]
+		l.PlanPermissions, l.PlanPermissionCount = in.perms, in.permCount
 		return nil
 	})
 	if err == nil && old != in.PlanSHA256 {
@@ -209,11 +218,32 @@ func (s *Service) RecordPlan(ctx context.Context, token, target string, in LockI
 }
 
 // StorePlan keeps the saved plan /upds plan made, sealed, and records it in the lock of the pull
-// request that holds the target at that head. The broker computes the plan's SHA-256 itself.
-func (s *Service) StorePlan(ctx context.Context, keys *Keys, token, target string, in LockInput, plan []byte) (*Lock, error) {
+// request that holds the target at that head. The broker computes the plan's SHA-256 itself, and
+// derives from the plan's JSON the permissions an apply of it needs: an apply must need exactly
+// those. A run keeps a plan for a target once, ever (a marker no lock operation resets), so code
+// of the pull request cannot replace the plan after it was shown.
+func (s *Service) StorePlan(ctx context.Context, keys *Keys, token, target string, in LockInput, plan, planJSON []byte) (*Lock, error) {
 	sum := sha256.Sum256(plan)
 	in.PlanSHA256 = hex.EncodeToString(sum[:])
 	if err := s.MayStorePlan(ctx, token, target, in); err != nil {
+		return nil, err
+	}
+	run, t, err := s.lockCaller(ctx, token, target)
+	if err != nil {
+		return nil, err
+	}
+	probe := &Request{Run: run, TTL: int64(time.Duration(t.TTL) / time.Second)}
+	rep, err := s.derive(t, CreateInput{Phase: PhaseApply, Plan: planJSON, PlanSHA256: in.PlanSHA256}, probe)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.fill(t, probe, rep); err != nil {
+		return nil, err
+	}
+	in.perms, in.permCount = permissionsDigest(probe.Permissions), len(probe.Permissions)
+	if _, err := s.Store.Put(ctx, "runs/plan-"+target+"-"+runOf(run)+".json", []byte("{}"), ""); errors.Is(err, ErrConflict) {
+		return nil, refuse(409, "this run has kept a plan already; a second one is refused (run /upds plan again)")
+	} else if err != nil {
 		return nil, err
 	}
 	sealed, err := keys.SealBytes(plan, "plan:"+target+":"+in.PlanSHA256)
@@ -335,27 +365,44 @@ func (s *Service) ReleaseLock(ctx context.Context, token, target string, in Lock
 	return ErrConflict
 }
 
+// permissionsDigest is the digest of a sorted permission list.
+func permissionsDigest(perms []string) string { return digest(strings.Join(perms, "\n")) }
+
 // checkLock binds a request of a target with require_lock to its lock: held by the request's
-// pull request, and for an apply, with the plan /upds plan recorded.
-func (s *Service) checkLock(ctx context.Context, t *Target, run map[string]string, in CreateInput) error {
+// pull request, and for an apply, with the plan /upds plan recorded. It returns the lock (nil
+// without require_lock).
+func (s *Service) checkLock(ctx context.Context, t *Target, run map[string]string, in CreateInput) (*Lock, error) {
 	if !t.RequireLock {
-		return nil
+		return nil, nil
 	}
 	l, _, err := s.lock(ctx, t.Name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch {
 	case in.PR <= 0:
-		return refuse(409, "target %s takes requests only from /upds plan and /upds apply on a pull request (require_lock): name the pull request", t.Name)
+		return nil, refuse(409, "target %s takes requests only from /upds plan and /upds apply on a pull request (require_lock): name the pull request", t.Name)
 	case l == nil:
-		return refuse(409, "target %s is not locked for pull request #%d: run /upds plan first", t.Name, in.PR)
+		return nil, refuse(409, "target %s is not locked for pull request #%d: run /upds plan first", t.Name, in.PR)
 	case l.PR != in.PR || l.Repo != run["repository"]:
-		return refuse(409, "target %s is held by pull request #%d of %s", t.Name, l.PR, l.Repo)
+		return nil, refuse(409, "target %s is held by pull request #%d of %s", t.Name, l.PR, l.Repo)
 	case in.Phase == PhaseApply || in.Phase == "":
 		if l.PlanSHA256 == "" || l.PlanSHA256 != in.PlanSHA256 {
-			return refuse(409, "the plan is not the one /upds plan recorded for pull request #%d: run /upds plan again", in.PR)
+			return nil, refuse(409, "the plan is not the one /upds plan recorded for pull request #%d: run /upds plan again", in.PR)
 		}
+	}
+	return l, nil
+}
+
+// samePermissions refuses an apply whose permissions are not exactly those the broker derived
+// from the plan /upds plan kept: the plan JSON is made again in the apply's job, by code of the
+// pull request, and must not ask for more (or other) than what was shown.
+func samePermissions(l *Lock, r *Request) error {
+	if l == nil || r.Phase != PhaseApply || l.PlanPermissions == "" {
+		return nil
+	}
+	if permissionsDigest(r.Permissions) != l.PlanPermissions {
+		return refuse(409, "this apply needs %d permissions, not the %d of the plan /upds plan kept: run /upds plan again", len(r.Permissions), l.PlanPermissionCount)
 	}
 	return nil
 }

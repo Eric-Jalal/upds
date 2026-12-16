@@ -117,7 +117,8 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		s.Log.Warn("request refused", "event", "request.refused", "target", t.Name, "reason", why, "sub", run["sub"])
 		return nil, "", refuse(403, "this pipeline may not ask for target %q: %s", t.Name, why)
 	}
-	if err := s.checkLock(ctx, t, run, in); err != nil {
+	held, err := s.checkLock(ctx, t, run, in)
+	if err != nil {
 		return nil, "", err
 	}
 	ttl := time.Duration(t.TTL)
@@ -140,6 +141,9 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		return nil, "", err
 	}
 	if err := s.fill(t, r, rep); err != nil {
+		return nil, "", err
+	}
+	if err := samePermissions(held, r); err != nil {
 		return nil, "", err
 	}
 	poll := newToken(32)

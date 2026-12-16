@@ -42,6 +42,8 @@ env:
   # the same review is needed before /upds plan runs the pull request's code at all.
   REQUIRE_REVIEW: "true"
   REVIEW_BEFORE_PLAN: "false"
+  # The upds the jobs run: pin it to a release tag or a full commit SHA, as actions are pinned.
+  UPDS_VERSION: main
 
 jobs:
   command:
@@ -65,11 +67,13 @@ jobs:
         run: |
           set -euo pipefail
           say() { gh pr comment "$PR" --body "upds: $1"; }
-          writer() { case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$1/permission" --jq .permission)" in admin|maintain|write) return 0;; esac; return 1; }
+          # .permission is admin, write, read or none (maintain and custom roles map onto them);
+          # .role_name names the role itself (admin, maintain, write, triage, read or custom).
+          writer() { case "$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$1/permission" --jq .permission)" in admin|write) return 0;; esac; return 1; }
           read -r _ cmd arg _ <<< "$(printf '%s\n' "$BODY" | tr -d '\r' | head -n 1)" || true
           case "${cmd:-}" in plan|apply|unlock) ;; *) say "unknown command; use /upds plan, /upds apply or /upds unlock."; exit 1;; esac
-          perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
-          case "$perm" in admin|maintain|write) ;; *) say "$ACTOR needs write access to run /upds $cmd."; exit 1;; esac
+          role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .role_name)
+          writer "$ACTOR" || { say "$ACTOR needs write access to run /upds $cmd."; exit 1; }
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
           if [ "$(jq -r .head.repo.full_name <<< "$pr")" != "$GITHUB_REPOSITORY" ]; then
             say "pull requests from forks are not planned or applied here."; exit 1
@@ -80,9 +84,12 @@ jobs:
           head=$(jq -r .head.sha <<< "$pr")
           author=$(jq -r .user.login <<< "$pr")
           if { [ "$cmd" = apply ] && [ "$REQUIRE_REVIEW" = true ]; } || { [ "$cmd" = plan ] && [ "$REVIEW_BEFORE_PLAN" = true ]; }; then
+            # Each reviewer's latest verdict on this commit counts (an approval later withdrawn
+            # with "request changes", or dismissed, does not).
             reviewed=false
             for who in $(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
-                --jq ".[] | select(.state == \"APPROVED\" and .commit_id == \"$head\" and .user.login != \"$author\") | .user.login" | sort -u); do
+                --jq ".[] | select(.commit_id == \"$head\" and .user.login != \"$author\" and (.state == \"APPROVED\" or .state == \"CHANGES_REQUESTED\" or .state == \"DISMISSED\")) | {who: .user.login, state, at: .submitted_at}" \
+                | jq -rs 'group_by(.who) | map(max_by(.at)) | .[] | select(.state == "APPROVED") | .who'); do
               if writer "$who"; then reviewed=true; break; fi
             done
             if [ "$reviewed" != true ]; then
@@ -91,7 +98,7 @@ jobs:
           fi
           force=false
           if [ "$cmd" = unlock ] && [ "${arg:-}" = force ]; then
-            case "$perm" in admin|maintain) force=true;; *) say "only maintainers can force an unlock."; exit 1;; esac
+            case "$role" in admin|maintain) force=true;; *) say "only maintainers can force an unlock."; exit 1;; esac
           fi
           {
             echo "cmd=$cmd"
@@ -103,7 +110,7 @@ jobs:
         with:
           go-version: stable
       - name: Set up upds
-        run: go install github.com/Eric-Jalal/upds/cmd/upds@main
+        run: go install "github.com/Eric-Jalal/upds/cmd/upds@$UPDS_VERSION"
 
       - name: /upds unlock
         if: steps.check.outputs.cmd == 'unlock'
@@ -145,7 +152,7 @@ jobs:
           terraform plan -input=false -no-color -out tf.plan | tee plan.txt
           terraform show -json tf.plan > plan.json
           # Kept once, by this run only: the digest the broker computed is what the comment shows.
-          upds lock plan --pr "$PR" --head "$HEAD" --plan-file tf.plan | tee kept.txt
+          upds lock plan --pr "$PR" --head "$HEAD" --plan-file tf.plan --plan-json plan.json | tee kept.txt
       - name: Comment the plan
         if: steps.check.outputs.cmd == 'plan'
         env:
@@ -189,7 +196,14 @@ jobs:
           [ "$lock" != null ] || say "no plan for this pull request: comment /upds plan first."
           [ "$(jq -r .pr <<< "$lock")" = "$PR" ] || say "target \`$UPDS_TARGET\` is held by #$(jq -r .pr <<< "$lock")."
           [ "$(jq -r .head_sha <<< "$lock")" = "$HEAD" ] || say "new commits since the plan: comment /upds plan again."
-          [ -n "$(jq -r '.plan_sha256 // empty' <<< "$lock")" ] || say "no plan recorded: comment /upds plan again."
+          kept=$(jq -r '.plan_sha256 // empty' <<< "$lock")
+          [ -n "$kept" ] || say "no plan recorded: comment /upds plan again."
+          # The kept plan must be the one this workflow's plan comment showed (only this workflow
+          # posts as github-actions; the pull request's code never holds the GitHub token).
+          shown=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
+            | grep -o 'keeps the plan [0-9a-f]\{64\}' | tail -n 1 | awk '{print $4}')
+          [ "$shown" = "$kept" ] || say "the kept plan is not the one the last plan comment shows: comment /upds plan again."
       - name: /upds apply
         if: steps.check.outputs.cmd == 'apply'
         run: |
@@ -233,5 +247,5 @@ jobs:
         env:
           PR: ${{ github.event.pull_request.number }}
         run: |
-          go install github.com/Eric-Jalal/upds/cmd/upds@main
+          go install "github.com/Eric-Jalal/upds/cmd/upds@$UPDS_VERSION"
           upds lock release --pr "$PR" || echo "the target was held by another pull request, or nobody"

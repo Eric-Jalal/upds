@@ -293,11 +293,13 @@ func (s *Server) apiLock(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"target": target, "lock": l})
 }
 
-// maxPlanFile bounds a saved plan kept at the broker (Cloud Run takes requests up to 32 MiB).
-const maxPlanFile = 30 << 20
+// maxPlanFile bounds a request that keeps a saved plan (Cloud Run takes requests up to 32 MiB):
+// the plan, base64, and its JSON.
+const maxPlanFile = 31 << 20
 
-// apiPlanFile keeps the saved plan /upds plan made (POST, the body is the plan file, with pr,
-// head_sha and run_id in the query) and gives it back to /upds apply (GET, with pr).
+// apiPlanFile keeps the saved plan /upds plan made (POST, a JSON body {plan: base64 of the plan
+// file, plan_json: the plan as JSON}, with pr and head_sha in the query) and gives it back to
+// /upds apply (GET, with pr).
 func (s *Server) apiPlanFile(w http.ResponseWriter, r *http.Request) {
 	tok := bearer(r)
 	if tok == "" {
@@ -325,12 +327,21 @@ func (s *Server) apiPlanFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	plan, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPlanFile))
-	if err != nil {
-		writeError(w, refuse(413, "the plan is larger than %d MiB", maxPlanFile>>20))
+	var body struct {
+		Plan     []byte          `json:"plan"`
+		PlanJSON json.RawMessage `json:"plan_json"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPlanFile))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeError(w, refuse(400, "request body (up to %d MiB): %v", maxPlanFile>>20, err))
 		return
 	}
-	l, err := s.Svc.StorePlan(ctx, s.Keys, tok, target, in, plan)
+	if len(body.Plan) == 0 || len(body.PlanJSON) == 0 {
+		writeError(w, refuse(400, "want {plan, plan_json}"))
+		return
+	}
+	l, err := s.Svc.StorePlan(ctx, s.Keys, tok, target, in, body.Plan, body.PlanJSON)
 	if err != nil {
 		s.logError(r, err)
 		writeError(w, err)

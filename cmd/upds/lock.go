@@ -14,6 +14,9 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/Eric-Jalal/upds/internal/redact"
 )
 
 const lockUsage = `upds lock: hold a broker target for a pull request (the /upds comment flow)
@@ -38,6 +41,7 @@ func cmdLock(args []string, stdout io.Writer) error {
 	pr := fs.Int("pr", 0, "the pull request's number")
 	head := fs.String("head", "", "the pull request's head commit (full SHA)")
 	planFile := fs.String("plan-file", "", "the saved plan (tf.plan)")
+	planJSON := fs.String("plan-json", "", "the saved plan as JSON (terraform show -json tf.plan): the broker derives the permissions an apply of it may need")
 	force := fs.Bool("force", false, "release a lock another pull request holds")
 	out := fs.String("o", "tf.plan", "fetch: where to write the plan")
 	audience := fs.String("audience", "", "OIDC token audience (default: the broker URL)")
@@ -57,7 +61,7 @@ func cmdLock(args []string, stdout io.Writer) error {
 	switch sub {
 	case "take":
 	case "plan", "fetch":
-		return planTransfer(sub, base, *target, *pr, *head, *planFile, *out, *audience, *tokenEnv, stdout)
+		return planTransfer(sub, base, *target, *pr, *head, *planFile, *planJSON, *out, *audience, *tokenEnv, stdout)
 	case "show":
 		method, body = http.MethodGet, nil
 	case "release":
@@ -104,7 +108,7 @@ func cmdLock(args []string, stdout io.Writer) error {
 
 // planTransfer sends the saved plan to the broker (plan) or gets it back (fetch). The broker keeps
 // it sealed: a plan holds sensitive values in the clear, so it is not left as a CI artifact.
-func planTransfer(sub, base, target string, pr int, head, file, out, audience, tokenEnv string, stdout io.Writer) error {
+func planTransfer(sub, base, target string, pr int, head, file, jsonFile, out, audience, tokenEnv string, stdout io.Writer) error {
 	if audience == "" {
 		audience = base
 	}
@@ -135,17 +139,26 @@ func planTransfer(sub, base, target string, pr int, head, file, out, audience, t
 	if err != nil {
 		return fmt.Errorf("lock plan: --plan-file: %w", err)
 	}
-	q.Set("head_sha", head)
-	resp, _, err := rawCall(ctx, http.MethodPost, u+q.Encode(), token, plan)
+	rawJSON, err := os.ReadFile(jsonFile)
+	if err != nil {
+		return fmt.Errorf("lock plan: --plan-json: %w", err)
+	}
+	reduced, err := redact.Plan(rawJSON) // sensitive values never leave the runner in it
 	if err != nil {
 		return err
 	}
+	q.Set("head_sha", head)
 	var res struct {
 		Lock struct {
-			PlanSHA256 string `json:"plan_sha256"`
+			PlanSHA256          string `json:"plan_sha256"`
+			PlanPermissionCount int    `json:"plan_permission_count"`
 		} `json:"lock"`
 	}
-	json.Unmarshal(resp, &res)
-	fmt.Fprintf(stdout, "upds: the broker keeps the plan %.12s of pull request #%d (sealed); /upds apply applies exactly it\n", res.Lock.PlanSHA256, pr)
+	body := map[string]any{"plan": plan, "plan_json": json.RawMessage(reduced)}
+	if err := callWithin(ctx, 3*time.Minute, http.MethodPost, u+q.Encode(), token, body, &res); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "upds: the broker keeps the plan %s of pull request #%d (sealed), needing %d permissions; /upds apply applies exactly it\n",
+		res.Lock.PlanSHA256, pr, res.Lock.PlanPermissionCount)
 	return nil
 }

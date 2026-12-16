@@ -78,22 +78,27 @@ a new plan.
   closing (`pull_request_target`) always run the workflow file from the default branch, and the
   token the broker sees names that workflow (`workflow_ref`). A pull request that edits the
   workflow changes nothing until it is merged.
-* **Who may run commands.** Only people with write access to the repository; only maintainers can
-  force an unlock. Pull requests from forks are refused. The comment's text is passed to the
+* **Who may run commands.** Only people with write access to the repository; only maintainers
+  and admins (by their role) can force an unlock. Pull requests from forks are refused. The comment's text is passed to the
   script through the environment, never pasted into it.
 * **Apply is of the plan that was shown.** The broker computes the saved plan's SHA-256 itself,
-  and the plan comment shows that digest. Only the run that took the lock may keep a plan in it,
-  and only once, so a second upload in the same run (a swap after the plan was shown) is refused
-  and fails the plan, which then lets the target go. `/upds apply` gets that plan back, and the
-  broker grants only an apply of that digest, for the pull request that holds the lock. An apply
-  waiting for a phone lapses if the lock is released, taken by another pull request or given a
-  new plan meanwhile. New commits after the plan need a new plan.
+  and derives from its JSON the permissions an apply of it needs; the plan comment shows the
+  digest. Only the run that took the lock may keep a plan in it, and a run keeps a plan for a
+  target once, ever, so a second upload (a swap after the plan was shown) is refused and fails
+  the plan, which then lets the target go. `/upds apply` checks that the kept plan is the one the
+  last plan comment shows, gets it back, and the broker grants only an apply of that digest, for
+  the pull request that holds the lock, needing exactly the permissions it derived when the plan
+  was kept: an apply whose plan JSON asks for more or other is refused before anyone is asked.
+  An apply waiting for a phone lapses if the lock is released, taken by another pull request or
+  given a new plan meanwhile. New commits after the plan need a new plan.
 * **Plans stay private.** A saved plan holds sensitive values in the clear. upds never leaves it
   as a CI artifact (which anyone who can read the repository could download): the broker keeps it
-  sealed with its key, gives it only to the pull request that holds the lock, and deletes it with
-  the lock (or after 30 days, by the bucket's lifecycle).
+  sealed with its key, gives it only to this workflow for the pull request that holds the lock,
+  and deletes it with the lock (or after 30 days, by the bucket's lifecycle). The JSON sent along
+  is reduced first: sensitive values never leave the runner in it.
 * **Two people.** An approving review of the latest commit by someone with write access other
-  than the author (checked through GitHub's API, so an outside account's review does not count),
+  than the author (checked through GitHub's API, so an outside account's review does not count;
+  each reviewer's latest verdict counts, so an approval withdrawn or dismissed does not),
   and an approver's passkey on top. With `distinct_approver`, the person who commented
   `/upds apply` cannot be that approver.
 
@@ -101,16 +106,19 @@ a new plan.
 modules, external data sources) on the runner, as Atlantis does on its server. While the job
 runs, that code can do what the workflow can: it runs with the run's cloud identity, and it can
 mint the run's OIDC token and act toward the broker as this workflow (take or release this
-target's lock, ask for grants). GitHub gives a job's credentials to every step of it, so this
-cannot be fenced off inside the job. What it cannot do is get anything granted without an
-approver's passkey, on a page that shows exactly what is asked and why. So:
+target's lock, ask for grants, and fetch the kept plan of the pull request that holds the lock:
+a comment's token names no pull request, so the broker cannot tell which one a run is for).
+GitHub gives a job's credentials to every step of it, so this cannot be fenced off inside the
+job. What it cannot do is get anything granted without an approver's passkey, on a page that
+shows exactly what is asked and why. So:
 
 * the review rules are the workflow's: they keep honest mistakes out, not a writer who runs
   hostile code. Set `REVIEW_BEFORE_PLAN: "true"` so no code runs before someone else has
   reviewed it;
 * the GitHub token is given only to the steps that comment, not to the steps that run Terraform;
 * keep `plan_reads: approve` for targets whose reads are sensitive, so even the plan waits for a
-  person, and keep `distinct_approver` on.
+  person, and keep `distinct_approver` on;
+* pin `UPDS_VERSION` to a release tag or a commit, as the actions are pinned.
 
 ## Limits
 
