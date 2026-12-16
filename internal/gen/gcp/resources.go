@@ -43,13 +43,15 @@ func (w *walker) extract() []*resourceOps {
 }
 
 type entry struct {
-	p    *pkg
-	decl *ast.FuncDecl
+	p        *pkg
+	decl     *ast.FuncDecl
+	funcs    map[string]entry  // functions bound to the entry's parameters (closure factories)
+	bindings map[string]string // constant strings bound to them
 }
 
 func (w *walker) extractResource(reg registration) *resourceOps {
 	r := &resourceOps{name: reg.name, kind: reg.kind, pkg: reg.pkg, actions: map[string][]request{}}
-	lit := w.resourceLiteral(reg.pkg, reg.file, reg.schema)
+	lit, scope := w.resourceLiteral(reg.pkg, reg.file, reg.schema)
 	if lit == nil {
 		r.missing = []string{"create", "read", "update", "delete"}
 		return r
@@ -64,8 +66,12 @@ func (w *walker) extractResource(reg registration) *resourceOps {
 		if !ok {
 			continue
 		}
-		for _, e := range w.entries(reg.pkg, reg.file, kv.Value) {
-			r.actions[action] = append(r.actions[action], w.requests(e.p, e.decl, "", nil)...)
+		if isNoop(kv.Value) {
+			found[action] = true // schema.Noop: the provider does nothing for this action
+			continue
+		}
+		for _, e := range w.entries(scope, kv.Value) {
+			r.actions[action] = append(r.actions[action], w.requests(e.p, e.decl, "", e.bindings, e.funcs)...)
 			found[action] = true
 		}
 	}
@@ -77,19 +83,50 @@ func (w *walker) extractResource(reg registration) *resourceOps {
 	return r
 }
 
-// resourceLiteral finds the &schema.Resource{...} a Schema: expression builds.
-func (w *walker) resourceLiteral(p *pkg, file *ast.File, e ast.Expr) *ast.CompositeLit {
-	if call, ok := e.(*ast.CallExpr); ok {
-		if d, dp := w.funcOf(p, file, call.Fun); d != nil {
-			return findResourceLiteral(d.Body, dp)
+// resourceLiteral finds the &schema.Resource{...} a Schema: expression builds, and the scope its
+// field values are evaluated in: the constructor, with the functions its call passes bound to its
+// parameters (ResourceLoggingExclusion(schema, NewProjectLoggingExclusionUpdater, ...)).
+func (w *walker) resourceLiteral(p *pkg, file *ast.File, e ast.Expr) (*ast.CompositeLit, *fn) {
+	top := &fn{w: w, p: p, decl: &ast.FuncDecl{Name: ast.NewIdent("registration")}, defs: map[string][]def{}}
+	top.p.fileOf[top.decl] = file
+	return w.literalIn(top, e, 0)
+}
+
+// literalIn follows constructor calls (ResourceLoggingFolderBucketConfig() returning
+// ResourceLoggingBucketConfig("folder", ...)) to the schema.Resource literal, binding each
+// constructor's arguments on the way.
+func (w *walker) literalIn(scope *fn, e ast.Expr, depth int) (*ast.CompositeLit, *fn) {
+	if depth > 4 {
+		return nil, scope
+	}
+	switch v := e.(type) {
+	case *ast.CallExpr:
+		ctor, ok := scope.funcValue(v.Fun)
+		if !ok || ctor.decl.Body == nil {
+			return nil, scope
+		}
+		inner := w.newFn(ctor.p, ctor.decl, "", scope.argBindings(callSite{call: v}, ctor.decl))
+		inner.funcs = scope.funcBindings(callSite{call: v}, ctor.decl)
+		if lit := findResourceLiteral(ctor.decl.Body, ctor.p); lit != nil {
+			return lit, inner
+		}
+		for _, r := range inner.returns {
+			if lit, sc := w.literalIn(inner, r.expr, depth+1); lit != nil {
+				return lit, sc
+			}
+		}
+	case *ast.UnaryExpr:
+		if cl, ok := v.X.(*ast.CompositeLit); ok && selectorString(cl.Type) == "schema.Resource" {
+			return cl, scope
 		}
 	}
-	if u, ok := e.(*ast.UnaryExpr); ok {
-		if cl, ok := u.X.(*ast.CompositeLit); ok && selectorString(cl.Type) == "schema.Resource" {
-			return cl
-		}
-	}
-	return nil
+	return nil, scope
+}
+
+// isNoop recognises schema.Noop and schema.NoopContext.
+func isNoop(e ast.Expr) bool {
+	s := selectorString(e)
+	return s == "schema.Noop" || s == "schema.NoopContext"
 }
 
 func findResourceLiteral(body *ast.BlockStmt, _ *pkg) *ast.CompositeLit {
@@ -113,22 +150,41 @@ func findResourceLiteral(body *ast.BlockStmt, _ *pkg) *ast.CompositeLit {
 	return found
 }
 
-// entries resolves the value of a Create:/Read:/... field to the functions it runs.
-func (w *walker) entries(p *pkg, file *ast.File, e ast.Expr) []entry {
+// entries resolves the value of a Create:/Read:/... field to the functions it runs: a function,
+// an inline function, or a factory call that returns a closure.
+func (w *walker) entries(scope *fn, e ast.Expr) []entry {
 	switch v := e.(type) {
 	case *ast.Ident, *ast.SelectorExpr:
-		if d, dp := w.funcOf(p, file, v); d != nil {
-			return []entry{{dp, d}}
+		if fe, ok := scope.funcValue(v); ok {
+			return []entry{fe}
 		}
 	case *ast.FuncLit:
-		return []entry{{p, &ast.FuncDecl{Name: ast.NewIdent("inline"), Type: v.Type, Body: v.Body}}}
+		return []entry{{p: scope.p, decl: &ast.FuncDecl{Name: ast.NewIdent("inline"), Type: v.Type, Body: v.Body}, funcs: scope.funcs, bindings: scope.bindings}}
 	case *ast.CallExpr:
+		if factory, ok := scope.funcValue(v.Fun); ok && factory.decl.Body != nil {
+			if closure := returnedClosure(factory.decl); closure != nil {
+				return []entry{{p: factory.p, decl: &ast.FuncDecl{Name: ast.NewIdent(factory.decl.Name.Name + "Closure"), Type: closure.Type, Body: closure.Body},
+					funcs: scope.funcBindings(callSite{call: v}, factory.decl), bindings: scope.argBindings(callSite{call: v}, factory.decl)}}
+			}
+		}
 		// Wrappers such as tpgresource.X(resourceFooCreate): follow the function arguments.
 		var out []entry
 		for _, a := range v.Args {
-			out = append(out, w.entries(p, file, a)...)
+			out = append(out, w.entries(scope, a)...)
 		}
 		return out
+	}
+	return nil
+}
+
+// returnedClosure is the function literal a factory returns.
+func returnedClosure(decl *ast.FuncDecl) *ast.FuncLit {
+	for _, s := range decl.Body.List {
+		if ret, ok := s.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+			if fl, ok := ret.Results[0].(*ast.FuncLit); ok {
+				return fl
+			}
+		}
 	}
 	return nil
 }
@@ -168,8 +224,8 @@ func (w *walker) extractIAM(reg registration) *resourceOps {
 		r.missing = []string{"create", "read", "update", "delete"}
 		return r
 	}
-	reads := w.requests(p, get, updater, nil)
-	writes := w.requests(p, set, updater, nil)
+	reads := w.requests(p, get, updater, nil, nil)
+	writes := w.requests(p, set, updater, nil, nil)
 	r.actions["read"] = reads
 	for _, a := range []string{"create", "update", "delete"} {
 		r.actions[a] = append(append([]request{}, reads...), writes...)

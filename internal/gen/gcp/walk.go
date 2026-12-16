@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"regexp"
@@ -53,11 +54,13 @@ type fn struct {
 	recvName string
 	params   []string
 	bindings map[string]string // parameter -> constant string passed by the caller
+	funcs    map[string]entry  // parameter -> function passed by the caller
 	defs     map[string][]def
 	calls    []callSite
 	waiters  []string // package types constructed here that have a QueryOp method
 	returns  []retSite
-	litDepth int // > 0 while scanning a function literal
+	litDepth int             // > 0 while scanning a function literal
+	typing   map[string]bool // variables whose type is being inferred, against x = x.Next() loops
 }
 
 // retSite is a return statement of the function itself (not of a closure inside it).
@@ -79,8 +82,8 @@ func newWalker(src *source) *walker {
 }
 
 // requests returns every request reachable from a function, with the guards on the way.
-func (w *walker) requests(p *pkg, decl *ast.FuncDecl, recvType string, bindings map[string]string) []request {
-	key := p.path + "." + recvType + "." + decl.Name.Name + "|" + bindingKey(bindings)
+func (w *walker) requests(p *pkg, decl *ast.FuncDecl, recvType string, bindings map[string]string, funcs map[string]entry) []request {
+	key := p.path + "." + recvType + "." + decl.Name.Name + "|" + bindingKey(bindings) + "|" + funcKey(funcs)
 	if r, ok := w.memo[key]; ok {
 		return r
 	}
@@ -91,6 +94,7 @@ func (w *walker) requests(p *pkg, decl *ast.FuncDecl, recvType string, bindings 
 	defer delete(w.stack, key)
 
 	f := w.newFn(p, decl, recvType, bindings)
+	f.funcs = funcs
 
 	var out []request
 	evidence := p.name + "." + qualifiedName(recvType, decl.Name.Name)
@@ -103,17 +107,17 @@ func (w *walker) requests(p *pkg, decl *ast.FuncDecl, recvType string, bindings 
 			out = append(out, request{api: ref, method: method, evidence: evidence, guards: cs.guards})
 			continue
 		}
-		callee, calleePkg, calleeRecv := w.resolveCallee(f, cs.call)
+		callee, calleePkg, calleeRecv := w.resolveCallee(f, cs)
 		if callee == nil {
 			continue
 		}
-		for _, r := range w.requests(calleePkg, callee, calleeRecv, f.argBindings(cs, callee)) {
+		for _, r := range w.requests(calleePkg, callee, calleeRecv, f.argBindings(cs, callee), f.funcBindings(cs, callee)) {
 			out = append(out, withGuards(r, cs.guards))
 		}
 	}
 	for _, t := range f.waiters {
 		if m := p.methods[t+".QueryOp"]; m != nil {
-			out = append(out, w.requests(p, m, t, nil)...)
+			out = append(out, w.requests(p, m, t, nil, nil)...)
 		}
 	}
 	w.memo[key] = out
@@ -423,7 +427,7 @@ func (f *fn) resolveCall(c *ast.CallExpr, pos token.Pos, chain []ast.Node, depth
 	}
 	// A provider helper that builds the URL: resolve what it returns, with constant arguments bound.
 	cs := callSite{call: c, chain: chain}
-	if callee, calleePkg, calleeRecv := f.w.resolveCallee(f, c); callee != nil {
+	if callee, calleePkg, calleeRecv := f.w.resolveCallee(f, cs); callee != nil {
 		return f.w.returnTemplates(calleePkg, callee, calleeRecv, f.argBindings(cs, callee), depth+1)
 	}
 	return []string{wildcard}
@@ -579,10 +583,15 @@ func (f *fn) argBindings(cs callSite, callee *ast.FuncDecl) map[string]string {
 	return b
 }
 
-// resolveCallee finds the provider function a call goes to, if it is one we follow.
-func (w *walker) resolveCallee(f *fn, c *ast.CallExpr) (*ast.FuncDecl, *pkg, string) {
-	switch v := c.Fun.(type) {
+// resolveCallee finds the provider function a call goes to, if it is one we follow: a package
+// function, a function passed in as an argument, a method of the receiver, a function of another
+// provider package, or a method of a local variable whose constructor returns a known type.
+func (w *walker) resolveCallee(f *fn, cs callSite) (*ast.FuncDecl, *pkg, string) {
+	switch v := cs.call.Fun.(type) {
 	case *ast.Ident:
+		if e, ok := f.funcs[v.Name]; ok {
+			return e.decl, e.p, ""
+		}
 		if d := f.p.funcs[v.Name]; d != nil {
 			return d, f.p, ""
 		}
@@ -601,9 +610,121 @@ func (w *walker) resolveCallee(f *fn, c *ast.CallExpr) (*ast.FuncDecl, *pkg, str
 			if d := other.funcs[v.Sel.Name]; d != nil {
 				return d, other, ""
 			}
+			return nil, nil, ""
+		}
+		if t, tp := w.varType(f, x, cs); t != "" {
+			if d := tp.methods[t+"."+v.Sel.Name]; d != nil {
+				return d, tp, t
+			}
 		}
 	}
 	return nil, nil, ""
+}
+
+// varType infers the type of a local variable from the function that produced it: updater, err :=
+// newUpdater(d, config), where newUpdater returns &ProjectExclusionUpdater{...}.
+func (w *walker) varType(f *fn, name string, cs callSite) (string, *pkg) {
+	key := fmt.Sprintf("%s@%d", name, cs.call.Pos())
+	if f.typing[key] {
+		return "", nil
+	}
+	if f.typing == nil {
+		f.typing = map[string]bool{}
+	}
+	f.typing[key] = true
+	defer delete(f.typing, key)
+	for _, d := range f.reaching(name, cs.call.Pos(), cs.chain) {
+		call, ok := d.rhs.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		callee, calleePkg, _ := w.resolveCallee(f, callSite{call: call, chain: d.chain})
+		if callee == nil || callee.Body == nil {
+			continue
+		}
+		if t := returnedType(callee); t != "" {
+			return t, calleePkg
+		}
+	}
+	return "", nil
+}
+
+// returnedType is T when a function returns &T{...} or T{...}.
+func returnedType(decl *ast.FuncDecl) string {
+	var t string
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		if t != "" {
+			return false
+		}
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		ret, ok := n.(*ast.ReturnStmt)
+		if !ok || len(ret.Results) == 0 {
+			return true
+		}
+		e := ret.Results[0]
+		if u, ok := e.(*ast.UnaryExpr); ok {
+			e = u.X
+		}
+		if cl, ok := e.(*ast.CompositeLit); ok {
+			t = identName(cl.Type)
+		}
+		return true
+	})
+	return t
+}
+
+// funcBindings passes functions given as arguments into the callee's parameters.
+func (f *fn) funcBindings(cs callSite, callee *ast.FuncDecl) map[string]entry {
+	params := paramNames(callee.Type)
+	var out map[string]entry
+	for i, a := range cs.call.Args {
+		if i >= len(params) {
+			break
+		}
+		e, ok := f.funcValue(a)
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = map[string]entry{}
+		}
+		out[params[i]] = e
+	}
+	return out
+}
+
+// funcValue resolves an expression that names a function.
+func (f *fn) funcValue(e ast.Expr) (entry, bool) {
+	switch v := e.(type) {
+	case *ast.Ident:
+		if fe, ok := f.funcs[v.Name]; ok {
+			return fe, true
+		}
+		if d := f.p.funcs[v.Name]; d != nil {
+			return entry{p: f.p, decl: d}, true
+		}
+	case *ast.SelectorExpr:
+		if other := f.otherPackage(identName(v.X)); other != nil {
+			if d := other.funcs[v.Sel.Name]; d != nil {
+				return entry{p: other, decl: d}, true
+			}
+		}
+	}
+	return entry{}, false
+}
+
+func funcKey(funcs map[string]entry) string {
+	if len(funcs) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(funcs))
+	for k, e := range funcs {
+		keys = append(keys, k+"="+e.p.path+"."+e.decl.Name.Name)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ";")
 }
 
 // ifGuards recognises the plan-time checks providers wrap optional requests in.
