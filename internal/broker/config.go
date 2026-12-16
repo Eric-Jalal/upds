@@ -30,7 +30,10 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-// Config is the broker's configuration file.
+// Config is the broker's configuration file: what is set once at deployment. Who may approve
+// and what may be granted is the Policy, written here as well (policy: file, the default; a
+// change needs a restart) or kept in the store (policy: store), where it changes while the broker
+// runs: a pipeline proposes a new version and the policy's admins approve it on their phones.
 type Config struct {
 	// PublicURL is where approvers and pipelines reach the broker. Its host is the passkey
 	// relying party: passkeys enrolled for one URL do not work on another.
@@ -38,15 +41,41 @@ type Config struct {
 	// Store: "memory", "dir:/path" (one instance) or "gs://bucket/prefix".
 	Store string `yaml:"store"`
 	// ApprovalWindow is how long a request waits for approval.
-	ApprovalWindow Duration         `yaml:"approval_window"`
-	Issuers        []IssuerConfig   `yaml:"issuers"`
-	Approvers      []ApproverConfig `yaml:"approvers"`
-	Targets        []*Target        `yaml:"targets"`
-	Notify         NotifyConfig     `yaml:"notify"`
+	ApprovalWindow Duration       `yaml:"approval_window"`
+	Issuers        []IssuerConfig `yaml:"issuers"`
+	Notify         NotifyConfig   `yaml:"notify"`
 	// Declarations beyond the built-in catalog: directories of UPDS manifests, provider bundles
 	// or provider binaries that carry their own declarations. The broker derives permissions
 	// itself and never takes them from the pipeline.
 	Declarations []string `yaml:"declarations"`
+	// PolicyIn is "file" (default: approvers and targets below) or "store".
+	PolicyIn string `yaml:"policy"`
+	Policy   `yaml:",inline"`
+}
+
+// InStore reports whether the policy lives in the store.
+func (c *Config) InStore() bool { return c.PolicyIn == "store" }
+
+// Policy is who may approve and what may be granted.
+type Policy struct {
+	Approvers []ApproverConfig `yaml:"approvers,omitempty"`
+	Targets   []*Target        `yaml:"targets,omitempty"`
+	// Admins approve changes to a policy kept in the store.
+	Admins *Admins `yaml:"admins,omitempty"`
+	// Version counts the approved changes of a policy in the store; 0 for one in the file.
+	Version int `yaml:"-"`
+}
+
+// Admins decide on changes to a policy kept in the store.
+type Admins struct {
+	// Approvers who may approve a change; empty means every approver. Each needs a login, so
+	// nobody approves a change they proposed.
+	Approvers []string `yaml:"approvers"`
+	// Approvals a change needs: default 2, or 1 when there is a single admin.
+	Approvals int `yaml:"approvals"`
+	// Proposers are the claims a pipeline's token must carry to propose a change, all of them,
+	// as path.Match patterns: for example the infrastructure repository's main branch.
+	Proposers map[string]string `yaml:"proposers"`
 }
 
 // IssuerConfig trusts one OIDC issuer for pipeline identities.
@@ -189,27 +218,66 @@ func (c *Config) check() error {
 			is.Audience = c.PublicURL
 		}
 	}
-	if len(c.Approvers) == 0 {
+	switch c.PolicyIn {
+	case "", "file":
+		c.PolicyIn = "file"
+		if err := c.Policy.check(false); err != nil {
+			return err
+		}
+	case "store":
+		if len(c.Approvers)+len(c.Targets) > 0 || c.Admins != nil {
+			return fmt.Errorf("policy: store keeps approvers, targets and admins in the store; put them in a policy file and run upds-broker policy init")
+		}
+	default:
+		return fmt.Errorf("policy %q: file or store", c.PolicyIn)
+	}
+	for _, list := range [][]string{c.Notify.Webhooks, c.Notify.Ntfy} {
+		for _, w := range list {
+			if wu, err := url.Parse(w); err != nil || wu.Scheme != "https" {
+				return fmt.Errorf("notify URL %q must be https", w)
+			}
+		}
+	}
+	return nil
+}
+
+// ParsePolicy parses and checks a policy document kept in the store.
+func ParsePolicy(raw []byte) (*Policy, error) {
+	var p Policy
+	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
+	dec.KnownFields(true)
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
+	if err := p.check(true); err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
+	return &p, nil
+}
+
+// check validates a policy and fills in defaults. A policy kept in the store needs admins.
+func (p *Policy) check(inStore bool) error {
+	if len(p.Approvers) == 0 {
 		return fmt.Errorf("at least one approver is required")
 	}
 	approvers := map[string]string{} // name -> login
-	for _, a := range c.Approvers {
+	for _, a := range p.Approvers {
 		if !namePattern.MatchString(a.Name) {
 			return fmt.Errorf("approver name %q: lower-case letters, digits and dashes", a.Name)
 		}
 		if _, dup := approvers[a.Name]; dup {
 			return fmt.Errorf("approver %q listed twice", a.Name)
 		}
-		if a.Name == "policy" {
-			return fmt.Errorf("approver name %q is reserved for automatic plan_reads grants", a.Name)
+		if a.Name == "policy" || a.Name == "operator" {
+			return fmt.Errorf("approver name %q is reserved (automatic plan_reads grants, policy set by the operator)", a.Name)
 		}
 		approvers[a.Name] = a.Login
 	}
-	if len(c.Targets) == 0 {
+	if len(p.Targets) == 0 {
 		return fmt.Errorf("at least one target is required")
 	}
 	names := map[string]bool{}
-	for _, t := range c.Targets {
+	for _, t := range p.Targets {
 		if err := t.check(approvers); err != nil {
 			return fmt.Errorf("target %q: %w", t.Name, err)
 		}
@@ -218,11 +286,47 @@ func (c *Config) check() error {
 		}
 		names[t.Name] = true
 	}
-	for _, list := range [][]string{c.Notify.Webhooks, c.Notify.Ntfy} {
-		for _, w := range list {
-			if wu, err := url.Parse(w); err != nil || wu.Scheme != "https" {
-				return fmt.Errorf("notify URL %q must be https", w)
-			}
+	if inStore || p.Admins != nil {
+		if err := p.checkAdmins(approvers); err != nil {
+			return fmt.Errorf("admins: %w", err)
+		}
+	}
+	return nil
+}
+
+func (p *Policy) checkAdmins(approvers map[string]string) error {
+	if p.Admins == nil {
+		p.Admins = &Admins{}
+	}
+	a := p.Admins
+	pool := a.Approvers
+	if len(pool) == 0 {
+		for _, ap := range p.Approvers {
+			pool = append(pool, ap.Name)
+		}
+	}
+	seen := map[string]bool{}
+	for _, name := range pool {
+		login, ok := approvers[name]
+		switch {
+		case !ok:
+			return fmt.Errorf("%q is not an approver", name)
+		case login == "":
+			return fmt.Errorf("%s needs a login, so nobody approves a change they proposed", name)
+		case seen[name]:
+			return fmt.Errorf("%s listed twice", name)
+		}
+		seen[name] = true
+	}
+	if a.Approvals == 0 {
+		a.Approvals = min(2, len(pool))
+	}
+	if a.Approvals < 1 || a.Approvals > len(pool) {
+		return fmt.Errorf("approvals: between 1 and the number of admins (%d)", len(pool))
+	}
+	if len(a.Proposers) > 0 {
+		if err := checkClaims(a.Proposers); err != nil {
+			return fmt.Errorf("proposers: %w", err)
 		}
 	}
 	return nil
@@ -241,6 +345,25 @@ func restricts(pattern string) bool {
 		}
 	}
 	return pattern != ""
+}
+
+// checkClaims validates claim patterns, which must restrict who the pipeline is.
+func checkClaims(claims map[string]string) error {
+	restricted := false
+	for claim, pattern := range claims {
+		if _, err := path.Match(pattern, ""); err != nil {
+			return fmt.Errorf("%s: %w", claim, err)
+		}
+		for _, id := range identityClaims {
+			if claim == id && restricts(pattern) {
+				restricted = true
+			}
+		}
+	}
+	if !restricted {
+		return fmt.Errorf("must restrict who the pipeline is (one of %s, with a pattern that does not match any repository): the issuer signs tokens for everyone on its platform", strings.Join(identityClaims, ", "))
+	}
+	return nil
 }
 
 func (t *Target) check(approvers map[string]string) error {
@@ -270,19 +393,8 @@ func (t *Target) check(approvers map[string]string) error {
 	default:
 		return fmt.Errorf("platform %q: want gcp or aws", t.Platform)
 	}
-	restricted := false
-	for claim, pattern := range t.Claims {
-		if _, err := path.Match(pattern, ""); err != nil {
-			return fmt.Errorf("claims.%s: %w", claim, err)
-		}
-		for _, id := range identityClaims {
-			if claim == id && restricts(pattern) {
-				restricted = true
-			}
-		}
-	}
-	if !restricted {
-		return fmt.Errorf("claims must restrict who the pipeline is (one of %s, with a pattern that does not match any repository): the issuer signs tokens for everyone on its platform", strings.Join(identityClaims, ", "))
+	if err := checkClaims(t.Claims); err != nil {
+		return fmt.Errorf("claims: %w", err)
 	}
 	if t.TTL == 0 {
 		t.TTL = Duration(30 * time.Minute)
@@ -345,13 +457,52 @@ func isLoopback(host string) bool {
 }
 
 // Target returns the target with this name.
-func (c *Config) Target(name string) *Target {
-	for _, t := range c.Targets {
+func (p *Policy) Target(name string) *Target {
+	for _, t := range p.Targets {
 		if t.Name == name {
 			return t
 		}
 	}
 	return nil
+}
+
+// Approver returns the approver with this name.
+func (p *Policy) Approver(name string) *ApproverConfig {
+	for i := range p.Approvers {
+		if p.Approvers[i].Name == name {
+			return &p.Approvers[i]
+		}
+	}
+	return nil
+}
+
+// LoginOf is an approver's CI login, or "".
+func (p *Policy) LoginOf(name string) string {
+	if a := p.Approver(name); a != nil {
+		return a.Login
+	}
+	return ""
+}
+
+// MayDecide reports whether a person is an approver of the policy who may decide on the target.
+func (p *Policy) MayDecide(t *Target, name string) bool {
+	return t != nil && p.Approver(name) != nil && t.MayApprove(name)
+}
+
+// IsAdmin reports whether an approver may decide on changes to the policy.
+func (p *Policy) IsAdmin(name string) bool {
+	if p.Admins == nil || p.Approver(name) == nil {
+		return false
+	}
+	if len(p.Admins.Approvers) == 0 {
+		return true
+	}
+	for _, a := range p.Admins.Approvers {
+		if a == name {
+			return true
+		}
+	}
+	return false
 }
 
 // MayApprove reports whether an approver may approve this target.
@@ -385,7 +536,12 @@ func (t *GCPTarget) MemberFor(claims map[string]string) (string, error) {
 
 // Matches reports whether a token's claims satisfy the target, and names the first mismatch.
 func (t *Target) Matches(claims map[string]string) (bool, string) {
-	for claim, pattern := range t.Claims {
+	return matchClaims(t.Claims, claims)
+}
+
+// matchClaims reports whether claims satisfy every pattern, and names the first mismatch.
+func matchClaims(patterns, claims map[string]string) (bool, string) {
+	for claim, pattern := range patterns {
 		v, ok := claims[claim]
 		if !ok {
 			return false, claim + " missing"

@@ -1,0 +1,387 @@
+package broker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// A policy kept in the store (policy: store) changes while the broker runs. A pipeline, normally
+// the infrastructure repository's main branch, proposes a new version; the proposal is a request
+// of kind "policy" and goes through the same approval page, passkey and code checks as a grant.
+// When the policy's admins have approved it, it becomes the current policy, which every broker
+// instance reads before each decision. Nothing restarts.
+
+// KindPolicy marks a request that proposes a new policy.
+const KindPolicy = "policy"
+
+// StatusApplied: an approved policy proposal became the current policy.
+const StatusApplied = "applied"
+
+const (
+	policyKey     = "policy/current.json"
+	policyOpenKey = "policy/open.json"
+	maxPolicySize = 256 << 10
+)
+
+func policyVersionKey(v int) string { return fmt.Sprintf("policy/versions/%06d.json", v) }
+
+// PolicyRecord is a version of the policy as stored.
+type PolicyRecord struct {
+	Version int       `json:"version"`
+	YAML    string    `json:"yaml"`
+	SHA256  string    `json:"sha256"`
+	At      time.Time `json:"at"`
+	// By names who approved it, or "operator" for a policy written with upds-broker policy.
+	By       []string `json:"by"`
+	Proposal string   `json:"proposal,omitempty"`
+	// Source is the proposing run (repository, ref, commit, actor) or the operator's reason.
+	Source string `json:"source,omitempty"`
+}
+
+// PolicyChange is what a policy proposal carries.
+type PolicyChange struct {
+	// From is the version the proposal was made against; it is applied only onto that version.
+	From      int    `json:"from"`
+	FromStore string `json:"from_store"`
+	YAML      string `json:"yaml"`
+	SHA256    string `json:"sha256"`
+	// Notes say in words what changes; Diff is the text comparison with a little context.
+	Notes []PolicyNote `json:"notes"`
+	Diff  []DiffLine   `json:"diff"`
+	// Version is the version it became when applied.
+	Version int `json:"version,omitempty"`
+}
+
+// Policy returns the policy in force: the configuration file's, or the store's current version.
+// The store is read on every call, so a change applies to the next decision on every instance.
+func (s *Service) Policy(ctx context.Context) (*Policy, error) {
+	p, _, _, err := s.currentPolicy(ctx)
+	return p, err
+}
+
+// currentPolicy returns the policy with its record and store version (store only).
+func (s *Service) currentPolicy(ctx context.Context) (*Policy, *PolicyRecord, string, error) {
+	if !s.Config.InStore() {
+		return &s.Config.Policy, nil, "", nil
+	}
+	b, ver, err := s.Store.Get(ctx, policyKey)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil, "", refuse(503, "the broker has no policy yet: run upds-broker policy init")
+	}
+	if err != nil {
+		return nil, nil, "", err
+	}
+	var rec PolicyRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return nil, nil, "", fmt.Errorf("%s: %w", policyKey, err)
+	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if s.policyVer == ver && s.policy != nil {
+		return s.policy, &rec, ver, nil
+	}
+	p, err := ParsePolicy([]byte(rec.YAML))
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("stored policy version %d: %w", rec.Version, err)
+	}
+	p.Version = rec.Version
+	s.policy, s.policyVer = p, ver
+	return p, &rec, ver, nil
+}
+
+// SetPolicy writes a policy into the store with the operator's own access to the store, without
+// approvals: the first policy (first true: refused if one exists), or a way back when no admin
+// can approve. It is recorded as set by "operator" with the reason given.
+func SetPolicy(ctx context.Context, st Store, raw []byte, reason string, now time.Time, first bool) (*PolicyRecord, error) {
+	if len(raw) > maxPolicySize {
+		return nil, fmt.Errorf("policy: larger than %d KiB", maxPolicySize>>10)
+	}
+	if _, err := ParsePolicy(raw); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(reason) == "" {
+		return nil, errors.New("a reason is required: it is kept with the version")
+	}
+	var cur PolicyRecord
+	ver, err := getJSON(ctx, st, policyKey, &cur)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		ver = ""
+	case err != nil:
+		return nil, err
+	case first:
+		return nil, fmt.Errorf("a policy exists (version %d): change it with a proposal, or with policy set", cur.Version)
+	}
+	rec := &PolicyRecord{Version: cur.Version + 1, YAML: string(raw), SHA256: digest(string(raw)), At: now.UTC(),
+		By: []string{"operator"}, Source: reason}
+	if _, err := putJSON(ctx, st, policyKey, rec, ver); errors.Is(err, ErrConflict) {
+		return nil, errors.New("the policy changed while it was written; run the command again")
+	} else if err != nil {
+		return nil, err
+	}
+	if _, err := putJSON(ctx, st, policyVersionKey(rec.Version), rec, ""); err != nil && !errors.Is(err, ErrConflict) {
+		return rec, fmt.Errorf("version %d is current, but its history copy failed: %w", rec.Version, err)
+	}
+	return rec, nil
+}
+
+// CurrentPolicy reads the stored policy record, for the operator's tools.
+func CurrentPolicy(ctx context.Context, st Store) (*PolicyRecord, error) {
+	var rec PolicyRecord
+	if _, err := getJSON(ctx, st, policyKey, &rec); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// ProposeInput is a pipeline's proposal of a new policy.
+type ProposeInput struct {
+	Policy string `json:"policy"`
+}
+
+// Propose verifies the pipeline's token against the current policy's proposers, checks the new
+// policy and stores a pending proposal, which replaces any earlier undecided one. A proposal equal
+// to the current policy returns no request.
+func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*Request, string, error) {
+	if !s.Config.InStore() {
+		return nil, "", refuse(409, "this broker reads its policy from its configuration file (policy: file); a change needs a restart there")
+	}
+	claims, err := s.Verifiers.Verify(ctx, token)
+	if err != nil {
+		return nil, "", refuse(401, "%v", err)
+	}
+	run := flatten(claims)
+	cur, rec, ver, err := s.currentPolicy(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(cur.Admins.Proposers) == 0 {
+		return nil, "", refuse(403, "the current policy names no proposers (admins.proposers): only the operator can change it")
+	}
+	if ok, why := matchClaims(cur.Admins.Proposers, run); !ok {
+		s.Log.Warn("proposal refused", "event", "policy.refused", "reason", why, "sub", run["sub"])
+		return nil, "", refuse(403, "this pipeline may not propose policy changes: %s", why)
+	}
+	if len(in.Policy) > maxPolicySize {
+		return nil, "", refuse(413, "policy: larger than %d KiB", maxPolicySize>>10)
+	}
+	next, err := ParsePolicy([]byte(in.Policy))
+	if err != nil {
+		return nil, "", refuse(422, "%v", err)
+	}
+	sha := digest(in.Policy)
+	if sha == rec.SHA256 {
+		return nil, "", nil
+	}
+	now := s.now()
+	r := &Request{
+		ID: newToken(16), Kind: KindPolicy, Status: StatusPending, Created: now,
+		Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), Run: run, Needed: cur.Admins.Approvals,
+		Policy: &PolicyChange{From: rec.Version, FromStore: ver, YAML: in.Policy, SHA256: sha,
+			Notes: policyNotes(cur, next), Diff: lineDiff(rec.YAML, in.Policy)},
+	}
+	poll := newToken(32)
+	r.PollHash = digest(poll)
+	r.Hash = hashOf(r)
+	r.event(now, fmt.Sprintf("proposed version %d with %d change(s)", rec.Version+1, len(r.Policy.Notes)))
+	if _, err := putJSON(ctx, s.Store, "requests/"+r.ID+".json", r, ""); err != nil {
+		return nil, "", err
+	}
+	if err := s.replaceOpenProposal(ctx, r.ID); err != nil {
+		return nil, "", err
+	}
+	if _, err := s.Store.Put(ctx, "open/"+r.ID, []byte("{}"), ""); err != nil {
+		return nil, "", err
+	}
+	s.Log.Info("policy proposed", "event", "policy.proposed", "request", r.ID, "from", rec.Version,
+		"repository", r.Repository(), "actor", r.Actor(), "notes", len(r.Policy.Notes), "weakens", r.Policy.Weakens())
+	if s.Notify != nil {
+		s.Notify(ctx, r, s.announce(r))
+	}
+	return r, poll, nil
+}
+
+// replaceOpenProposal makes id the one undecided proposal: an earlier one is superseded, so an
+// admin never approves an older text by mistake.
+func (s *Service) replaceOpenProposal(ctx context.Context, id string) error {
+	for attempt := 0; attempt < 10; attempt++ {
+		var open struct {
+			ID string `json:"id"`
+		}
+		ver, err := getJSON(ctx, s.Store, policyOpenKey, &open)
+		if errors.Is(err, ErrNotFound) {
+			ver = ""
+		} else if err != nil {
+			return err
+		}
+		if open.ID != "" && open.ID != id {
+			_, err := update(ctx, s.Store, "requests/"+open.ID+".json", func(x *Request) error {
+				if x.Status == StatusPending {
+					x.end(s.now(), StatusSuperseded, "replaced by proposal "+id)
+				}
+				return nil
+			})
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+		open.ID = id
+		if _, err := putJSON(ctx, s.Store, policyOpenKey, open, ver); err == nil {
+			return nil
+		} else if !errors.Is(err, ErrConflict) {
+			return err
+		}
+	}
+	return ErrConflict
+}
+
+// decidePolicy records an admin's decision on a proposal and applies it when enough are in.
+func (s *Service) decidePolicy(ctx context.Context, p *Policy, id string, d Decision, approve bool, hash string) (*Request, error) {
+	apply := false
+	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {
+		apply = false
+		now := s.now()
+		switch {
+		case r.Status == StatusPending && now.After(r.Deadline):
+			r.end(now, StatusExpired, "expired without a decision")
+			return nil
+		case r.Status != StatusPending:
+			return refuse(409, "this proposal is %s", r.Status)
+		case hash != r.Hash:
+			return refuse(409, "the proposal changed since the page was loaded; reload it")
+		case r.Policy.From != p.Version:
+			r.end(now, StatusSuperseded, fmt.Sprintf("the policy became version %d after this proposal; propose again", p.Version))
+			return nil
+		case !p.IsAdmin(d.Approver):
+			return refuse(403, "%s may not decide on policy changes", d.Approver)
+		}
+		if !approve {
+			r.Denial = &d
+			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
+			return nil
+		}
+		login, actor := p.LoginOf(d.Approver), r.Actor()
+		switch {
+		case login == "" || actor == "":
+			return refuse(403, "cannot tell who proposed this change, so nobody may approve it")
+		case strings.EqualFold(login, actor):
+			return refuse(403, "%s proposed this change and may not approve it", d.Approver)
+		case r.Approved(d.Approver):
+			return refuse(409, "%s has already approved", d.Approver)
+		}
+		r.Approvals = append(r.Approvals, d)
+		r.event(now, d.Approver+" approved with "+d.Method)
+		r.Needed = p.Admins.Approvals
+		valid := 0
+		for _, a := range r.Approvals {
+			if p.IsAdmin(a.Approver) {
+				valid++
+			}
+		}
+		if valid >= r.Needed {
+			r.Status = StatusGranting
+			apply = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.Log.Info("decision", "event", "policy.decision", "request", id, "approver", d.Approver, "method", d.Method,
+		"approve", approve, "status", r.Status)
+	if !apply {
+		if r.Status == StatusDenied && s.Notify != nil {
+			s.Notify(ctx, r, fmt.Sprintf("upds: %s denied the policy change proposed by %s.", d.Approver, r.Repository()))
+		}
+		return r, nil
+	}
+	return s.applyPolicy(context.WithoutCancel(ctx), r)
+}
+
+// applyPolicy makes an approved proposal the current policy, only if the policy is still the
+// version the proposal was made against.
+func (s *Service) applyPolicy(ctx context.Context, r *Request) (*Request, error) {
+	now := s.now()
+	by := make([]string, 0, len(r.Approvals))
+	for _, d := range r.Approvals {
+		by = append(by, d.Approver)
+	}
+	rec := &PolicyRecord{Version: r.Policy.From + 1, YAML: r.Policy.YAML, SHA256: r.Policy.SHA256, At: now, By: by,
+		Proposal: r.ID, Source: proposer(r)}
+	_, err := putJSON(ctx, s.Store, policyKey, rec, r.Policy.FromStore)
+	if errors.Is(err, ErrConflict) {
+		return update(ctx, s.Store, "requests/"+r.ID+".json", func(x *Request) error {
+			x.end(s.now(), StatusSuperseded, "the policy changed while this proposal was approved; propose again")
+			return nil
+		})
+	}
+	if err != nil {
+		return s.fail(ctx, r.ID, fmt.Errorf("writing the policy: %w", err))
+	}
+	return s.recordApplied(ctx, r.ID, rec)
+}
+
+// recordApplied marks a proposal applied once its version is current.
+func (s *Service) recordApplied(ctx context.Context, id string, rec *PolicyRecord) (*Request, error) {
+	if _, err := putJSON(ctx, s.Store, policyVersionKey(rec.Version), rec, ""); err != nil && !errors.Is(err, ErrConflict) {
+		s.Log.Error("policy history copy failed", "event", "policy.history_failed", "version", rec.Version, "error", err.Error())
+	}
+	out, err := update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+		if x.Status == StatusGranting {
+			x.Policy.Version = rec.Version
+			x.end(s.now(), StatusApplied, fmt.Sprintf("version %d is the policy now", rec.Version))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.Log.Info("policy applied", "event", "policy.applied", "request", id, "version", rec.Version, "by", rec.By)
+	if s.Notify != nil {
+		s.Notify(ctx, out, fmt.Sprintf("upds: policy version %d is in force, approved by %s.", rec.Version, strings.Join(rec.By, ", ")))
+	}
+	return out, nil
+}
+
+// sweepPolicy settles a proposal left applying by an instance that stopped half way.
+func (s *Service) sweepPolicy(ctx context.Context, r *Request) error {
+	_, rec, _, err := s.currentPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	if rec != nil && rec.Proposal == r.ID {
+		_, err = s.recordApplied(ctx, r.ID, rec)
+		return err
+	}
+	_, err = s.fail(ctx, r.ID, errors.New("applying the policy did not finish; propose again"))
+	return err
+}
+
+func proposer(r *Request) string {
+	parts := []string{r.Repository()}
+	if v := r.Run["ref"]; v != "" {
+		parts = append(parts, v)
+	}
+	if v := r.Run["sha"]; v != "" {
+		parts = append(parts, "at "+v)
+	}
+	if v := r.Actor(); v != "" {
+		parts = append(parts, "by "+v)
+	}
+	return strings.Join(parts, " ")
+}
+
+// Weakens counts the notes that loosen the policy.
+func (c *PolicyChange) Weakens() int {
+	n := 0
+	for _, note := range c.Notes {
+		if note.Weakens {
+			n++
+		}
+	}
+	return n
+}
