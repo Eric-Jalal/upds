@@ -189,18 +189,18 @@ func (c *Config) check() error {
 	if len(c.Approvers) == 0 {
 		return fmt.Errorf("at least one approver is required")
 	}
-	approvers := map[string]bool{}
+	approvers := map[string]string{} // name -> login
 	for _, a := range c.Approvers {
 		if !namePattern.MatchString(a.Name) {
 			return fmt.Errorf("approver name %q: lower-case letters, digits and dashes", a.Name)
 		}
-		if approvers[a.Name] {
+		if _, dup := approvers[a.Name]; dup {
 			return fmt.Errorf("approver %q listed twice", a.Name)
 		}
 		if a.Name == "policy" {
 			return fmt.Errorf("approver name %q is reserved for automatic plan_reads grants", a.Name)
 		}
-		approvers[a.Name] = true
+		approvers[a.Name] = a.Login
 	}
 	if len(c.Targets) == 0 {
 		return fmt.Errorf("at least one target is required")
@@ -225,7 +225,22 @@ func (c *Config) check() error {
 	return nil
 }
 
-func (t *Target) check(approvers map[string]bool) error {
+// probes are identities no real configuration means. A claim pattern that matches one of them
+// matches everyone on the issuer's platform.
+var probes = []string{"upds-probe", "upds-probe/upds-probe", "123456789",
+	"repo:upds-probe/upds-probe:ref:refs/heads/main", "repo:upds-probe/upds-probe:environment:production",
+	"repo:upds-probe/upds-probe:pull_request", "project_path:upds-probe/upds-probe:ref_type:branch:ref:main"}
+
+func restricts(pattern string) bool {
+	for _, p := range probes {
+		if ok, _ := path.Match(pattern, p); ok {
+			return false
+		}
+	}
+	return pattern != ""
+}
+
+func (t *Target) check(approvers map[string]string) error {
 	if !namePattern.MatchString(t.Name) {
 		return fmt.Errorf("name: lower-case letters, digits and dashes")
 	}
@@ -258,13 +273,13 @@ func (t *Target) check(approvers map[string]bool) error {
 			return fmt.Errorf("claims.%s: %w", claim, err)
 		}
 		for _, id := range identityClaims {
-			if claim == id && strings.Trim(pattern, "*") != "" {
+			if claim == id && restricts(pattern) {
 				restricted = true
 			}
 		}
 	}
 	if !restricted {
-		return fmt.Errorf("claims must restrict who the pipeline is (one of %s): the issuer signs tokens for everyone on its platform", strings.Join(identityClaims, ", "))
+		return fmt.Errorf("claims must restrict who the pipeline is (one of %s, with a pattern that does not match any repository): the issuer signs tokens for everyone on its platform", strings.Join(identityClaims, ", "))
 	}
 	if t.TTL == 0 {
 		t.TTL = Duration(30 * time.Minute)
@@ -276,8 +291,15 @@ func (t *Target) check(approvers map[string]bool) error {
 		return fmt.Errorf("want 5m <= ttl <= max_ttl <= 12h")
 	}
 	for _, a := range t.Approvers {
-		if !approvers[a] {
+		if _, ok := approvers[a]; !ok {
 			return fmt.Errorf("approver %q is not configured", a)
+		}
+	}
+	if t.DistinctApprover {
+		for name, login := range approvers {
+			if t.MayApprove(name) && login == "" {
+				return fmt.Errorf("distinct_approver needs the CI login of every approver of this target; %s has none", name)
+			}
 		}
 	}
 	pool := len(t.Approvers)

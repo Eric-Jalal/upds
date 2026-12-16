@@ -418,8 +418,14 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
 			return nil
 		}
-		if t.DistinctApprover && s.loginOf(d.Approver) != "" && strings.EqualFold(s.loginOf(d.Approver), r.Actor()) {
-			return refuse(403, "%s started this run and may not approve it (distinct_approver)", d.Approver)
+		if t.DistinctApprover && !auto {
+			login, actor := s.loginOf(d.Approver), r.Actor()
+			switch {
+			case login == "" || actor == "":
+				return refuse(403, "distinct_approver: cannot tell who started this run, so nobody may approve it here")
+			case strings.EqualFold(login, actor):
+				return refuse(403, "%s started this run and may not approve it (distinct_approver)", d.Approver)
+			}
 		}
 		if r.Approved(d.Approver) {
 			return refuse(409, "%s has already approved", d.Approver)

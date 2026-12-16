@@ -28,6 +28,7 @@ approvers:
   - name: alice
     login: alice-gh
   - name: bob
+    login: bob-gh
 targets:
   - name: prod
     platform: gcp
@@ -340,6 +341,9 @@ func TestConfigChecks(t *testing.T) {
 		"unknown field":        testConfig + "\nsurprise: 1\n",
 		"placeholder no claim": strings.Replace(testConfig, "member: serviceAccount:apply@my-project.iam.gserviceaccount.com", "member: principalSet://x/attribute.run_id/{run_id}", 1),
 		"too many approvals":   strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 3", 1),
+		"everyone pattern":     strings.Replace(testConfig, "repository: acme/infra", "repository: \"*/*\"", 1),
+		"everyone sub":         strings.Replace(testConfig, "repository: acme/infra", "sub: \"repo:*/*:ref:refs/heads/*\"", 1),
+		"no login, distinct":   strings.Replace(testConfig, "  - name: alice\n    login: alice-gh\n", "  - name: alice\n", 1),
 	}
 	for name, c := range bad {
 		if _, err := ParseConfig([]byte(strings.ReplaceAll(c, "ISSUER", "https://issuer.example"))); err == nil {
