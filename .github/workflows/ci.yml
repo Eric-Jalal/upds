@@ -55,6 +55,15 @@ jobs:
           cmp /tmp/upds.bundle examples/provider-demo/internal/provider/upds.bundle
       - name: terraform plan reports what each block needs and whether the identity holds it
         run: examples/provider-demo/run.sh
+      # Inside this repository the adapter is built against the upds next to it. A provider gets
+      # the released upds the adapter's go.mod asks for, so that pair is tested too. When the
+      # adapter needs something newer, release upds first, then raise the version it asks for.
+      - name: The adapter works with the released upds it asks for, as a provider gets it
+        working-directory: sdk/tfframework
+        run: |
+          go mod edit -dropreplace github.com/Eric-Jalal/upds
+          GOFLAGS=-mod=mod go test ./...
+          git checkout -- go.mod go.sum
 
   # The action itself, used from this checkout on each kind of runner: it builds the upds it came
   # with and reports on an example plan.
