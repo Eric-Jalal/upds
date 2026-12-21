@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version: stable }
-      - run: go install github.com/Eric-Jalal/upds/cmd/upds@main
+      - run: go install github.com/Eric-Jalal/upds/cmd/upds@v1.0.0
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
@@ -212,7 +212,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version: stable }
-      - run: go install github.com/Eric-Jalal/upds/cmd/upds@main
+      - run: go install github.com/Eric-Jalal/upds/cmd/upds@v1.0.0
       - run: upds policy propose upds/policy.yaml --broker ${{ vars.UPDS_BROKER }}
 ```
 

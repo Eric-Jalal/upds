@@ -133,8 +133,8 @@ the first rows. After that the time grows with the size of the plan.
 ## Install
 
 ```bash
-go install github.com/Eric-Jalal/upds/cmd/upds@main          # the CLI
-go install github.com/Eric-Jalal/upds/cmd/upds-broker@main   # the approval broker
+go install github.com/Eric-Jalal/upds/cmd/upds@latest          # the CLI
+go install github.com/Eric-Jalal/upds/cmd/upds-broker@latest   # the approval broker
 ```
 
 The broker's container image is built from [Dockerfile.broker](Dockerfile.broker).

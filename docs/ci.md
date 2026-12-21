@@ -33,7 +33,7 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
       # log in with a read-only identity: the plan only reads
       - run: terraform init && terraform plan -out tf.plan && terraform show -json tf.plan > plan.json
-      - uses: Eric-Jalal/upds/integrations/github-action@main
+      - uses: Eric-Jalal/upds/integrations/github-action@v1.0.0
         with:
           plan-json: plan.json
           fail-closed: "true"     # stop if a resource type has no declaration
@@ -121,7 +121,7 @@ jobs:
           service_account: plan@my-project.iam.gserviceaccount.com
       - uses: hashicorp/setup-terraform@v3
       - run: terraform init && terraform plan -out tf.plan && terraform show -json tf.plan > plan.json
-      - uses: Eric-Jalal/upds/integrations/github-action@main
+      - uses: Eric-Jalal/upds/integrations/github-action@v1.0.0
         with:
           plan-json: plan.json
           comment: "false"
@@ -144,7 +144,7 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: granter@my-project.iam.gserviceaccount.com
-      - run: go install github.com/Eric-Jalal/upds/cmd/upds@main
+      - run: go install github.com/Eric-Jalal/upds/cmd/upds@v1.0.0
       - run: |
           upds grant plan.json --gcp-project my-project \
             --gcp-member serviceAccount:apply@my-project.iam.gserviceaccount.com \
@@ -166,7 +166,7 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: apply@my-project.iam.gserviceaccount.com
-      - run: go install github.com/Eric-Jalal/upds/cmd/upds@main
+      - run: go install github.com/Eric-Jalal/upds/cmd/upds@v1.0.0
       - run: upds wait plan.json --gcp-project my-project --timeout 5m
       - uses: hashicorp/setup-terraform@v3
       - run: terraform init && terraform apply tf.plan
@@ -183,7 +183,7 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: granter@my-project.iam.gserviceaccount.com
-      - run: go install github.com/Eric-Jalal/upds/cmd/upds@main
+      - run: go install github.com/Eric-Jalal/upds/cmd/upds@v1.0.0
       - run: upds revoke --record upds-grant.json
 ```
 
