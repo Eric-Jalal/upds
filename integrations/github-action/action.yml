@@ -42,6 +42,8 @@ runs:
       shell: bash
       env:
         UPDS_VERSION: ${{ inputs.version }}
+        # Set here so that no variable of the calling workflow can point the download elsewhere.
+        UPDS_RELEASES: https://github.com/Eric-Jalal/upds/releases/download
       run: |
         set -euo pipefail
         bin="$RUNNER_TEMP/upds-bin"

@@ -66,17 +66,19 @@ sum() {
 (cd "$releases/v1.0.0" && sum ./*.tar.gz | sed 's|\./||' >checksums.txt)
 
 # run <name> <version> <os> <arch> <with go: yes|no>: runs install.sh, leaves status, bin and calls.
+# TEMP_NAME names the temporary directory (default: tmp).
 run() {
   name=$1
   bin="$work/$name/bin"
   export CALLS="$work/$name/calls"
-  mkdir -p "$CALLS" "$work/$name/tmp"
+  temp="$work/$name/${TEMP_NAME:-tmp}"
+  mkdir -p "$CALLS" "$temp"
   path="$stubs:$tools"
   if [ "$5" = yes ]; then
     path="$stubs:$gostub:$tools"
   fi
   status=0
-  PATH="$path" UPDS_VERSION=$2 FAKE_OS=$3 FAKE_ARCH=$4 UPDS_BIN="$bin" RUNNER_TEMP="$work/$name/tmp" \
+  PATH="$path" UPDS_VERSION=$2 FAKE_OS=$3 FAKE_ARCH=$4 UPDS_BIN="$bin" RUNNER_TEMP="$temp" \
     UPDS_RELEASES="stub:/" FAKE_RELEASES="$releases" \
     "$tools/bash" "$here/install.sh" >"$work/$name/output" 2>&1 || status=$?
 }
@@ -97,6 +99,13 @@ run released-macos v1.0.0 Darwin arm64 no
 check "the released binary is installed" '[ "$(cat "$bin/upds")" = released ]'
 
 run released-windows v1.0.0 MINGW64_NT-10.0-20348 x86_64 no
+check "upds.exe is installed" '[ "$(cat "$bin/upds.exe")" = released ]'
+
+# A Windows runner's temporary directory has a drive colon and backslashes. GNU sha256sum marks
+# the hash of such a file name and GNU tar reads the colon as a remote host, so neither may be
+# given the path as a name.
+TEMP_NAME='D:\a\_temp' run windows-temp-path v1.0.0 MINGW64_NT-10.0-20348 x86_64 no
+check "exit status 0" '[ "$status" = 0 ]'
 check "upds.exe is installed" '[ "$(cat "$bin/upds.exe")" = released ]'
 
 run no-binary-for-platform v1.0.0 Linux aarch64 yes

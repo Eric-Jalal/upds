@@ -13,6 +13,8 @@ set -euo pipefail
 version=${UPDS_VERSION:?UPDS_VERSION is not set}
 bin=${UPDS_BIN:?UPDS_BIN is not set}
 tmp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+# The action sets UPDS_RELEASES itself, so nothing a workflow puts in the environment moves the
+# download, and the checksums that vouch for it, to another place. Tests point it at a stand-in.
 releases=${UPDS_RELEASES:-https://github.com/Eric-Jalal/upds/releases/download}
 mkdir -p "$bin"
 
@@ -59,14 +61,17 @@ if [ "$fetched" = no ]; then
   exit 0
 fi
 
-want=$(awk -v name="$archive" '$2 == name || $2 == "*" name {print $1}' "$tmp/upds-checksums.txt")
+# The archive is read from standard input below. A Windows runner's temporary directory is a
+# path like D:\a\_temp: sha256sum marks the hash of a file name with a backslash, and tar takes
+# a name with a colon for a remote host.
+want=$(awk -v name="$archive" '$2 == name || $2 == "*" name {print $1}' <"$tmp/upds-checksums.txt")
 if command -v sha256sum >/dev/null; then
-  got=$(sha256sum "$tmp/$archive" | awk '{print $1}')
+  got=$(sha256sum <"$tmp/$archive" | awk '{print $1}')
 else
-  got=$(shasum -a 256 "$tmp/$archive" | awk '{print $1}')
+  got=$(shasum -a 256 <"$tmp/$archive" | awk '{print $1}')
 fi
 if [ -z "$want" ] || [ "$want" != "$got" ]; then
   echo "::error::the checksum of $archive does not match the checksums.txt of release $version"
   exit 1
 fi
-tar -xzf "$tmp/$archive" -C "$bin" "$exe"
+tar -xzf - -C "$bin" "$exe" <"$tmp/$archive"
