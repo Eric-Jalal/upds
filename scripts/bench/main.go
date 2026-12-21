@@ -80,7 +80,9 @@ func run(bin, base, copies string, runs int) error {
 }
 
 // repeat returns the plan with every resource k times, each copy under its own name, and the
-// number of resource changes it then holds.
+// number of resource changes it then holds. Resources inside modules are repeated inside their
+// module, in the changes, the configuration and the planned values alike, so every copy still
+// finds its configuration.
 func repeat(raw []byte, k int) ([]byte, int, error) {
 	var plan map[string]any
 	if err := json.Unmarshal(raw, &plan); err != nil {
@@ -92,18 +94,40 @@ func repeat(raw []byte, k int) ([]byte, int, error) {
 	}
 	plan["resource_changes"] = copiesOf(changes, k)
 	for _, key := range []string{"configuration", "planned_values"} {
-		section, _ := plan[key].(map[string]any)
-		root, _ := section["root_module"].(map[string]any)
-		if resources, ok := root["resources"].([]any); ok {
-			root["resources"] = copiesOf(resources, k)
+		if section, ok := plan[key].(map[string]any); ok {
+			repeatModule(section["root_module"], k)
 		}
 	}
 	out, err := json.Marshal(plan)
 	return out, len(changes) * k, err
 }
 
-// copiesOf repeats a list of resource objects k times. Copy i gets the suffix _i on its name
-// and the matching address, so every copy is a resource of its own.
+// repeatModule repeats the resources of a module and of every module below it. The
+// configuration nests modules under module_calls, the planned values under child_modules.
+func repeatModule(m any, k int) {
+	module, ok := m.(map[string]any)
+	if !ok {
+		return
+	}
+	if resources, ok := module["resources"].([]any); ok {
+		module["resources"] = copiesOf(resources, k)
+	}
+	if calls, ok := module["module_calls"].(map[string]any); ok {
+		for _, call := range calls {
+			if c, ok := call.(map[string]any); ok {
+				repeatModule(c["module"], k)
+			}
+		}
+	}
+	if children, ok := module["child_modules"].([]any); ok {
+		for _, child := range children {
+			repeatModule(child, k)
+		}
+	}
+}
+
+// copiesOf repeats a list of resource objects k times. Copy i gets the suffix _i on its name,
+// in the name and in the address, so every copy is a resource of its own.
 func copiesOf(resources []any, k int) []any {
 	out := make([]any, 0, len(resources)*k)
 	for i := 0; i < k; i++ {
@@ -119,12 +143,26 @@ func copiesOf(resources []any, k int) []any {
 			}
 			name, _ := src["name"].(string)
 			kind, _ := src["type"].(string)
+			address, _ := src["address"].(string)
 			dst["name"] = fmt.Sprintf("%s_%d", name, i)
-			dst["address"] = fmt.Sprintf("%s.%s_%d", kind, name, i)
+			dst["address"] = renamed(address, kind, name, i)
 			out = append(out, dst)
 		}
 	}
 	return out
+}
+
+// renamed gives the address of copy i of a resource: the same module path, data prefix and
+// index, with the suffix _i on the resource's name.
+func renamed(address, kind, name string, i int) string {
+	own := kind + "." + name
+	for at := strings.LastIndex(address, own); at >= 0; at = strings.LastIndex(address[:at], own) {
+		rest := address[at+len(own):]
+		if rest == "" || rest[0] == '[' {
+			return fmt.Sprintf("%s%s_%d%s", address[:at], own, i, rest)
+		}
+	}
+	return fmt.Sprintf("%s_%d", own, i)
 }
 
 // measure runs upds once on the plan and returns the wall time and the number of permissions
