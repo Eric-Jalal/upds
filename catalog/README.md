@@ -48,6 +48,18 @@ The current catalogs were generated on 2026-12-16 from terraform-provider-google
 iam-dataset `ef8d42f31316`, and from iam-policy-autopilot `32f2c034f856` (terraform-provider-aws
 v6.66.0).
 
+## Conditions
+
+Where the provider source guards a request with a check on the configuration, the generator
+turns the guard into a `when` condition. In the Google catalog, 755 of 11,079 operations carry
+one, in 179 resource types. The AWS model names no guards, so the AWS catalog has no conditions
+and the curated manifests add them. To count:
+
+```bash
+jq -c '.actions[]?.operations[]?' catalog/gcp.jsonl | wc -l                  # operations
+jq -c '.actions[]?.operations[]? | select(.when)' catalog/gcp.jsonl | wc -l  # with a condition
+```
+
 ## Reading the gaps
 
 `gcp-coverage.json` counts the requests the generator could not explain, by reason:
