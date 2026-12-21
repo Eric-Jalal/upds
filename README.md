@@ -113,6 +113,23 @@ have succeeded with exactly that set. Precision below 100 % comes from declaring
 *may* do: calls that depend on remote state, checks made inside other calls, and code paths the
 configuration did not take. CI repeats this on every commit.
 
+## Speed
+
+Deriving the permissions adds little to a plan step. `go run ./scripts/bench` repeats the resource
+changes of the AWS example plan under new names and times the whole command: process start,
+loading the built-in catalogs (3,151 resource types), reading the plan, the derivation and the
+JSON report.
+
+| Resource changes | Plan JSON | Median time |
+|---|---|---|
+| 7 | 25 kB | 0.10 s |
+| 105 | 257 kB | 0.11 s |
+| 1,001 | 2.4 MB | 0.19 s |
+| 10,003 | 23.9 MB | 1.04 s |
+
+Median of five runs on a laptop (Apple M2 Pro, macOS, Go 1.26). Loading the catalogs is most of
+the first rows. After that the time grows with the size of the plan.
+
 ## Install
 
 ```bash
