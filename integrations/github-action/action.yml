@@ -11,7 +11,7 @@ inputs:
     description: terraform or opentofu
     default: terraform
   version:
-    description: upds release to use (vX.Y.Z), or a git ref to build from source (needs actions/setup-go)
+    description: upds release to use (vX.Y.Z), or a git ref to build from source. Building needs actions/setup-go, also for a release that has no binary for the runner's platform
     default: v1.0.0
   comment:
     description: Post or update the report as a pull-request comment
@@ -45,20 +45,7 @@ runs:
       run: |
         set -euo pipefail
         bin="$RUNNER_TEMP/upds-bin"
-        mkdir -p "$bin"
-        if [[ "$UPDS_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          os=$(uname -s | tr '[:upper:]' '[:lower:]')
-          arch=$(uname -m); [ "$arch" = "x86_64" ] && arch=amd64; [ "$arch" = "aarch64" ] && arch=arm64
-          base="https://github.com/Eric-Jalal/upds/releases/download/$UPDS_VERSION"
-          archive="upds_${os}_${arch}.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/$archive" "$base/$archive"
-          curl -fsSL -o "$RUNNER_TEMP/checksums.txt" "$base/checksums.txt"
-          (cd "$RUNNER_TEMP" && grep "  $archive\$" checksums.txt | sha256sum -c -)
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$bin" upds
-        else
-          command -v go >/dev/null || { echo "::error::building upds from source needs Go (actions/setup-go)"; exit 1; }
-          GOBIN="$bin" go install "github.com/Eric-Jalal/upds/cmd/upds@$UPDS_VERSION"
-        fi
+        UPDS_BIN="$bin" bash "$GITHUB_ACTION_PATH/install.sh"
         echo "$bin" >> "$GITHUB_PATH"
     - name: Derive the permissions
       id: report

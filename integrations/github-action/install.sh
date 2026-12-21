@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Installs upds for the action into $UPDS_BIN.
+#
+# For a release (vX.Y.Z) it takes the released binary for this platform and checks it against
+# the release's checksums. Where a release has no binary for the platform, or the release cannot
+# be reached, it builds that version from source, which needs Go (actions/setup-go). Any other
+# git ref is always built from source.
+#
+# A binary whose checksum does not match is an error. It is never used and never replaced by a
+# build.
+set -euo pipefail
+
+version=${UPDS_VERSION:?UPDS_VERSION is not set}
+bin=${UPDS_BIN:?UPDS_BIN is not set}
+tmp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+releases=${UPDS_RELEASES:-https://github.com/Eric-Jalal/upds/releases/download}
+mkdir -p "$bin"
+
+from_source() {
+  if ! command -v go >/dev/null; then
+    echo "::error::building upds $version from source needs Go (actions/setup-go)"
+    exit 1
+  fi
+  GOBIN="$bin" go install "github.com/Eric-Jalal/upds/cmd/upds@$version"
+}
+
+if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  from_source
+  exit 0
+fi
+
+case "$(uname -s)" in
+  Linux) os=linux ;;
+  Darwin) os=darwin ;;
+  MINGW* | MSYS* | CYGWIN*) os=windows ;;
+  *) os="" ;;
+esac
+case "$(uname -m)" in
+  x86_64 | amd64) arch=amd64 ;;
+  aarch64 | arm64) arch=arm64 ;;
+  *) arch="" ;;
+esac
+exe=upds
+if [ "$os" = windows ]; then
+  exe=upds.exe
+fi
+archive="upds_${os}_${arch}.tar.gz"
+
+fetched=no
+if [ -n "$os" ] && [ -n "$arch" ]; then
+  if curl -fsSL -o "$tmp/$archive" "$releases/$version/$archive" &&
+    curl -fsSL -o "$tmp/upds-checksums.txt" "$releases/$version/checksums.txt"; then
+    fetched=yes
+  fi
+fi
+if [ "$fetched" = no ]; then
+  echo "::notice::no released upds $version binary for this platform, building it from source"
+  from_source
+  exit 0
+fi
+
+want=$(awk -v name="$archive" '$2 == name || $2 == "*" name {print $1}' "$tmp/upds-checksums.txt")
+if command -v sha256sum >/dev/null; then
+  got=$(sha256sum "$tmp/$archive" | awk '{print $1}')
+else
+  got=$(shasum -a 256 "$tmp/$archive" | awk '{print $1}')
+fi
+if [ -z "$want" ] || [ "$want" != "$got" ]; then
+  echo "::error::the checksum of $archive does not match the checksums.txt of release $version"
+  exit 1
+fi
+tar -xzf "$tmp/$archive" -C "$bin" "$exe"

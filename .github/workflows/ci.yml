@@ -22,6 +22,8 @@ jobs:
         run: go build -o upds ./cmd/upds
       - name: Every built-in manifest is valid
         run: ./upds validate
+      - name: The action installs the released binary, or builds where there is none
+        run: bash integrations/github-action/install_test.sh
       - name: Reports on the examples
         run: |
           ./upds permissions examples/gcp-app/plan-create.json > /dev/null
