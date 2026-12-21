@@ -43,7 +43,7 @@ env:
   REQUIRE_REVIEW: "true"
   REVIEW_BEFORE_PLAN: "false"
   # The upds the jobs run: pin it to a release tag or a full commit SHA, as actions are pinned.
-  UPDS_VERSION: main
+  UPDS_VERSION: v1.0.0
 
 jobs:
   command:

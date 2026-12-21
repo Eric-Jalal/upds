@@ -1,0 +1,21 @@
+{
+  "title": "UPDS: permission declarations for Infrastructure-as-Code providers",
+  "description": "<p>UPDS lets an Infrastructure-as-Code provider declare which API calls each resource makes and which permissions each call needs. From those declarations, <code>upds</code> derives the exact permissions a Terraform or OpenTofu plan needs, shows them for review, and grants them to one approved run only, so a deployment pipeline holds no standing access.</p><p>This archive holds the declaration format and its validator, the <code>upds</code> command, generated catalogs for the Google Cloud and AWS Terraform providers with their generator, curated manifests, a library for providers that ship their own declarations, the approval broker, example plans with emulator logs, and the benchmark.</p>",
+  "upload_type": "software",
+  "creators": [
+    {
+      "name": "Jalal, Eric"
+    }
+  ],
+  "license": "Apache-2.0",
+  "access_right": "open",
+  "keywords": [
+    "infrastructure as code",
+    "Terraform",
+    "OpenTofu",
+    "least privilege",
+    "cloud permissions",
+    "IAM",
+    "CI/CD security"
+  ]
+}

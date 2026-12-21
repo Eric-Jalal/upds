@@ -7,10 +7,29 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 )
 
-// version is set at build time: -ldflags "-X main.version=v1.0.0".
+// version is set at build time: -ldflags "-X main.version=v1.0.0". A binary installed with
+// `go install ...@v1.0.0` carries no such flag and takes the version of its module instead.
 var version = "dev"
+
+func init() {
+	if version != "dev" {
+		return
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		version = moduleVersion(info.Main.Version)
+	}
+}
+
+// moduleVersion is the version a module build reports, or "dev" for a build from a working tree.
+func moduleVersion(v string) string {
+	if v == "" || v == "(devel)" {
+		return "dev"
+	}
+	return v
+}
 
 // exitCode errors carry a process exit status.
 type exitCode struct {

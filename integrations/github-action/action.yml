@@ -12,7 +12,7 @@ inputs:
     default: terraform
   version:
     description: upds release to use (vX.Y.Z), or a git ref to build from source (needs actions/setup-go)
-    default: main
+    default: v1.0.0
   comment:
     description: Post or update the report as a pull-request comment
     default: "true"
