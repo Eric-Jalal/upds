@@ -48,6 +48,7 @@ mkdir -p "$gostub"
 cat >"$gostub/go" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$CALLS/go"
+echo "GOSUMDB=$GOSUMDB GONOSUMDB=$GONOSUMDB GOPRIVATE=$GOPRIVATE GOINSECURE=$GOINSECURE GOFLAGS=$GOFLAGS GOENV=$GOENV GOPROXY=$GOPROXY" >"$CALLS/go-env"
 echo built >"$GOBIN/upds"
 EOF
 chmod +x "$stubs/uname" "$stubs/curl" "$gostub/go"
@@ -66,7 +67,8 @@ sum() {
 (cd "$releases/v1.0.0" && sum ./*.tar.gz | sed 's|\./||' >checksums.txt)
 
 # run <name> <version> <os> <arch> <with go: yes|no>: runs install.sh, leaves status, bin and calls.
-# TEMP_NAME names the temporary directory (default: tmp).
+# TEMP_NAME names the temporary directory (default: tmp). ACTION_REF is the ref the action is
+# used at. The job's Go settings are hostile on purpose.
 run() {
   name=$1
   bin="$work/$name/bin"
@@ -78,8 +80,9 @@ run() {
     path="$stubs:$gostub:$tools"
   fi
   status=0
-  PATH="$path" UPDS_VERSION=$2 FAKE_OS=$3 FAKE_ARCH=$4 UPDS_BIN="$bin" RUNNER_TEMP="$temp" \
+  PATH="$path" UPDS_VERSION=$2 UPDS_ACTION_REF="${ACTION_REF:-}" FAKE_OS=$3 FAKE_ARCH=$4 UPDS_BIN="$bin" RUNNER_TEMP="$temp" \
     UPDS_RELEASES="stub:/" FAKE_RELEASES="$releases" \
+    GOSUMDB=off GONOSUMDB='github.com/*' GOPRIVATE='github.com/*' GOINSECURE='*' GOFLAGS=-insecure GOPROXY=https://proxy.example \
     "$tools/bash" "$here/install.sh" >"$work/$name/output" 2>&1 || status=$?
 }
 
@@ -123,6 +126,22 @@ check "built from source" '[ "$(cat "$bin/upds")" = built ]'
 run git-ref main Linux x86_64 yes
 check "built from source at the ref" 'grep -q "upds@main" "$CALLS/go"'
 check "no download is tried" '[ ! -f "$CALLS/curl" ]'
+check "the build checks the public checksum database whatever the job set" \
+  '[ "$(cat "$CALLS/go-env")" = "GOSUMDB=sum.golang.org GONOSUMDB= GOPRIVATE= GOINSECURE= GOFLAGS= GOENV=off GOPROXY=https://proxy.example" ]'
+
+# No version asked for: the upds of the ref the action is used at.
+ACTION_REF=v1.0.0 run version-of-the-action-release "" Linux x86_64 no
+check "the released binary of that tag is installed" '[ "$(cat "$bin/upds")" = released ]'
+check "it asked for that release" 'grep -q "stub://v1.0.0/upds_linux_amd64.tar.gz" "$CALLS/curl"'
+
+ACTION_REF=3f2c1ab9d0e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8 run version-of-the-action-commit "" Linux x86_64 yes
+check "built from source at that commit" 'grep -q "upds@3f2c1ab9d0e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8" "$CALLS/go"'
+
+ACTION_REF=v1.0.0 run asked-version-wins main Linux x86_64 yes
+check "the version asked for is used" 'grep -q "upds@main" "$CALLS/go"'
+
+run local-action "" Linux x86_64 yes
+check "an action without a ref builds main" 'grep -q "upds@main" "$CALLS/go"'
 
 run source-without-go main Linux x86_64 no
 check "fails" '[ "$status" != 0 ]'

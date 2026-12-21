@@ -12,6 +12,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: The docs, the action and the examples name this version
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: scripts/check-release-pins.sh "$VERSION"
       - name: Test
         run: go test ./...
       - name: Build

@@ -11,8 +11,11 @@ inputs:
     description: terraform or opentofu
     default: terraform
   version:
-    description: upds release to use (vX.Y.Z), or a git ref to build from source. Building needs actions/setup-go, also for a release that has no binary for the runner's platform
-    default: v1.0.0
+    description: >-
+      upds to use, a release (vX.Y.Z) or a git ref to build from source. Left empty, it is the ref
+      this action is used at, so `...github-action@vX.Y.Z` runs upds vX.Y.Z. Building from source
+      needs actions/setup-go, also for a release that has no binary for the runner's platform
+    default: ""
   comment:
     description: Post or update the report as a pull-request comment
     default: "true"
@@ -42,6 +45,8 @@ runs:
       shell: bash
       env:
         UPDS_VERSION: ${{ inputs.version }}
+        # The ref this action is used at. GitHub fills this context only when it is read in env.
+        UPDS_ACTION_REF: ${{ github.action_ref }}
         # Set here so that no variable of the calling workflow can point the download elsewhere.
         UPDS_RELEASES: https://github.com/Eric-Jalal/upds/releases/download
       run: |

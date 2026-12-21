@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Installs upds for the action into $UPDS_BIN.
 #
+# The version is $UPDS_VERSION, or else the ref the action itself is used at ($UPDS_ACTION_REF: a
+# release tag, a branch or a commit), so the upds that runs always belongs to the action that
+# runs it. An action used from a local path has no ref and gets main.
+#
 # For a release (vX.Y.Z) it takes the released binary for this platform and checks it against
 # the release's checksums. Where a release has no binary for the platform, or the release cannot
 # be reached, it builds that version from source, which needs Go (actions/setup-go). Any other
@@ -10,7 +14,7 @@
 # build.
 set -euo pipefail
 
-version=${UPDS_VERSION:?UPDS_VERSION is not set}
+version=${UPDS_VERSION:-${UPDS_ACTION_REF:-main}}
 bin=${UPDS_BIN:?UPDS_BIN is not set}
 tmp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
 # The action sets UPDS_RELEASES itself, so nothing a workflow puts in the environment moves the
@@ -23,7 +27,10 @@ from_source() {
     echo "::error::building upds $version from source needs Go (actions/setup-go)"
     exit 1
   fi
-  GOBIN="$bin" go install "github.com/Eric-Jalal/upds/cmd/upds@$version"
+  # Whatever the job's environment or an earlier `go env -w` says, the module is checked against
+  # the public checksum database. The proxy stays the job's choice: it cannot pass off other code.
+  GOENV=off GOFLAGS="" GOSUMDB=sum.golang.org GONOSUMDB="" GONOSUMCHECK="" GOPRIVATE="" GONOPROXY="" GOINSECURE="" \
+    GOBIN="$bin" go install "github.com/Eric-Jalal/upds/cmd/upds@$version"
 }
 
 if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -50,8 +57,9 @@ archive="upds_${os}_${arch}.tar.gz"
 
 fetched=no
 if [ -n "$os" ] && [ -n "$arch" ]; then
-  if curl -fsSL -o "$tmp/$archive" "$releases/$version/$archive" &&
-    curl -fsSL -o "$tmp/upds-checksums.txt" "$releases/$version/checksums.txt"; then
+  # -q first: curl then reads no .curlrc.
+  if curl -q -fsSL -o "$tmp/$archive" "$releases/$version/$archive" &&
+    curl -q -fsSL -o "$tmp/upds-checksums.txt" "$releases/$version/checksums.txt"; then
     fetched=yes
   fi
 fi
