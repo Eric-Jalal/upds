@@ -55,3 +55,33 @@ jobs:
           cmp /tmp/upds.bundle examples/provider-demo/internal/provider/upds.bundle
       - name: terraform plan reports what each block needs and whether the identity holds it
         run: examples/provider-demo/run.sh
+
+  # The action itself, used from this checkout on each kind of runner: it builds the upds it came
+  # with and reports on an example plan.
+  action:
+    name: action on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Report on the Google Cloud example plan
+        id: upds
+        uses: ./integrations/github-action
+        with:
+          plan-json: examples/gcp-app/plan-create.json
+          comment: "false"
+      - name: The report exists and names the risky permissions
+        shell: bash
+        env:
+          REPORT: ${{ steps.upds.outputs.report-json }}
+          RISKY: ${{ steps.upds.outputs.risky }}
+        run: |
+          test -s "$REPORT"
+          test "$RISKY" -gt 0
+          upds version
