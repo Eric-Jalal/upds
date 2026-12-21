@@ -15,7 +15,8 @@ inputs:
       upds to use, a release (vX.Y.Z) or a git ref to build from source. Left empty, it is the upds
       this action came with: `...github-action@vX.Y.Z` runs the released upds vX.Y.Z, and a branch
       or a commit builds its own source. Building needs actions/setup-go, also for a release that
-      has no binary for the runner's platform
+      has no binary for the runner's platform, and checks every module against sum.golang.org,
+      directly or through the job's Go proxy
     default: ""
   comment:
     description: Post or update the report as a pull-request comment
@@ -46,8 +47,10 @@ runs:
       shell: bash
       env:
         UPDS_VERSION: ${{ inputs.version }}
-        # The ref this action is used at. GitHub fills this context only when it is read in env.
+        # The ref this action is used at and the repository it comes from. GitHub fills these
+        # contexts only when they are read in env.
         UPDS_ACTION_REF: ${{ github.action_ref }}
+        UPDS_ACTION_REPOSITORY: ${{ github.action_repository }}
         # Set here so that no variable of the calling workflow can point the download elsewhere.
         UPDS_RELEASES: https://github.com/Eric-Jalal/upds/releases/download
       run: |

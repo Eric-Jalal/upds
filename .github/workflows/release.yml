@@ -15,7 +15,11 @@ jobs:
       - name: The docs, the action and the examples name this version
         env:
           VERSION: ${{ github.ref_name }}
-        run: scripts/check-release-pins.sh "$VERSION"
+        run: |
+          # A pre-release (v1.1.0-rc.1) is not what the docs point at, so its pins are not checked.
+          if [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            scripts/check-release-pins.sh "$VERSION"
+          fi
       - name: Test
         run: go test ./...
       - name: Build
@@ -37,4 +41,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.ref_name }}
-        run: gh release create "$VERSION" dist/* --title "$VERSION" --generate-notes --verify-tag
+        run: |
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$VERSION" dist/* --title "$VERSION" --generate-notes --verify-tag "${flags[@]}"

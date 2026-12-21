@@ -7,29 +7,42 @@
 # * A release (vX.Y.Z), asked for or as the ref the action is used at ($UPDS_ACTION_REF): the
 #   released binary for this platform, checked against the release's checksums. Where a release
 #   has no binary for the platform, or cannot be reached, that version is built from source.
-# * The action's own version when its ref is no release (a branch, a commit, a local path): built
-#   from the repository the action came with ($UPDS_ACTION_SOURCE). No name has to be resolved,
-#   so a branch called fix/something works too.
+# * The action's own version when its ref is no release (a branch, a commit, a local path), or
+#   when the action comes from a fork ($UPDS_ACTION_REPOSITORY), whose tags are not upstream's
+#   releases: built from the repository the action came with ($UPDS_ACTION_SOURCE). No name has
+#   to be resolved, so a branch called fix/something works too. A directory that is not the upds
+#   module, such as the root of a repository the action was copied into, is not built.
 # * Any other version asked for: `go install` of that git ref.
 #
-# Building needs Go (actions/setup-go). A binary whose checksum does not match is an error. It
-# is never used and never replaced by a build.
+# Building needs Go (actions/setup-go) and checks every module against the public checksum
+# database, sum.golang.org, reached directly or through the job's Go proxy. A binary whose
+# checksum does not match is an error. It is never used and never replaced by a build.
 set -euo pipefail
 
+upstream=Eric-Jalal/upds
 bin=${UPDS_BIN:?UPDS_BIN is not set}
 tmp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
 # The action sets UPDS_RELEASES itself, so nothing a workflow puts in the environment moves the
 # download, and the checksums that vouch for it, to another place. Tests point it at a stand-in.
-releases=${UPDS_RELEASES:-https://github.com/Eric-Jalal/upds/releases/download}
+releases=${UPDS_RELEASES:-https://github.com/$upstream/releases/download}
 mkdir -p "$bin"
+
+lower() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
 
 version=${UPDS_VERSION:-}
 source_dir=""
+download=yes
 if [ -z "$version" ]; then
   version=${UPDS_ACTION_REF:-}
   source_dir=${UPDS_ACTION_SOURCE:-}
-  if [ -n "$source_dir" ] && [ ! -f "$source_dir/go.mod" ]; then
+  if [ -z "$source_dir" ] || ! grep -Eq "^module github\.com/$upstream[[:space:]]*\$" "$source_dir/go.mod" 2>/dev/null; then
     source_dir=""
+  fi
+  repository=${UPDS_ACTION_REPOSITORY:-}
+  if [ -n "$repository" ] && [ "$(lower "$repository")" != "$(lower "$upstream")" ]; then
+    download=no
   fi
   if [ -z "$version" ] && [ -z "$source_dir" ]; then
     version=main
@@ -52,10 +65,14 @@ if [ "$os" = windows ]; then
   exe=upds.exe
 fi
 
-# Whatever the job's environment or an earlier `go env -w` says, modules are checked against the
-# public checksum database. The proxy stays the job's choice: it cannot pass off other code.
+# Runs go for this runner and with every module checked against the public checksum database,
+# whatever the job's environment or an earlier `go env -w` says. The proxy stays the job's
+# choice, also one set with `go env -w`: under that check it cannot pass off other code.
 checked_go() {
-  GOENV=off GOFLAGS="" GOSUMDB=sum.golang.org GONOSUMDB="" GONOSUMCHECK="" GOPRIVATE="" GONOPROXY="" GOINSECURE="" go "$@"
+  local proxy
+  proxy=$(go env GOPROXY)
+  GOENV=off GOFLAGS="" GOPROXY="$proxy" GOSUMDB=sum.golang.org GONOSUMDB="" GONOSUMCHECK="" GOPRIVATE="" GONOPROXY="" GOINSECURE="" \
+    GOOS="" GOARCH="" go "$@"
 }
 
 from_source() {
@@ -66,11 +83,11 @@ from_source() {
   if [ -n "$source_dir" ]; then
     (cd "$source_dir" && checked_go build -trimpath -buildvcs=false -o "$bin/$exe" ./cmd/upds)
   else
-    GOBIN="$bin" checked_go install "github.com/Eric-Jalal/upds/cmd/upds@$version"
+    GOBIN="$bin" checked_go install "github.com/$upstream/cmd/upds@$version"
   fi
 }
 
-if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if [ "$download" = no ] || [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   from_source
   exit 0
 fi
