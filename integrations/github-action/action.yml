@@ -12,9 +12,10 @@ inputs:
     default: terraform
   version:
     description: >-
-      upds to use, a release (vX.Y.Z) or a git ref to build from source. Left empty, it is the ref
-      this action is used at, so `...github-action@vX.Y.Z` runs upds vX.Y.Z. Building from source
-      needs actions/setup-go, also for a release that has no binary for the runner's platform
+      upds to use, a release (vX.Y.Z) or a git ref to build from source. Left empty, it is the upds
+      this action came with: `...github-action@vX.Y.Z` runs the released upds vX.Y.Z, and a branch
+      or a commit builds its own source. Building needs actions/setup-go, also for a release that
+      has no binary for the runner's platform
     default: ""
   comment:
     description: Post or update the report as a pull-request comment
@@ -52,7 +53,8 @@ runs:
       run: |
         set -euo pipefail
         bin="$RUNNER_TEMP/upds-bin"
-        UPDS_BIN="$bin" bash "$GITHUB_ACTION_PATH/install.sh"
+        # The repository this action came with is two directories up: the source of its own upds.
+        UPDS_BIN="$bin" UPDS_ACTION_SOURCE="$GITHUB_ACTION_PATH/../.." bash "$GITHUB_ACTION_PATH/install.sh"
         echo "$bin" >> "$GITHUB_PATH"
     - name: Derive the permissions
       id: report

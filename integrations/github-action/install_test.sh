@@ -43,32 +43,50 @@ src="$FAKE_RELEASES/${url#stub://}"
 [ -f "$src" ] || exit 22
 cp "$src" "$out"
 EOF
+# go install <module>@<version> writes $GOBIN/upds, go build ... -o <file> writes that file. Both
+# record their arguments, the directory they ran in and the Go settings they saw.
 gostub="$work/gostub"
 mkdir -p "$gostub"
 cat >"$gostub/go" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$CALLS/go"
+echo "$PWD" >"$CALLS/go-dir"
 echo "GOSUMDB=$GOSUMDB GONOSUMDB=$GONOSUMDB GOPRIVATE=$GOPRIVATE GOINSECURE=$GOINSECURE GOFLAGS=$GOFLAGS GOENV=$GOENV GOPROXY=$GOPROXY" >"$CALLS/go-env"
-echo built >"$GOBIN/upds"
+out="$GOBIN/upds"
+while [ $# -gt 0 ]; do
+  if [ "$1" = -o ]; then
+    out=$2
+  fi
+  shift
+done
+echo built >"$out"
 EOF
 chmod +x "$stubs/uname" "$stubs/curl" "$gostub/go"
 
-# A release with binaries for linux/amd64, darwin/arm64 and windows/amd64.
+# A release with binaries for linux/amd64, darwin/arm64 and windows/amd64. Its version is one
+# the real project will not reach soon, so it is never mistaken for a pin of a real release.
+rel=v90.0.0
 releases="$work/releases"
-mkdir -p "$releases/v1.0.0" "$work/payload"
+mkdir -p "$releases/$rel" "$work/payload"
 echo released >"$work/payload/upds"
 echo released >"$work/payload/upds.exe"
-tar -czf "$releases/v1.0.0/upds_linux_amd64.tar.gz" -C "$work/payload" upds
-tar -czf "$releases/v1.0.0/upds_darwin_arm64.tar.gz" -C "$work/payload" upds
-tar -czf "$releases/v1.0.0/upds_windows_amd64.tar.gz" -C "$work/payload" upds.exe
+tar -czf "$releases/$rel/upds_linux_amd64.tar.gz" -C "$work/payload" upds
+tar -czf "$releases/$rel/upds_darwin_arm64.tar.gz" -C "$work/payload" upds
+tar -czf "$releases/$rel/upds_windows_amd64.tar.gz" -C "$work/payload" upds.exe
 sum() {
   if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
-(cd "$releases/v1.0.0" && sum ./*.tar.gz | sed 's|\./||' >checksums.txt)
+(cd "$releases/$rel" && sum ./*.tar.gz | sed 's|\./||' >checksums.txt)
+
+# The repository an action comes with. PWD of the build is compared with its real path.
+mkdir -p "$work/action-source"
+action_source=$(cd "$work/action-source" && pwd -P)
+echo "module github.com/Eric-Jalal/upds" >"$action_source/go.mod"
 
 # run <name> <version> <os> <arch> <with go: yes|no>: runs install.sh, leaves status, bin and calls.
-# TEMP_NAME names the temporary directory (default: tmp). ACTION_REF is the ref the action is
-# used at. The job's Go settings are hostile on purpose.
+# Set before the call: ACTION_REF, the ref the action is used at, ACTION_SOURCE, the repository
+# it came with, TEMP_NAME, the name of the temporary directory. The job's Go settings are
+# hostile on purpose.
 run() {
   name=$1
   bin="$work/$name/bin"
@@ -80,7 +98,8 @@ run() {
     path="$stubs:$gostub:$tools"
   fi
   status=0
-  PATH="$path" UPDS_VERSION=$2 UPDS_ACTION_REF="${ACTION_REF:-}" FAKE_OS=$3 FAKE_ARCH=$4 UPDS_BIN="$bin" RUNNER_TEMP="$temp" \
+  PATH="$path" UPDS_VERSION=$2 UPDS_ACTION_REF="${ACTION_REF:-}" UPDS_ACTION_SOURCE="${ACTION_SOURCE:-}" \
+    FAKE_OS=$3 FAKE_ARCH=$4 UPDS_BIN="$bin" RUNNER_TEMP="$temp" \
     UPDS_RELEASES="stub:/" FAKE_RELEASES="$releases" \
     GOSUMDB=off GONOSUMDB='github.com/*' GOPRIVATE='github.com/*' GOINSECURE='*' GOFLAGS=-insecure GOPROXY=https://proxy.example \
     "$tools/bash" "$here/install.sh" >"$work/$name/output" 2>&1 || status=$?
@@ -94,72 +113,102 @@ check() {
   fi
 }
 
-run released-linux v1.0.0 Linux x86_64 no
+built_from_action_source() {
+  [ "$(cd "$(cat "$CALLS/go-dir")" && pwd -P)" = "$action_source" ] && grep -q "^build " "$CALLS/go"
+}
+
+# --- a release the workflow asks for ---
+
+run released-linux $rel Linux x86_64 no
 check "exit status 0" '[ "$status" = 0 ]'
 check "the released binary is installed" '[ "$(cat "$bin/upds")" = released ]'
 
-run released-macos v1.0.0 Darwin arm64 no
+run released-macos $rel Darwin arm64 no
 check "the released binary is installed" '[ "$(cat "$bin/upds")" = released ]'
 
-run released-windows v1.0.0 MINGW64_NT-10.0-20348 x86_64 no
+run released-windows $rel MINGW64_NT-10.0-20348 x86_64 no
 check "upds.exe is installed" '[ "$(cat "$bin/upds.exe")" = released ]'
 
 # A Windows runner's temporary directory has a drive colon and backslashes. GNU sha256sum marks
 # the hash of such a file name and GNU tar reads the colon as a remote host, so neither may be
 # given the path as a name.
-TEMP_NAME='D:\a\_temp' run windows-temp-path v1.0.0 MINGW64_NT-10.0-20348 x86_64 no
+TEMP_NAME='D:\a\_temp' run windows-temp-path $rel MINGW64_NT-10.0-20348 x86_64 no
 check "exit status 0" '[ "$status" = 0 ]'
 check "upds.exe is installed" '[ "$(cat "$bin/upds.exe")" = released ]'
 
-run no-binary-for-platform v1.0.0 Linux aarch64 yes
+run no-binary-for-platform $rel Linux aarch64 yes
 check "exit status 0" '[ "$status" = 0 ]'
-check "built from source at the same version" 'grep -q "install github.com/Eric-Jalal/upds/cmd/upds@v1.0.0" "$CALLS/go"'
+check "built from source at the same version" 'grep -q "^install github.com/Eric-Jalal/upds/cmd/upds@$rel\$" "$CALLS/go"'
 check "says why" 'grep -q "building it from source" "$work/$name/output"'
 
-run unknown-platform v1.0.0 FreeBSD amd64 yes
+run unknown-platform $rel FreeBSD amd64 yes
 check "built from source" '[ "$(cat "$bin/upds")" = built ]'
 check "no download is tried" '[ ! -f "$CALLS/curl" ]'
 
-run release-not-published v9.9.9 Linux x86_64 yes
+run release-not-published v91.0.0 Linux x86_64 yes
 check "built from source" '[ "$(cat "$bin/upds")" = built ]'
 
+# --- a git ref the workflow asks for ---
+
 run git-ref main Linux x86_64 yes
-check "built from source at the ref" 'grep -q "upds@main" "$CALLS/go"'
+check "built from source at the ref" 'grep -q "^install github.com/Eric-Jalal/upds/cmd/upds@main\$" "$CALLS/go"'
 check "no download is tried" '[ ! -f "$CALLS/curl" ]'
 check "the build checks the public checksum database whatever the job set" \
   '[ "$(cat "$CALLS/go-env")" = "GOSUMDB=sum.golang.org GONOSUMDB= GOPRIVATE= GOINSECURE= GOFLAGS= GOENV=off GOPROXY=https://proxy.example" ]'
-
-# No version asked for: the upds of the ref the action is used at.
-ACTION_REF=v1.0.0 run version-of-the-action-release "" Linux x86_64 no
-check "the released binary of that tag is installed" '[ "$(cat "$bin/upds")" = released ]'
-check "it asked for that release" 'grep -q "stub://v1.0.0/upds_linux_amd64.tar.gz" "$CALLS/curl"'
-
-ACTION_REF=3f2c1ab9d0e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8 run version-of-the-action-commit "" Linux x86_64 yes
-check "built from source at that commit" 'grep -q "upds@3f2c1ab9d0e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8" "$CALLS/go"'
-
-ACTION_REF=v1.0.0 run asked-version-wins main Linux x86_64 yes
-check "the version asked for is used" 'grep -q "upds@main" "$CALLS/go"'
-
-run local-action "" Linux x86_64 yes
-check "an action without a ref builds main" 'grep -q "upds@main" "$CALLS/go"'
 
 run source-without-go main Linux x86_64 no
 check "fails" '[ "$status" != 0 ]'
 check "says it needs Go" 'grep -q "needs Go" "$work/$name/output"'
 
+ACTION_REF=$rel ACTION_SOURCE="$action_source" run asked-version-wins main Linux x86_64 yes
+check "the version asked for is installed" 'grep -q "^install github.com/Eric-Jalal/upds/cmd/upds@main\$" "$CALLS/go"'
+
+# --- no version asked for: the upds the action came with ---
+
+ACTION_REF=$rel ACTION_SOURCE="$action_source" run action-at-a-release "" Linux x86_64 no
+check "the released binary of that tag is installed" '[ "$(cat "$bin/upds")" = released ]'
+check "it asked for that release" 'grep -q "stub://$rel/upds_linux_amd64.tar.gz" "$CALLS/curl"'
+
+ACTION_REF=$rel ACTION_SOURCE="$action_source" run action-at-a-release-without-binary "" Linux aarch64 yes
+check "built from the action's own source" built_from_action_source
+check "the build is installed" '[ "$(cat "$bin/upds")" = built ]'
+
+ACTION_REF=3f2c1ab9d0e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8 ACTION_SOURCE="$action_source" run action-at-a-commit "" Linux x86_64 yes
+check "built from the action's own source" built_from_action_source
+check "no download is tried" '[ ! -f "$CALLS/curl" ]'
+
+# Go cannot resolve a branch name with a slash, so the name must never reach it.
+ACTION_REF=fix/installer ACTION_SOURCE="$action_source" run action-at-a-branch-with-a-slash "" Linux x86_64 yes
+check "exit status 0" '[ "$status" = 0 ]'
+check "built from the action's own source" built_from_action_source
+check "the branch name is not given to go" '! grep -q "fix/installer" "$CALLS/go"'
+check "the build checks the public checksum database" 'grep -q "GOSUMDB=sum.golang.org GONOSUMDB= " "$CALLS/go-env"'
+
+ACTION_SOURCE="$action_source" run action-from-a-local-path "" MINGW64_NT-10.0-20348 x86_64 yes
+check "built from the action's own source" built_from_action_source
+check "as upds.exe" '[ "$(cat "$bin/upds.exe")" = built ]'
+
+run no-ref-and-no-source "" Linux x86_64 yes
+check "falls back to main" 'grep -q "^install github.com/Eric-Jalal/upds/cmd/upds@main\$" "$CALLS/go"'
+
+ACTION_REF=feature ACTION_SOURCE="$work/not-a-repository" run source-that-is-no-repository "" Linux x86_64 yes
+check "the ref is installed with go install" 'grep -q "^install github.com/Eric-Jalal/upds/cmd/upds@feature\$" "$CALLS/go"'
+
+# --- checksums ---
+
 # A tampered archive: the checksum no longer matches, with Go at hand to tempt a fallback.
 echo tampered >"$work/payload/upds"
-tar -czf "$releases/v1.0.0/upds_linux_amd64.tar.gz" -C "$work/payload" upds
-run tampered-binary v1.0.0 Linux x86_64 yes
+tar -czf "$releases/$rel/upds_linux_amd64.tar.gz" -C "$work/payload" upds
+ACTION_SOURCE="$action_source" run tampered-binary $rel Linux x86_64 yes
 check "fails" '[ "$status" != 0 ]'
 check "nothing is installed" '[ ! -e "$bin/upds" ]'
 check "no build replaces it" '[ ! -f "$CALLS/go" ]'
 check "names the checksum" 'grep -q "checksum" "$work/$name/output"'
 
 # An archive the checksums file does not list.
-grep -v darwin "$releases/v1.0.0/checksums.txt" >"$releases/v1.0.0/checksums.new"
-mv "$releases/v1.0.0/checksums.new" "$releases/v1.0.0/checksums.txt"
-run unlisted-binary v1.0.0 Darwin arm64 yes
+grep -v darwin "$releases/$rel/checksums.txt" >"$releases/$rel/checksums.new"
+mv "$releases/$rel/checksums.new" "$releases/$rel/checksums.txt"
+run unlisted-binary $rel Darwin arm64 yes
 check "fails" '[ "$status" != 0 ]'
 check "nothing is installed" '[ ! -e "$bin/upds" ]'
 

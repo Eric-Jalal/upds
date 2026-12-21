@@ -16,7 +16,8 @@ fi
 cd "$(dirname "$0")/.."
 
 pattern='(github-action|cmd/upds(-broker)?)@v[0-9]+\.[0-9]+\.[0-9]+|UPDS_VERSION: v[0-9]+\.[0-9]+\.[0-9]+'
-pins=$(grep -rnoE "$pattern" README.md docs examples integrations || true)
+# Tests are not something a reader copies, and their made-up versions are no pins.
+pins=$(grep -rnoE --exclude='*_test.sh' --exclude='*_test.go' "$pattern" README.md docs examples integrations || true)
 if [ -z "$pins" ]; then
   echo "no version pin found: this script's pattern no longer matches the documentation"
   exit 1
