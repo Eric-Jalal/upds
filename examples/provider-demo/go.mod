@@ -3,8 +3,8 @@ module github.com/Eric-Jalal/upds/examples/provider-demo
 go 1.26.0
 
 require (
-	github.com/Eric-Jalal/upds v0.0.0
-	github.com/Eric-Jalal/upds/sdk/tfframework v0.0.0
+	github.com/Eric-Jalal/upds v1.0.0
+	github.com/Eric-Jalal/upds/sdk/tfframework v1.0.0
 	github.com/hashicorp/terraform-plugin-framework v1.19.0
 )
 

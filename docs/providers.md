@@ -105,6 +105,16 @@ becomes yours.
 
 ## 2. Ship it in the binary
 
+Add the two Go packages to the provider:
+
+```bash
+go get github.com/Eric-Jalal/upds/sdk github.com/Eric-Jalal/upds/sdk/tfframework
+```
+
+`sdk` loads the declarations and holds the identity checks. `sdk/tfframework` connects them to
+terraform-plugin-framework. It is a module of its own, so `sdk` alone does not bring the
+framework into a provider that does not use it.
+
 ```bash
 upds validate upds/                                   # check every file
 upds bundle upds/ -o internal/provider/upds.bundle    # pack (go generate this)
