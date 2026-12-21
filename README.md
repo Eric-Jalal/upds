@@ -123,9 +123,9 @@ JSON report.
 | Resource changes | Plan JSON | Median time |
 |---|---|---|
 | 7 | 25 kB | 0.10 s |
-| 105 | 257 kB | 0.11 s |
+| 105 | 258 kB | 0.11 s |
 | 1,001 | 2.4 MB | 0.19 s |
-| 10,003 | 23.9 MB | 1.04 s |
+| 10,003 | 23.9 MB | 1.02 s |
 
 Median of five runs on a laptop (Apple M2 Pro, macOS, Go 1.26). Loading the catalogs is most of
 the first rows. After that the time grows with the size of the plan.
