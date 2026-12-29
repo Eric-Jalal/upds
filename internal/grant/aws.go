@@ -45,15 +45,23 @@ var (
 	roleARNPattern    = regexp.MustCompile(`^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$`)
 	// A name may hold a hyphen: AWS lists vpc-lattice:AssociateViaAWSService-EventsAndStates.
 	actionPattern = regexp.MustCompile(`^[a-z0-9-]+:[A-Za-z0-9*-]+$`)
+	// A grant id ends in hex digits after a dash: they mark the statements a grant wrote.
+	idPattern = regexp.MustCompile(`^[A-Za-z0-9]{1,32}-[0-9a-f]{8,40}$`)
 )
 
 // AWSRequest is what to grant to a role.
 type AWSRequest struct {
+	// ID names the grant. Empty: a new one is made. With an ID, granting twice is safe: a live
+	// grant that bears the ID is taken as this grant, already written.
+	ID         string
 	Role       string // role name
 	PolicyName string // inline policy name
 	Actions    []string
-	TTL        time.Duration
-	Reason     string
+	// TTL is how long the grant lasts from now. Expires, when set, takes its place: the moment
+	// the grant ends, as someone else fixed it.
+	TTL     time.Duration
+	Expires time.Time
+	Reason  string
 }
 
 func validateActions(actions []string) error {
@@ -75,10 +83,12 @@ func (req AWSRequest) Validate() error {
 		return fmt.Errorf("role %q is not an IAM role name", req.Role)
 	case !policyNamePattern.MatchString(req.PolicyName):
 		return fmt.Errorf("policy name %q is not valid", req.PolicyName)
-	case req.TTL <= 0 || req.TTL > MaxTTL:
+	case req.Expires.IsZero() && (req.TTL <= 0 || req.TTL > MaxTTL):
 		return fmt.Errorf("ttl %s: between 1s and %s", req.TTL, MaxTTL)
 	case len(req.Reason) > 200:
 		return errors.New("reason longer than 200 characters")
+	case req.ID != "" && !idPattern.MatchString(req.ID):
+		return fmt.Errorf("grant id %q: letters and digits, a dash, then hex digits", req.ID)
 	}
 	return validateActions(req.Actions)
 }
@@ -89,11 +99,24 @@ func (a *AWS) Grant(ctx context.Context, req AWSRequest) (*Record, error) {
 		return nil, err
 	}
 	now := a.Now().UTC().Truncate(time.Second)
-	rec := &Record{ID: newID(), Platform: "aws", Role: req.Role, PolicyName: req.PolicyName,
-		Permissions: sorted(req.Actions), Created: now, Expires: now.Add(req.TTL), Reason: req.Reason}
+	end, err := endOf(now, req.TTL, req.Expires)
+	if err != nil {
+		return nil, err
+	}
+	id := req.ID
+	if id == "" {
+		id = newID()
+	}
+	rec := &Record{ID: id, Platform: "aws", Role: req.Role, PolicyName: req.PolicyName,
+		Permissions: sorted(req.Actions), Created: now, Expires: end, Reason: req.Reason}
 	existing, err := a.current(ctx, req.Role, req.PolicyName)
 	if err != nil {
 		return nil, err
+	}
+	if existing != nil && existing.expires.After(now) && req.ID != "" && existing.marks[grantMark(id)] {
+		// The same grant, written before: a second try after a lost answer finds its work done.
+		rec.Expires = existing.expires
+		return rec, nil
 	}
 	if existing != nil && existing.expires.After(now) {
 		return nil, fmt.Errorf("role %s already holds a live grant in %s until %s; revoke it or wait for it to expire",

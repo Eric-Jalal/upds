@@ -222,3 +222,71 @@ func TestSessionPolicyNeverWidensDataReads(t *testing.T) {
 		t.Errorf("ordinary reads should be compressed (widened %d)", len(widened))
 	}
 }
+
+// A grant whose id is given by the caller can be written twice: the second try finds the grant
+// the first one wrote. A grantor that was stopped midway relies on this.
+func TestAWSGrantWithAGivenIDIsSafeToRepeat(t *testing.T) {
+	a, fi, _ := newAWS()
+	req := AWSRequest{ID: "o-0123456789abcdef01234567", Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"}, TTL: time.Hour}
+	first, err := a.Grant(context.Background(), req)
+	if err != nil || first.ID != req.ID {
+		t.Fatalf("grant: %v %+v", err, first)
+	}
+	written := fi.policies["terraform-apply/upds-prod"]
+	// Later, with less of the hour left, the same id again.
+	a.Now = func() time.Time { return time.Date(2026, 12, 16, 10, 20, 0, 0, time.UTC) }
+	again, err := a.Grant(context.Background(), req)
+	if err != nil {
+		t.Fatalf("the same grant again: %v", err)
+	}
+	if fi.policies["terraform-apply/upds-prod"] != written || !again.Expires.Equal(first.Expires) {
+		t.Errorf("the second try wrote the grant again, or changed its end: %s, first %s", again.Expires, first.Expires)
+	}
+	// Another id finds the policy taken, as before.
+	other := req
+	other.ID = "o-fedcba9876543210fedcba98"
+	if _, err := a.Grant(context.Background(), other); err == nil || !strings.Contains(err.Error(), "live grant") {
+		t.Errorf("another grant on the same policy: %v", err)
+	}
+	// And the record removes it.
+	if err := a.Revoke(context.Background(), again); err != nil || len(fi.policies) != 0 {
+		t.Errorf("revoke by the second try's record: %v, %v", err, fi.policies)
+	}
+	for _, bad := range []string{"no-dash-hex", "x", "o-XYZ", "o-12", "has space-0123456789abcdef"} {
+		r := req
+		r.ID = bad
+		if _, err := a.Grant(context.Background(), r); err == nil {
+			t.Errorf("the id %q was accepted", bad)
+		}
+	}
+}
+
+// A grant whose end was fixed by someone else ends then, to the second, and never later.
+func TestAWSGrantWithAFixedEnd(t *testing.T) {
+	a, fi, _ := newAWS() // 10:00:00
+	end := time.Date(2026, 12, 16, 10, 30, 0, 700e6, time.UTC)
+	rec, err := a.Grant(context.Background(), AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"}, Expires: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rec.Expires.Equal(end.Truncate(time.Second)) || !strings.Contains(fi.policies["terraform-apply/upds-prod"], "2026-12-16T10:30:00Z") {
+		t.Errorf("the grant ends at %s, the fixed end is %s", rec.Expires, end)
+	}
+	_ = a.Revoke(context.Background(), rec)
+	// The longest grant, fixed by a clock that is two minutes ahead of this one, is still a grant.
+	if _, err := a.Grant(context.Background(), AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"},
+		Expires: time.Date(2026, 12, 16, 22, 1, 30, 0, time.UTC)}); err != nil {
+		t.Errorf("12 hours from a clock 90 seconds ahead: %v", err)
+	}
+	for name, bad := range map[string]time.Time{
+		"an end that has passed":   time.Date(2026, 12, 16, 9, 59, 0, 0, time.UTC),
+		"an end that is now":       time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC),
+		"an end a day from now":    time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC),
+		"an end 13 hours from now": time.Date(2026, 12, 16, 23, 0, 0, 0, time.UTC),
+	} {
+		a2, _, _ := newAWS()
+		if _, err := a2.Grant(context.Background(), AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"}, Expires: bad}); err == nil {
+			t.Errorf("%s: granted", name)
+		}
+	}
+}

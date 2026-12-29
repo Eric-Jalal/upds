@@ -1,0 +1,134 @@
+# The grantor
+
+`upds-grantor` writes the grants of one target. It runs beside the account or project it guards
+and holds one narrow right there: to write a grant onto one deploy identity. The approval broker
+then needs no credentials for that target at all.
+
+```
+approval broker                      account 111122223333
+(no cloud credentials)               ┌──────────────────────────────────────────┐
+        ▲      │                     │  upds-grantor ──▶ role terraform-apply   │
+        │      └── signed orders ──▶ │  (three IAM actions on that one role)    │
+        └────── signed receipts ──── │                                          │
+                                     └──────────────────────────────────────────┘
+   the grantor asks. Nothing reaches into the account.
+```
+
+One broker can serve many accounts this way and hold a right in none of them. A broker that was
+taken over can sign orders. Each grantor then decides alone what it carries out.
+
+## What it does with an order
+
+It fetches the orders that wait for its target with a signed poll, and for each one:
+
+1. It checks the order the way [the grant order's document](grant-order.md) asks: a signature
+   by a key of the broker that it was given, no field it does not know, its own target and
+   platform, not from the future, not waited too long, a grant that ends within 12 hours.
+2. It checks the order against its own configuration. The grantee has to be the one deploy
+   identity this grantor was set up for. An order that names another identity is answered
+   `failed`, whoever signed it. So is one for a slot it does not have.
+3. It carries the order out once. Where it is about to write is written down in its state
+   directory first, and the receipt after. A second copy of an order gets the same receipt again
+   and nothing is written twice. This holds after a restart and after the grant was ended: an
+   ended grant is not written again from a copy of its order.
+4. It answers with a signed receipt: `granted` and where, `failed` and why, or `ended`.
+
+Orders to end are carried out before orders to grant, so a slot is free before the next grant
+is written into it. An order to end that comes before its grant was written stops that grant:
+its order is not carried out when it comes.
+
+When a grant has ended by itself, the grantor removes what is left of it, so the role is tidy
+for the next one.
+
+A grant ends at the moment the order says, to the second, and never later. The grantor does not
+add a length to its own clock.
+
+| If the grantor | then |
+|---|---|
+| is stopped while the platform call is on its way, or the call runs out of time | the order is not answered: whether the call took effect is not known. The next round does it again under the same grant id, which finds the work done or does it |
+| was stopped after it wrote the grant and before it wrote that down | an order to end still removes the grant: where it was about to write was written down first |
+| gets an answer "no" from the platform | that is the answer to the order: `failed`, with the platform's reason. It is not tried again behind the broker's back |
+
+## Setting one up
+
+**1. Make its key**, on the machine it will run on:
+
+```
+upds-grantor key --out /etc/upds/grantor.key
+```
+
+The private key goes to the file, readable by its owner only. The public key is printed.
+
+**2. Tell the broker.** Put the public key into the target, in the broker's policy. On the
+approval page of that policy change a new grantor key is marked as loosening: its holder
+receives the target's orders, and its receipts are believed.
+
+```yaml
+targets:
+  - name: prod
+    platform: aws
+    aws: {role: terraform-apply}
+    grantor:
+      keys: ["ed25519:…"]
+```
+
+**3. Get the broker's key** for orders: `upds-broker order-key`.
+
+**4. Write its configuration:**
+
+```yaml
+# /etc/upds/grantor.yaml
+broker: https://approve.example.com
+broker_keys: ["ed25519:…"]          # from upds-broker order-key
+target: prod
+platform: aws
+aws: {role: terraform-apply}        # the one role it writes grants onto
+key_file: /etc/upds/grantor.key
+state: /var/lib/upds-grantor        # must outlive a restart
+```
+
+On Google Cloud:
+
+```yaml
+platform: gcp
+gcp:
+  project: shop-prod
+  member: serviceAccount:terraform-apply@shop-prod.iam.gserviceaccount.com
+  role_id: upds_prod
+```
+
+`upds-grantor check --config /etc/upds/grantor.yaml` reads all of it and says what this grantor
+would do, without touching the platform.
+
+**5. Give it its rights**, and nothing else:
+
+| Platform | What the grantor's own identity needs |
+|---|---|
+| AWS | `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the one deploy role. [deploy/aws-target](../deploy/aws-target) gives exactly that to the role named in `grantor_role_arn`, and puts the deploy role under a permissions boundary the grantor cannot change |
+| Google Cloud | Role Administrator, and Project IAM Admin limited by a condition to the grant roles, as [deploy/gcp-cloud-run](../deploy/gcp-cloud-run) gives the broker today |
+
+**6. Run it**: `upds-grantor run --config /etc/upds/grantor.yaml`. It needs to reach the broker
+over HTTPS, and nothing needs to reach it. It writes one line of JSON per event to standard
+error.
+
+## What it trusts, and what it does not
+
+| It trusts | For |
+|---|---|
+| its own configuration | where a grant goes: one role, or one member of one project. No order can change that |
+| the broker's key | that an order was approved. It still holds the order to its own rules and to its configuration |
+| its state directory | what it carried out already. Keep it on storage that outlives a restart, readable by the grantor only |
+| the platform's ceiling | what a grant may hold at most. The grantor writes what an approved order says, and the permissions boundary or organization policy above it decides what of that can ever take effect |
+
+It does not trust the network, the time on the broker, or an order's word about who the grantee
+is.
+
+## Limits
+
+* One grantor serves one target. Several targets in one account run several grantors, or one
+  process each.
+* A grantor that is down delays grants, and the broker fails a request after 45 seconds without
+  an answer. It does not make anything less safe: grants end by themselves.
+* Kubernetes is not a platform of the grantor yet.
+* It has been tested against stand-ins for IAM and, end to end, against the real broker over
+  HTTPS. It has not run against a real account.
