@@ -39,9 +39,10 @@ type field struct {
 }
 
 type figures struct {
-	facts map[string]fact
-	field field
-	ex    *example
+	facts      map[string]fact
+	field      field
+	ex         *example
+	rasterRuns [][]float64 // per target, the minutes at which its runs start
 }
 
 func newFigures(dataDir string) (*figures, error) {
@@ -107,6 +108,18 @@ func (f *figures) derive() {
 	set("exposure_upds", with, "permissions of the change × grant length × runs a month")
 	set("exposure_ratio", math.Round(today/with), "the two sums divided, rounded")
 	set("grant_share_of_month_percent", math.Round(grant/(hours*60)*10000)/100, "grant length as a share of a month")
+
+	// The organisation of the scale page: a model, drawn once.
+	targets := int(f.facts["scale_targets"].Value)
+	f.rasterRuns = rasterModel(targets, f.facts["scale_runs_per_target_per_working_day"].Value)
+	drawn := 0
+	for _, row := range f.rasterRuns {
+		drawn += len(row)
+	}
+	set("scale_runs_drawn", float64(drawn), "counted in the model behind the raster")
+	set("scale_hours_today", float64(targets)*hours, "targets × hours in a month")
+	set("scale_hours_upds", float64(drawn)*grant/60, "runs in the model × grant length")
+	set("scale_share_percent", math.Round(float64(drawn)*grant/60/(float64(targets)*hours)*10000)/100, "the two sums divided")
 }
 
 func readJSON(file string, into any) error {
@@ -144,9 +157,13 @@ func (f *figures) funcs() template.FuncMap {
 			}
 			return v.Source, nil
 		},
-		"figMonth": f.month,
-		"figField": f.fieldFigure,
-		"figRun":   f.run,
+		"figMonth":    f.month,
+		"figField":    f.fieldFigure,
+		"figRun":      f.run,
+		"figCoverage": f.coverage,
+		"figCeiling":  f.ceiling,
+		"figRaster":   f.raster,
+		"figPlanes":   f.planes,
 		// The example, as the tool sees it.
 		"example": func() *example { return f.ex },
 		"risky": func() []derive.Usage {

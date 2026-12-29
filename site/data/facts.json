@@ -76,5 +76,74 @@
     "value": 2,
     "source": "Google Cloud, Access change propagation: a policy change takes effect in 'typically 2 minutes, potentially 7 minutes or longer'",
     "read": "2026-12-22"
+  },
+  "gcp_types_with_gaps": {
+    "value": 273,
+    "source": "catalog/gcp-coverage.json, release v1.0.0"
+  },
+  "gcp_types_empty": {
+    "value": 251,
+    "source": "catalog/gcp-coverage.json, release v1.0.0"
+  },
+  "aws_types_with_gaps": {
+    "value": 79,
+    "source": "catalog/aws-coverage.json, release v1.0.0"
+  },
+  "gcp_operations": {
+    "value": 11079,
+    "source": "operations in catalog/gcp.jsonl, release v1.0.0 (catalog/README.md says how to count)"
+  },
+  "gcp_operations_conditional": {
+    "value": 755,
+    "source": "operations with a condition in catalog/gcp.jsonl, release v1.0.0"
+  },
+  "gcp_types_conditional": {
+    "value": 179,
+    "source": "resource types with a conditional operation in catalog/gcp.jsonl, release v1.0.0"
+  },
+  "curated_manifests": {
+    "value": 19,
+    "source": "the manifests directory of the repository, release v1.0.0"
+  },
+  "awscc_schemas": {
+    "value": 1849,
+    "source": "CloudFormation schema files in internal/service/cloudformation/schemas of hashicorp/terraform-provider-awscc, main branch",
+    "read": "2026-12-29"
+  },
+  "verify_recall_percent": {
+    "value": 100,
+    "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0, create, update and destroy"
+  },
+  "verify_precision_create_percent": {
+    "value": 58,
+    "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0"
+  },
+  "verify_precision_update_percent": {
+    "value": 75,
+    "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0"
+  },
+  "verify_precision_destroy_percent": {
+    "value": 81,
+    "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0"
+  },
+  "bench_small_seconds": {
+    "value": 0.1,
+    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0: 7 resource changes"
+  },
+  "bench_large_changes": {
+    "value": 10003,
+    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0"
+  },
+  "bench_large_seconds": {
+    "value": 1.02,
+    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0: 10,003 resource changes, 23.9 MB of plan"
+  },
+  "scale_targets": {
+    "value": 130,
+    "source": "an assumption made for the illustration, not a measurement"
+  },
+  "scale_runs_per_target_per_working_day": {
+    "value": 0.5,
+    "source": "an assumption made for the illustration, not a measurement"
   }
 }
