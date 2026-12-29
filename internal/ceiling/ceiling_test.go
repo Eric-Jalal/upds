@@ -1,0 +1,151 @@
+package ceiling
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func TestCeilingOutside(t *testing.T) {
+	perms := []string{"compute.instances.create", "compute.disks.create", "storage.buckets.setIamPolicy", "iam.serviceAccounts.actAs", "pubsub.topics.create"}
+	for name, c := range map[string]struct {
+		ceiling *Ceiling
+		want    []string
+	}{
+		"no ceiling":        {nil, nil},
+		"allow list":        {&Ceiling{Allow: []string{"compute.*", "pubsub.*"}}, []string{"iam.serviceAccounts.actAs", "storage.buckets.setIamPolicy"}},
+		"deny list":         {&Ceiling{Deny: []string{"*.setIamPolicy", "iam.*"}}, []string{"iam.serviceAccounts.actAs", "storage.buckets.setIamPolicy"}},
+		"deny wins":         {&Ceiling{Allow: []string{"compute.*", "storage.*", "pubsub.*", "iam.*"}, Deny: []string{"*.setIamPolicy"}}, []string{"storage.buckets.setIamPolicy"}},
+		"one exact name":    {&Ceiling{Allow: []string{"compute.*", "storage.*", "pubsub.*", "iam.serviceAccounts.actAs"}}, nil},
+		"nothing allowed":   {&Ceiling{Allow: []string{"run.*"}}, []string{"compute.disks.create", "compute.instances.create", "iam.serviceAccounts.actAs", "pubsub.topics.create", "storage.buckets.setIamPolicy"}},
+		"a star is not all": {&Ceiling{Allow: []string{"compute.instances.*"}}, []string{"compute.disks.create", "iam.serviceAccounts.actAs", "pubsub.topics.create", "storage.buckets.setIamPolicy"}},
+	} {
+		if got := c.ceiling.Outside("gcp", perms); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: outside %v, want %v", name, got, c.want)
+		}
+	}
+	// A permission that is itself a wildcard stands for actions nobody wrote down. Under a ceiling
+	// it is always outside, also when an allow pattern would seem to cover it.
+	wild := &Ceiling{Allow: []string{"s3:*"}, Deny: []string{"s3:DeleteBucket", "s3:PutBucketPolicy"}}
+	if got := wild.Outside("aws", []string{"s3:*", "s3:Get*", "s3:GetObject"}); !reflect.DeepEqual(got, []string{"s3:*", "s3:Get*"}) {
+		t.Errorf("wildcard permissions: outside %v", got)
+	}
+	// AWS ignores case in action names, so a pattern written in another case still holds.
+	aws := &Ceiling{Allow: []string{"s3:*", "EC2:Describe*"}, Deny: []string{"s3:deletebucket"}}
+	if got := aws.Outside("aws", []string{"s3:GetObject", "S3:DeleteBucket", "ec2:DescribeVpcs", "ec2:RunInstances", "iam:PassRole"}); !reflect.DeepEqual(got, []string{"S3:DeleteBucket", "ec2:RunInstances", "iam:PassRole"}) {
+		t.Errorf("aws: outside %v", got)
+	}
+}
+
+// A ceiling's patterns have to have the shape of the platform's permissions: a deny pattern
+// that can match nothing would fail open.
+func TestCheck(t *testing.T) {
+	for name, c := range map[string]struct {
+		platform string
+		ceiling  *Ceiling
+		ok       bool
+	}{
+		"no ceiling":                        {"aws", nil, true},
+		"an empty ceiling":                  {"aws", &Ceiling{}, false},
+		"aws":                               {"aws", &Ceiling{Allow: []string{"s3:*"}, Deny: []string{"iam:*"}}, true},
+		"a Google pattern on AWS":           {"aws", &Ceiling{Deny: []string{"iam.*"}}, false},
+		"gcp":                               {"gcp", &Ceiling{Allow: []string{"compute.*"}}, true},
+		"an AWS pattern on Google":          {"gcp", &Ceiling{Deny: []string{"iam:*"}}, false},
+		"a broken pattern":                  {"gcp", &Ceiling{Allow: []string{"compute.["}}, false},
+		"a pattern with a space":            {"gcp", &Ceiling{Deny: []string{"iam .*"}}, false},
+		"kubernetes":                        {"kubernetes", &Ceiling{Allow: []string{"*/*:*@shop"}, Deny: []string{"core/secrets:get"}}, true},
+		"a Google pattern on Kubernetes":    {"kubernetes", &Ceiling{Allow: []string{"compute.*"}}, false},
+		"a Kubernetes pattern with no verb": {"kubernetes", &Ceiling{Deny: []string{"core/secrets"}}, false},
+	} {
+		err := c.ceiling.Check(c.platform)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := (&Ceiling{}).Check("gcp"); !errors.Is(err, ErrEmpty) {
+		t.Errorf("an empty ceiling: %v", err)
+	}
+}
+
+// On Kubernetes a permission has a place. An allow pattern has to hold all of it, and a deny
+// pattern refuses what gives any of what it names.
+func TestOutsideOnKubernetes(t *testing.T) {
+	c := &Ceiling{Allow: []string{"*/*:*@shop"}, Deny: []string{"core/secrets:get@shop#token"}}
+	got := c.Outside("kubernetes", []string{
+		"apps/deployments:patch@shop#web", "core/secrets:create@shop", "core/secrets:get@shop#other",
+		"core/secrets:get@shop#token", "core/secrets:get@shop", "apps/deployments:patch@shop-admin#web", "core/nodes:list", "not a permission",
+	})
+	want := []string{"apps/deployments:patch@shop-admin#web", "core/nodes:list", "core/secrets:get@shop", "core/secrets:get@shop#token", "not a permission"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("outside %v, want %v", got, want)
+	}
+}
+
+// A pattern that matches no permission upds knows is most often misspelled.
+func TestUnmatched(t *testing.T) {
+	known := []string{"iam.serviceAccounts.actAs", "iam.serviceAccounts.create", "compute.instances.create"}
+	c := &Ceiling{Allow: []string{"compute.*", "comput.*"}, Deny: []string{"iam.serviceaccounts.*", "iam.serviceAccounts.*"}}
+	if got := c.Unmatched("gcp", known); !reflect.DeepEqual(got, []string{"comput.*", "iam.serviceaccounts.*"}) {
+		t.Errorf("unmatched %v", got)
+	}
+	k := &Ceiling{Allow: []string{"apps/deployments:*@shop", "apps/deploymets:*@shop"}}
+	if got := k.Unmatched("kubernetes", []string{"apps/deployments:get"}); !reflect.DeepEqual(got, []string{"apps/deploymets:*@shop"}) {
+		t.Errorf("kubernetes unmatched %v", got)
+	}
+}
+
+func TestListSome(t *testing.T) {
+	if got := ListSome([]string{"a", "b"}, 3); got != "a, b" {
+		t.Error(got)
+	}
+	if got := ListSome([]string{"a", "b", "c", "d"}, 2); got != "a, b and 2 more" {
+		t.Error(got)
+	}
+}
+
+// A ceiling is read strictly where a slip would open it.
+func TestReadFromYAML(t *testing.T) {
+	read := func(text string) (*Ceiling, error) {
+		var doc struct {
+			Ceiling *Ceiling `yaml:"ceiling"`
+		}
+		err := yaml.Unmarshal([]byte(text), &doc)
+		return doc.Ceiling, err
+	}
+	c, err := read("ceiling:\n  allow: [\"s3:*\", \"ec2:Describe*\"]\n  deny:\n    - \"s3:DeleteBucket\"\n")
+	if err != nil || len(c.Allow) != 2 || len(c.Deny) != 1 || c.Deny[0] != "s3:DeleteBucket" {
+		t.Fatalf("a ceiling: %+v, %v", c, err)
+	}
+	if c, err := read("ceiling:\n  deny: [\"iam:*\"]\n"); err != nil || len(c.Allow) != 0 || len(c.Deny) != 1 {
+		t.Errorf("a ceiling that only denies: %+v, %v", c, err)
+	}
+	for name, text := range map[string]string{
+		// Someone commented the allow list's entries out. Read as no allow list, the ceiling
+		// would let through everything that is not denied.
+		"an allow key with its entries commented out": "ceiling:\n  allow:\n    # - \"s3:*\"\n  deny: [\"iam:*\"]\n",
+		"an allow key with nothing under it":          "ceiling:\n  allow:\n  deny: [\"iam:*\"]\n",
+		"an empty allow list":                         "ceiling:\n  allow: []\n  deny: [\"iam:*\"]\n",
+		"an empty deny list":                          "ceiling:\n  allow: [\"s3:*\"]\n  deny: []\n",
+		"a list that is one word":                     "ceiling:\n  allow: \"s3:*\"\n",
+		"a key a ceiling has not":                     "ceiling:\n  allow: [\"s3:*\"]\n  except: [\"s3:DeleteBucket\"]\n",
+		"a key written twice":                         "ceiling:\n  allow: [\"s3:*\"]\n  allow: [\"ec2:*\"]\n",
+		"a ceiling that is a list":                    "ceiling: [\"s3:*\"]\n",
+		"a ceiling that is a word":                    "ceiling: everything\n",
+	} {
+		if c, err := read(text); err == nil {
+			t.Errorf("%s: read as %+v", name, c)
+		}
+	}
+}
+
+func TestExplain(t *testing.T) {
+	if got := Explain([]string{"iam:PassRole", "s3:DeleteBucket"}, 5); got != "iam:PassRole, s3:DeleteBucket" {
+		t.Error(got)
+	}
+	got := Explain([]string{"ec2:Describe*"}, 5)
+	if got != "ec2:Describe*. A permission that is itself a wildcard is always outside a ceiling: under one, permissions have to be named" {
+		t.Error(got)
+	}
+}

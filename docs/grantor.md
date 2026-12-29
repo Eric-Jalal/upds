@@ -107,6 +107,45 @@ kubernetes:
   namespaces: [shop]              # where it may grant
 ```
 
+**A ceiling of its own.** A grantor can carry the most it will ever write, in its own
+configuration:
+
+```yaml
+ceiling:
+  allow: ["s3:*", "ec2:*", "lambda:*"]
+  deny: ["iam:*", "s3:DeleteBucket"]
+```
+
+It is written like the [ceiling of a target](zero-standing.md#a-ceiling-per-target) in the
+approval service's policy, in the words of the platform. An order that holds a permission outside
+it is not carried out, whoever signed and approved it. The approval service's ceiling is a rule
+of the service. This one is set by the people who run the grantor, on the grantor's own machine,
+so it holds when the service or its key is no longer to be trusted.
+
+The receipt names the first five permissions that were outside and says how many more there
+are. The grantor's own log has all of them, as a warning under the event `order.outside_ceiling`,
+with the order and who approved it. An approved order that reaches beyond the ceiling is worth
+looking at: the receipt goes to the approval service, and the log is for the people who run the
+grantor.
+
+Three things about how it is read:
+
+* A key with nothing under it is refused, the `ceiling:` key itself and `allow:` or `deny:`
+  inside it. A list that someone emptied or commented out must not pass for no list: an empty
+  allow list would let through everything that is not denied.
+* A permission that is itself a wildcard, such as `ec2:Describe*`, is always outside a ceiling,
+  whatever the ceiling allows. Under one, permissions have to be named. Some declarations hold
+  such wildcards, and an order with one is refused with that reason.
+* On Kubernetes a pattern that names a namespace the grantor does not grant in is refused: it
+  could match nothing there, and in a deny list that is most often a misspelled name.
+
+`upds-grantor check` writes the ceiling out as it will be read.
+
+Prefer patterns that allow. The grantor carries no catalog of the platform's permissions, so it
+cannot tell a misspelled pattern, as the approval service does for its own ceilings. A misspelled
+allow pattern refuses what it was meant to let through, which is noticed at the first grant. A
+misspelled deny pattern lets through what it was meant to refuse, and nothing says so.
+
 `upds-grantor check --config /etc/upds/grantor.yaml` reads all of it and says what this grantor
 would do, without touching the platform.
 
@@ -126,10 +165,10 @@ error.
 
 | It trusts | For |
 |---|---|
-| its own configuration | where a grant goes: one role, one member of one project, or one kind of subject in named namespaces. No order can change that |
+| its own configuration | where a grant goes: one role, one member of one project, or one kind of subject in named namespaces. And, with a ceiling of its own, the most a grant may hold. No order can change either |
 | the broker's key | that an order was approved. It still holds the order to its own rules and to its configuration |
 | its state directory | what it carried out already. Keep it on storage that outlives a restart, readable by the grantor only |
-| the platform's ceiling | what a grant may hold at most. The grantor writes what an approved order says, and the permissions boundary or organization policy above it decides what of that can ever take effect |
+| the platform's ceiling | what a grant may hold at most, whatever the grantor writes: the permissions boundary, the organization policy or the admission policy above it decides what can ever take effect. It holds even when the grantor itself is taken over, which the grantor's own ceiling does not |
 
 It does not trust the network, the time on the broker, or an order's word about who the grantee
 is.

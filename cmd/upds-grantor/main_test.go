@@ -55,6 +55,7 @@ func TestKeyAndCheck(t *testing.T) {
 	for _, want := range []string{
 		"target prod on aws",
 		"grants to the role terraform-apply and to nothing else, in the inline policy upds-prod (3 slot(s))",
+		"has no ceiling of its own: it writes what an approved order says, under the platform's ceiling",
 		"asks https://approve.example.com every 5s",
 		"carries out orders signed by key " + order.KeyID(brokerPub),
 		"signs with key " + order.KeyID(key.Public().(ed25519.PublicKey)),
@@ -66,6 +67,29 @@ func TestKeyAndCheck(t *testing.T) {
 	}
 	if strings.Contains(out.String(), secret) {
 		t.Error("check printed the private key")
+	}
+
+	// With a ceiling of its own, it says so.
+	if err := os.WriteFile(config, []byte(text+"ceiling:\n  allow: [\"s3:*\", \"ec2:Describe*\"]\n  deny: [\"s3:DeleteBucket\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := check([]string{"--config", config}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "has a ceiling of its own, which no order can widen:\n  allows only: s3:*, ec2:Describe*\n  never: s3:DeleteBucket\n") {
+		t.Errorf("check with a ceiling:\n%s", out.String())
+	}
+	// A ceiling that only denies allows everything else, and check says it in those words.
+	if err := os.WriteFile(config, []byte(text+"ceiling:\n  deny: [\"iam:*\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := check([]string{"--config", config}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "  allows everything that is not denied below\n  never: iam:*\n") {
+		t.Errorf("check with a ceiling that only denies:\n%s", out.String())
 	}
 
 	// On Kubernetes it says where it grants: in which namespaces, and whether across the cluster.

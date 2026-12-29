@@ -573,7 +573,7 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 	if err := t.Grantor.check(); err != nil {
 		return err
 	}
-	if err := t.Ceiling.check(t.Platform); err != nil {
+	if err := t.Ceiling.Check(t.Platform); err != nil {
 		return err
 	}
 	if out := t.Ceiling.Outside(t.Platform, t.Extra); len(out) > 0 {
@@ -685,7 +685,7 @@ func (t *Target) Digest() string {
 		Ceiling               *Ceiling    `json:",omitempty"`
 		Grantor               []string    `json:",omitempty"`
 		Kubernetes            *KubeTarget `json:",omitempty"`
-	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling.sorted(), t.Grantor.sorted(), t.Kubernetes})
+	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling.Sorted(), t.Grantor.sorted(), t.Kubernetes})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

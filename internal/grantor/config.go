@@ -19,7 +19,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Eric-Jalal/upds/internal/ceiling"
 	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/order"
 )
 
@@ -39,6 +41,11 @@ type Config struct {
 	Kubernetes *Kube  `yaml:"kubernetes"`
 	// Slots is how many grants the target may hold at once (default 3), as in the policy.
 	Slots int `yaml:"slots"`
+	// Ceiling is the most this grantor ever writes, whoever signed the order. It is the
+	// grantor's own: the people who run the grantor set it, in its configuration, and neither
+	// an order nor the approval service can widen it. The approval service has a ceiling of
+	// its own in its policy. This one holds when that service is no longer to be trusted.
+	Ceiling *ceiling.Ceiling `yaml:"ceiling"`
 	// KeyFile holds the grantor's private key (upds-grantor key). UPDS_GRANTOR_KEY in the
 	// environment takes its place.
 	KeyFile string `yaml:"key_file"`
@@ -90,10 +97,30 @@ func ParseConfig(raw []byte) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	if nullKey(raw, "ceiling") {
+		// YAML reads a key with no value as no ceiling at all, which is the opposite of what
+		// someone who wrote the key meant.
+		return nil, fmt.Errorf("config: %w", ceiling.ErrEmpty)
+	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return &c, nil
+}
+
+// nullKey reports whether the configuration has the key written with no value under it.
+func nullKey(raw []byte, key string) bool {
+	var doc yaml.Node
+	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return false
+	}
+	root := doc.Content[0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == key && root.Content[i+1].Tag == "!!null" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) check() error {
@@ -132,6 +159,21 @@ func (c *Config) check() error {
 		}
 	default:
 		return fmt.Errorf("platform %q: aws, gcp or kubernetes", c.Platform)
+	}
+	if err := c.Ceiling.Check(c.Platform); err != nil {
+		return err
+	}
+	if c.Platform == "kubernetes" && c.Ceiling != nil {
+		// A pattern for a namespace this grantor never grants in can match nothing here. In a
+		// deny list that is a pattern that denies nothing, most often a misspelled name.
+		for _, list := range [][]string{c.Ceiling.Allow, c.Ceiling.Deny} {
+			for _, text := range list {
+				if p, err := kube.ParsePattern(text); err == nil && !p.InPlaces(c.Kubernetes.Namespaces, c.Kubernetes.Cluster) {
+					return fmt.Errorf("ceiling: the pattern %s names a namespace this grantor does not grant in (%s), so it can match nothing here. Check its spelling",
+						text, strings.Join(c.Kubernetes.Namespaces, ", "))
+				}
+			}
+		}
 	}
 	if c.Slots == 0 {
 		c.Slots = 3
