@@ -179,28 +179,7 @@ func (g *OrderGranter) Grant(ctx context.Context, t *Target, r *Request) (*grant
 		return g.Cloud.Grant(ctx, t, r)
 	}
 	issued := g.now()
-	o := &order.Order{
-		Version: order.Version, ID: r.ID, Action: order.ActionGrant, Issuer: g.Issuer,
-		Target: t.Name, Platform: t.Platform, Permissions: r.Permissions, Slot: r.Slot,
-		Issued: issued, NotAfter: issued.Add(g.wait()), Expires: issued.Add(time.Duration(r.TTL) * time.Second),
-		PlanSHA256: r.PlanSHA256, RequestHash: r.Hash, Run: r.Run,
-	}
-	rec := &grant.Record{ID: r.ID, Platform: t.Platform, Permissions: r.Permissions, Created: issued, Expires: o.Expires,
-		Reason: reason(r), Grantor: t.Name}
-	switch t.Platform {
-	case "gcp":
-		rec.Project, rec.Member, rec.Role = t.GCP.Project, r.Grantee, t.GCP.SlotRole(r.Slot)
-	case "aws":
-		rec.Role, rec.PolicyName = t.AWS.Role, t.AWS.SlotPolicy(r.Slot)
-	}
-	o.Grantee = orderGrantee(t.Platform, rec.Role, rec.Member)
-	for _, a := range r.Approvals {
-		o.Approvals = append(o.Approvals, order.Approval{Approver: a.Approver, Method: a.Method, At: a.At})
-	}
-	if len(o.Approvals) == 0 {
-		// No person approved: a rule of the policy did (reads for a plan). The order says so.
-		o.Approvals = []order.Approval{{Approver: "policy", Method: "rule", At: issued}}
-	}
+	o, rec := OrderFor(g.Issuer, t, r, issued, g.wait())
 	if err := g.put(ctx, o, t.Grantor.texts()); err != nil {
 		return nil, err
 	}
@@ -234,6 +213,34 @@ func (g *OrderGranter) Grant(ctx context.Context, t *Target, r *Request) (*grant
 		case <-ticker.C:
 		}
 	}
+}
+
+// OrderFor is the order to grant an approved request, and the record of the grant it asks for.
+// It is what the broker signs. The documentation's example order is made by this same function.
+func OrderFor(issuer string, t *Target, r *Request, issued time.Time, wait time.Duration) (*order.Order, *grant.Record) {
+	o := &order.Order{
+		Version: order.Version, ID: r.ID, Action: order.ActionGrant, Issuer: issuer,
+		Target: t.Name, Platform: t.Platform, Permissions: r.Permissions, Slot: r.Slot,
+		Issued: issued, NotAfter: issued.Add(wait), Expires: issued.Add(time.Duration(r.TTL) * time.Second),
+		PlanSHA256: r.PlanSHA256, RequestHash: r.Hash, Run: r.Run,
+	}
+	rec := &grant.Record{ID: r.ID, Platform: t.Platform, Permissions: r.Permissions, Created: issued, Expires: o.Expires,
+		Reason: reason(r), Grantor: t.Name}
+	switch t.Platform {
+	case "gcp":
+		rec.Project, rec.Member, rec.Role = t.GCP.Project, r.Grantee, t.GCP.SlotRole(r.Slot)
+	case "aws":
+		rec.Role, rec.PolicyName = t.AWS.Role, t.AWS.SlotPolicy(r.Slot)
+	}
+	o.Grantee = orderGrantee(t.Platform, rec.Role, rec.Member)
+	for _, a := range r.Approvals {
+		o.Approvals = append(o.Approvals, order.Approval{Approver: a.Approver, Method: a.Method, At: a.At})
+	}
+	if len(o.Approvals) == 0 {
+		// No person approved: a rule of the policy did (reads for a plan). The order says so.
+		o.Approvals = []order.Approval{{Approver: "policy", Method: "rule", At: issued}}
+	}
+	return o, rec
 }
 
 // Revoke implements Granter. A grant written by a grantor is ended by an order to end. The

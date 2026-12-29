@@ -173,6 +173,16 @@ func (r *Request) Actor() string {
 	return ""
 }
 
+// ApprovalHash is the digest of everything an approval of the request covers. For a request to
+// grant: the id, the target, the phase, the platform, who receives the grant, the plan, the
+// grant's length and the permissions. For a proposal of a new policy: its kind, its id, the
+// digest of the policy text and the version it replaces.
+//
+// An approval names this digest: a passkey signs a challenge made from it, the decision and a
+// nonce, and a one-time code is taken only for the digest the page showed. A grant order
+// carries it.
+func ApprovalHash(r *Request) string { return hashOf(r) }
+
 // hashOf is the digest of everything an approval covers.
 func hashOf(r *Request) string {
 	if r.Kind == KindPolicy {

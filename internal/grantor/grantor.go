@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/order"
 )
 
@@ -237,7 +238,12 @@ func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status
 		return order.StatusFailed, err.Error(), false
 	}
 	entry.Record = rec
-	return order.StatusGranted, where + ", until " + rec.Expires.Format(time.RFC3339), false
+	return order.StatusGranted, Detail(where, rec), false
+}
+
+// Detail is what a receipt says about a grant that was written: where, and until when.
+func Detail(where string, rec *grant.Record) string {
+	return where + ", until " + rec.Expires.Format(time.RFC3339)
 }
 
 // unfinished reports whether a platform call ended without an answer: the grantor is being

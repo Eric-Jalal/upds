@@ -15,6 +15,7 @@ import (
 	"github.com/Eric-Jalal/upds/catalog"
 	"github.com/Eric-Jalal/upds/internal/broker"
 	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/order"
 )
 
 // fact is one number or statement the site quotes, with where it comes from. Pages print facts
@@ -47,6 +48,7 @@ type figures struct {
 	field      field
 	ex         *example
 	checkup    *checkup
+	passage    *passage
 	rasterRuns [][]float64 // per target, the minutes at which its runs start
 }
 
@@ -89,6 +91,16 @@ func newFigures(repo, dataDir string) (f *figures, err error) {
 	if f.checkup, err = loadCheckup(repo); err != nil {
 		return nil, err
 	}
+	if f.passage, err = loadPassage(repo, f.ex.AWS.Permissions["aws"], ttl); err != nil {
+		return nil, err
+	}
+	// The limits of a grant order, as the code has them.
+	const limits = "internal/order and internal/broker: the constant, read when the site is built"
+	f.facts["order_wait_seconds"] = fact{Value: broker.DefaultOrderWait.Seconds(), Source: limits}
+	f.facts["order_max_grant_hours"] = fact{Value: order.MaxGrant.Hours(), Source: limits}
+	f.facts["order_max_wait_minutes"] = fact{Value: order.MaxWait.Minutes(), Source: limits}
+	f.facts["order_skew_minutes"] = fact{Value: order.Skew.Minutes(), Source: limits}
+	f.facts["order_max_permissions"] = fact{Value: order.MaxPermissions, Source: limits}
 	// The tests of the two deploy modules: the run blocks of every test file, counted.
 	for key, dir := range map[string]string{
 		"aws_target_tests":  "deploy/aws-target/tests",
@@ -267,6 +279,8 @@ func (f *figures) funcs() template.FuncMap {
 		"example": func() *example { return f.ex },
 		// What the doctor reports on a sound setup and on a loose one.
 		"checkup": func() *checkup { return f.checkup },
+		// One grant order as it travels, signed and checked when the site is built.
+		"passage": func() *passage { return f.passage },
 		"reports": reports,
 		"parts":   parts,
 		"verdict": verdictWord,
