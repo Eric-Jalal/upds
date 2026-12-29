@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Eric-Jalal/upds/internal/cond"
+	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/plan"
 	"github.com/Eric-Jalal/upds/internal/registry"
@@ -137,6 +138,9 @@ func record(ch *plan.Change, m *manifest.Manifest, action string, op *manifest.O
 		} else if c == "" && m.Sensitive(p) && rec.Risk == "" {
 			rec.Risk = "sensitive"
 		}
+	}
+	if m.Platform == "kubernetes" {
+		rec.Permissions = kubePlaced(rec.Permissions, action, ch, m)
 	}
 	return rec
 }
@@ -278,7 +282,7 @@ func IsReadPermission(platform, permission string) bool {
 	case "azure":
 		return strings.HasSuffix(permission, "/read")
 	case "kubernetes":
-		_, verb, _ = strings.Cut(permission, ":")
+		verb = kube.Verb(permission)
 		return verb == "get" || verb == "list" || verb == "watch"
 	default:
 		verb = permission[strings.LastIndexAny(permission, ".:/")+1:]
@@ -374,4 +378,103 @@ func Reads(tool string, types, dataTypes []string, reg *registry.Registry) *Repo
 		}
 	}
 	return rep
+}
+
+// kubePlaced gives a Kubernetes change's permissions the place the plan names: the object's
+// namespace, and its name where a rule can carry one. A manifest declares "apps/deployments:patch".
+// The plan says which Deployment, so the permission becomes "apps/deployments:patch@shop#web".
+//
+// Which object depends on the action. A create is of the planned object, a delete of the one
+// that exists. A read is of both when a change has both: the refresh reads the existing object
+// and the read-back reads the new one, and they differ when a replacement moves or renames it.
+//
+// The namespace and the name go onto permissions for the resource the manifest is about, which
+// is the one its read action reads. Another resource in the same manifest gets the namespace
+// only when it is known to live in one (a Secret's manifest lists Events), and never the name. A
+// permission that cannot be placed stays as the manifest wrote it, which is wider.
+func kubePlaced(permissions []string, action string, ch *plan.Change, m *manifest.Manifest) []string {
+	var places []kubePlace
+	switch {
+	case action == manifest.ActionDelete:
+		places = append(places, placeOf(ch.Before, nil))
+	case action == manifest.ActionRead && ch.Before != nil && ch.After != nil:
+		places = append(places, placeOf(ch.Before, nil), placeOf(ch.After, ch.AfterUnknown))
+	case ch.After != nil:
+		places = append(places, placeOf(ch.After, ch.AfterUnknown))
+	default:
+		places = append(places, placeOf(ch.Before, nil))
+	}
+	own := ""
+	if ops := m.Operations(manifest.ActionRead); len(ops) > 0 && len(ops[0].Permissions) > 0 {
+		own, _, _ = strings.Cut(ops[0].Permissions[0], ":")
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range permissions {
+		resource, _, _ := strings.Cut(p, ":")
+		isOwn := own != "" && (resource == own || strings.HasPrefix(resource, own+"/"))
+		for _, at := range places {
+			placed := p
+			switch {
+			case at.unknown:
+				// The namespace itself is known only after the apply.
+			case isOwn:
+				if s, err := kube.Place(p, at.namespaced, at.namespace, at.name); err == nil {
+					placed = s
+				}
+			case at.namespaced && kube.Namespaced(resource):
+				if s, err := kube.Place(p, true, at.namespace, ""); err == nil {
+					placed = s
+				}
+			}
+			if !seen[placed] {
+				seen[placed] = true
+				out = append(out, placed)
+			}
+		}
+	}
+	return out
+}
+
+// kubePlace is where a plan's object is.
+type kubePlace struct {
+	namespaced      bool
+	namespace, name string
+	// unknown: the namespace is known only after the apply, so nothing can be placed.
+	unknown bool
+}
+
+// placeOf reads an object's namespace and name from a plan's values.
+func placeOf(object, unknown any) kubePlace {
+	meta := firstMap(field(object, "metadata"))
+	var at kubePlace
+	at.namespace, _ = meta["namespace"].(string)
+	_, at.namespaced = meta["namespace"]
+	at.name, _ = meta["name"].(string)
+	u := firstMap(field(unknown, "metadata"))
+	if u["name"] == true {
+		at.name = ""
+	}
+	at.unknown = u["namespace"] == true
+	return at
+}
+
+// field returns a named field of a JSON object, or nil.
+func field(v any, name string) any {
+	m, _ := v.(map[string]any)
+	return m[name]
+}
+
+// firstMap returns a JSON object, or the first object of a list: a Terraform block is a list.
+func firstMap(v any) map[string]any {
+	switch x := v.(type) {
+	case map[string]any:
+		return x
+	case []any:
+		if len(x) > 0 {
+			m, _ := x[0].(map[string]any)
+			return m
+		}
+	}
+	return nil
 }

@@ -68,6 +68,11 @@ gaps: []                              # requests whose permissions are unknown
 | `evidence` | where the operation was found |
 | `permission_source` | `documented`, `convention`, `rule`, `curated`, `observed` or `none` |
 
+On Kubernetes a permission is `group/resource:verb`, with `core` for the core group
+(`core/secrets:get`, `apps/deployments:patch`). A manifest declares it without a place. For a
+planned change upds adds the namespace and, where a rule can carry one, the object's name:
+`apps/deployments:patch@shop#web`. [Kubernetes](kubernetes.md) has the rules.
+
 ## Conditions
 
 Conditions are evaluated against the planned change at plan time and give one of three results:

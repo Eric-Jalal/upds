@@ -5,6 +5,8 @@ package manifest
 import (
 	"sort"
 	"strings"
+
+	"github.com/Eric-Jalal/upds/internal/kube"
 )
 
 // Version is the manifest format this build writes. Readers accept every version in Accepted.
@@ -156,6 +158,10 @@ func (m *Manifest) TypeNames(tool string) []string {
 func (m *Manifest) Sensitive(permission string) bool {
 	if m.Risk == nil {
 		return false
+	}
+	if m.Platform == "kubernetes" {
+		// A manifest names a permission without a place. A planned change's permission has one.
+		permission = kube.Plain(permission)
 	}
 	for _, p := range m.Risk.SensitivePermissions {
 		if p == permission {
