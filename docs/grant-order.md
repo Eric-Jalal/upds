@@ -92,22 +92,29 @@ signature over a receipt.
 ## What a grantor must check
 
 A grantor carries an order out only when all of this holds. The reference code is
-`internal/order`, and each rule has a test.
+`internal/order`. Rules 1 to 6 are checked there and have tests. Rule 7 is kept by the grantor.
 
 1. The envelope has the order's payload type and a valid signature by a key the grantor was
    given. A signature that names a trusted key and does not verify is an error. It is never
-   skipped in favour of another.
-2. The order has no field the grantor does not know. A grantor must not carry out an order it
-   only half understands.
+   skipped in favour of another. A key id is a hint: a signature with none is tried against each
+   trusted key.
+2. The payload is one JSON value that every reader reads the same way: no field the grantor does
+   not know, every name spelled exactly as in this document, and no name twice in one object in
+   any spelling. A grantor must not carry out an order it only half understands, and two readers
+   of the same signed bytes must not read two orders.
 3. `target` and `platform` are the grantor's own.
 4. `issued` is not in the future, and now is not after `not_after`. Two clocks may differ by two
-   minutes. An order may wait for at most one hour.
-5. A grant has permissions, sorted, each once, at most 3,000. It names at least one approval and
-   the digest that was approved. It ends after it was issued, at most 12 hours later, and it has
-   not ended yet.
+   minutes, at both ends. An order may wait for at most one hour.
+5. A grant has permissions, sorted, each once, at most 3,000. It names at least one approval,
+   with who, how and when, and the digest that was approved. It ends after it was issued, at most
+   12 hours later, and it has not ended yet.
 6. An order to end a grant carries no permissions and no end time.
-7. Each `id` is carried out once. The grant it writes bears the id, so a second copy of the
-   order finds its work done.
+7. Each order is carried out once. An order is named by its `id` and its `action`, so an order
+   to end is a carrying-out of its own. The grantor remembers what it carried out, in a place
+   that outlives a restart, until the order's `not_after` and the clock tolerance have passed.
+   From then on rule 4 refuses the order anyway. The grant alone is not that memory: once an
+   order to end has removed the grant, a second copy of the order to grant would find nothing in
+   its way.
 
 Three more checks are the grantor's own business, with what it was configured with:
 
@@ -132,10 +139,12 @@ Three more checks are the grantor's own business, with what it was configured wi
 }
 ```
 
-`status` is `granted`, `failed` or `ended`. The digest ties the receipt to one exact order, so a
-receipt cannot be moved to another. The approval service checks the receipt against the public
-key of that target's grantor. A run is told that it holds its grant only when the receipt says
-so.
+`status` is `granted`, `failed` or `ended`. The approval service accepts a receipt only for the
+order it answers: signed by the key of that target's grantor, with the order's id, the digest of
+the order's payload as it was sent, the same target and platform, and a time not before the
+order was issued. So yesterday's "granted" cannot answer today's order, and neither can a receipt
+for an order with the same id and another content. A run is told that it holds its grant only
+when such a receipt says so.
 
 Order and receipt together are the record of a grant: who asked, who approved, what was signed,
 and what was written, each signed by the party that did it.
@@ -146,10 +155,13 @@ A grantor asks. Nothing reaches into the account. The request is a signed poll, 
 which name people and permissions, go to the grantor of that target only:
 
 ```json
-{"upds_poll": "1", "target": "prod", "at": "2027-01-12T10:05:05Z"}
+{"upds_poll": "1", "issuer": "https://approve.example.com", "target": "prod",
+ "at": "2027-01-12T10:05:05Z", "nonce": "9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c"}
 ```
 
-A poll is fresh for two minutes either way.
+A poll names the approval service it is for, so it is worth nothing at another one. It is fresh
+for two minutes either way, and the service answers each nonce once in that time, so a copied
+poll is worth nothing either.
 
 ## Keys
 

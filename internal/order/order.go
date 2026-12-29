@@ -1,12 +1,15 @@
 package order
 
 import (
+	"bytes"
 	"crypto/ed25519"
-	"crypto/sha256"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -99,8 +102,10 @@ func (o *Order) wellFormed() error {
 	switch {
 	case o.Version != Version:
 		return fmt.Errorf("order: version %q, this code reads version %s", o.Version, Version)
-	case o.ID == "" || len(o.ID) > 128:
+	case o.ID == "":
 		return errors.New("order: no id")
+	case len(o.ID) > 128 || strings.ContainsAny(o.ID, " \t\r\n/"):
+		return errors.New("order: the id is longer than 128 bytes, or holds a space or a slash")
 	case o.Action != ActionGrant && o.Action != ActionEnd:
 		return fmt.Errorf("order: action %q is neither grant nor end", o.Action)
 	case o.Issuer == "" || o.Target == "" || o.Platform == "" || o.Grantee == "":
@@ -138,8 +143,8 @@ func (o *Order) wellFormed() error {
 		}
 	}
 	for _, a := range o.Approvals {
-		if a.Approver == "" || a.At.IsZero() || a.At.After(o.Issued.Add(Skew)) {
-			return errors.New("order: an approval names its approver and a time before the order was issued")
+		if a.Approver == "" || a.Method == "" || a.At.IsZero() || a.At.After(o.Issued.Add(Skew)) {
+			return errors.New("order: an approval names its approver, how they approved, and a time before the order was issued")
 		}
 	}
 	return nil
@@ -151,7 +156,7 @@ func (o *Order) wellFormed() error {
 // have time left.
 //
 // What Open cannot know is whether the order was carried out before. The grantor must carry out
-// each ID once.
+// each order once: see Key.
 func Open(e *Envelope, target, platform string, now time.Time, trusted ...ed25519.PublicKey) (*Order, error) {
 	payload, err := e.Open(OrderType, trusted...)
 	if err != nil {
@@ -171,7 +176,7 @@ func Open(e *Envelope, target, platform string, now time.Time, trusted ...ed2551
 		return nil, fmt.Errorf("order: it is for %s, this grantor grants on %s", o.Platform, platform)
 	case o.Issued.After(now.Add(Skew)):
 		return nil, errors.New("order: it was issued in the future")
-	case now.After(o.NotAfter):
+	case now.After(o.NotAfter.Add(Skew)):
 		return nil, fmt.Errorf("order: it could be carried out until %s", o.NotAfter.UTC().Format(time.RFC3339))
 	case o.Action == ActionGrant && !o.Expires.After(now):
 		return nil, errors.New("order: the grant it asks for has already ended")
@@ -179,16 +184,18 @@ func Open(e *Envelope, target, platform string, now time.Time, trusted ...ed2551
 	return &o, nil
 }
 
-// Digest is the SHA-256 of an envelope's payload: what a receipt names, so that a receipt
-// belongs to one exact order.
-func Digest(e *Envelope) string {
-	payload, err := decode(e.Payload)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(payload)
-	return hex.EncodeToString(sum[:])
-}
+// Key names one carrying-out: the order's id and its action. A grantor carries out each key
+// once, and it has to remember the keys it carried out until the order's not_after has passed
+// (with the clock tolerance), in a place that outlives a restart. The grant alone is not that
+// memory: once an order to end has removed the grant, a second copy of the order to grant would
+// find nothing in its way and write the grant again. From not_after on, Open refuses the order,
+// and the key can be forgotten.
+//
+// An order to end a grant has the id of the grant and a key of its own.
+func (o *Order) Key() string { return o.ID + "/" + o.Action }
+
+// Forget is when a grantor may forget that it carried the order out.
+func (o *Order) Forget() time.Time { return o.NotAfter.Add(Skew) }
 
 // Receipt is what a grantor reports back: what it did with an order.
 type Receipt struct {
@@ -230,8 +237,14 @@ func (r *Receipt) wellFormed() error {
 	return nil
 }
 
-// OpenReceipt verifies a receipt signed by the grantor of a target.
-func OpenReceipt(e *Envelope, target string, now time.Time, grantor ...ed25519.PublicKey) (*Receipt, error) {
+// OpenReceipt verifies the receipt a grantor gave for one order: signed by the grantor of the
+// order's target, and naming that order by its id and by the digest of its payload, on the same
+// target and platform. A valid receipt for another order of the same target is refused, so an
+// old "granted" cannot answer a new order.
+func OpenReceipt(e *Envelope, sent *Envelope, of *Order, now time.Time, grantor ...ed25519.PublicKey) (*Receipt, error) {
+	if of == nil || sent == nil {
+		return nil, errors.New("receipt: no order to hold it against")
+	}
 	payload, err := e.Open(ReceiptType, grantor...)
 	if err != nil {
 		return nil, err
@@ -244,24 +257,58 @@ func OpenReceipt(e *Envelope, target string, now time.Time, grantor ...ed25519.P
 		return nil, err
 	}
 	switch {
-	case r.Target != target:
-		return nil, fmt.Errorf("receipt: it is from target %q, expected %q", r.Target, target)
+	case r.Order != of.ID || r.OrderSHA256 != Digest(sent):
+		return nil, fmt.Errorf("receipt: it answers order %s, not %s as it was sent", r.Order, of.ID)
+	case r.Target != of.Target || r.Platform != of.Platform:
+		return nil, fmt.Errorf("receipt: it is from %s on %s, the order is for %s on %s", r.Target, r.Platform, of.Target, of.Platform)
 	case r.At.After(now.Add(Skew)):
 		return nil, errors.New("receipt: it is from the future")
+	case r.At.Before(of.Issued.Add(-Skew)):
+		return nil, errors.New("receipt: it is older than the order it answers")
+	case of.Action == ActionEnd && r.Status == StatusGranted, of.Action == ActionGrant && r.Status == StatusEnded:
+		return nil, fmt.Errorf("receipt: %q does not answer an order to %s", r.Status, of.Action)
 	}
 	return &r, nil
 }
 
 // Poll is how a grantor asks for its orders. It is signed, so that orders, which name people
-// and permissions, go to the grantor only. It is fresh for a few minutes.
+// and permissions, go to the grantor only. It names the approval service it is for, it is fresh
+// for a few minutes, and it carries a nonce: a service remembers the nonces of that window and
+// answers each poll once, so a copied poll is worth nothing.
 type Poll struct {
 	Version string    `json:"upds_poll"`
+	Issuer  string    `json:"issuer"`
 	Target  string    `json:"target"`
 	At      time.Time `json:"at"`
+	Nonce   string    `json:"nonce"`
+}
+
+// NewPoll makes a poll for now, with a fresh nonce.
+func NewPoll(issuer, target string, now time.Time) (*Poll, error) {
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return &Poll{Version: Version, Issuer: issuer, Target: target, At: now, Nonce: hex.EncodeToString(nonce)}, nil
+}
+
+func (p *Poll) wellFormed() error {
+	switch {
+	case p.Version != Version:
+		return fmt.Errorf("poll: version %q, this code reads version %s", p.Version, Version)
+	case p.Issuer == "" || p.Target == "" || p.At.IsZero():
+		return errors.New("poll: a poll names the approval service, its target and a time")
+	case len(p.Nonce) < 16 || len(p.Nonce) > 128:
+		return errors.New("poll: a poll carries a nonce of at least 16 characters")
+	}
+	return nil
 }
 
 // Seal signs the poll with the grantor's key.
 func (p *Poll) Seal(key ed25519.PrivateKey) (*Envelope, error) {
+	if err := p.wellFormed(); err != nil {
+		return nil, err
+	}
 	b, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
@@ -269,10 +316,14 @@ func (p *Poll) Seal(key ed25519.PrivateKey) (*Envelope, error) {
 	return Sign(PollType, b, key)
 }
 
-// OpenPoll verifies a poll: signed by the grantor of the target it names, and fresh.
-func OpenPoll(e *Envelope, now time.Time, grantorOf func(target string) []ed25519.PublicKey) (*Poll, error) {
+// OpenPoll verifies a poll: for this approval service, signed by the grantor of the target it
+// names, and fresh. The caller answers each nonce once within the freshness window.
+func OpenPoll(e *Envelope, issuer string, now time.Time, grantorOf func(target string) []ed25519.PublicKey) (*Poll, error) {
+	if e == nil || e.PayloadType != PollType {
+		return nil, errors.New("poll: not a poll")
+	}
 	raw, err := decode(e.Payload)
-	if err != nil || e.PayloadType != PollType {
+	if err != nil || len(raw) > 4096 {
 		return nil, errors.New("poll: not a poll")
 	}
 	var p Poll
@@ -284,25 +335,136 @@ func OpenPoll(e *Envelope, now time.Time, grantorOf func(target string) []ed2551
 	if _, err := e.Open(PollType, grantorOf(p.Target)...); err != nil {
 		return nil, err
 	}
+	if err := p.wellFormed(); err != nil {
+		return nil, err
+	}
 	switch {
-	case p.Version != Version || p.Target == "":
-		return nil, errors.New("poll: a poll names its version and its target")
+	case p.Issuer != issuer:
+		return nil, fmt.Errorf("poll: it is for %s", p.Issuer)
 	case p.At.After(now.Add(Skew)) || p.At.Before(now.Add(-Skew)):
 		return nil, errors.New("poll: it is not from now")
 	}
 	return &p, nil
 }
 
-// strictJSON decodes one JSON value and refuses fields this version does not know: a grantor
-// must not carry out an order it only half understands.
+// strictJSON decodes one JSON value the way every reader must agree on. A grantor must not
+// carry out an order it only half understands, and two readers of the same signed bytes must
+// read the same order. So it refuses:
+//
+//   - a field this version does not know, or a known field under another spelling (Go's own
+//     decoder matches names without regard to case),
+//   - a name that appears twice in one object, in any spelling (decoders differ on which wins),
+//   - anything after the value.
 func strictJSON(b []byte, into any) error {
-	dec := json.NewDecoder(strings.NewReader(string(b)))
+	if err := noDuplicates(b); err != nil {
+		return err
+	}
+	if err := exactNames(b, reflect.TypeOf(into)); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(into); err != nil {
 		return err
 	}
-	if dec.More() {
-		return errors.New("more than one value")
+	return nil
+}
+
+// noDuplicates walks the tokens of one JSON value and refuses an object that holds a name twice
+// (in any spelling), and anything after the value.
+func noDuplicates(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		delim, isDelim := tok.(json.Delim)
+		if !isDelim {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for dec.More() {
+				name, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key := strings.ToLower(fmt.Sprint(name))
+				if seen[key] {
+					return fmt.Errorf("the name %q appears twice in one object", name)
+				}
+				seen[key] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+		case '[':
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+		}
+		_, err = dec.Token() // the closing bracket
+		return err
+	}
+	if err := walk(); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("something follows the value")
+	}
+	return nil
+}
+
+// exactNames checks that every name in the value is spelled exactly as the type's JSON field,
+// through nested structs and lists of structs. Maps are free: their names are data.
+func exactNames(b []byte, t reflect.Type) error {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		if t == reflect.TypeOf(time.Time{}) {
+			return nil
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(b, &obj); err != nil {
+			return err
+		}
+		fields := map[string]reflect.Type{}
+		for i := 0; i < t.NumField(); i++ {
+			name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+			if name != "" && name != "-" {
+				fields[name] = t.Field(i).Type
+			}
+		}
+		for name, raw := range obj {
+			ft, known := fields[name]
+			if !known {
+				return fmt.Errorf("unknown field %q", name)
+			}
+			if err := exactNames(raw, ft); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice:
+		if t.Elem().Kind() != reflect.Struct {
+			return nil
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(b, &items); err != nil {
+			return err
+		}
+		for _, raw := range items {
+			if err := exactNames(raw, t.Elem()); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

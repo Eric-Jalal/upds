@@ -105,15 +105,24 @@ func (e *Envelope) Open(payloadType string, trusted ...ed25519.PublicKey) ([]byt
 	signed := pae(payloadType, payload)
 	valid := false
 	for _, s := range e.Signatures {
-		key, known := byID[s.KeyID]
-		if !known {
+		sig, err := decode(s.Sig)
+		if key, named := byID[s.KeyID]; named {
+			if err != nil || !ed25519.Verify(key, signed, sig) {
+				return nil, fmt.Errorf("order: the signature of key %s does not verify", s.KeyID)
+			}
+			valid = true
 			continue
 		}
-		sig, err := decode(s.Sig)
-		if err != nil || !ed25519.Verify(key, signed, sig) {
-			return nil, fmt.Errorf("order: the signature of key %s does not verify", s.KeyID)
+		// DSSE makes the key id a hint that may be absent or written another way. A signature
+		// that names no trusted key is tried against each of them, and ignored when none fits.
+		if err != nil {
+			continue
 		}
-		valid = true
+		for _, key := range byID {
+			if ed25519.Verify(key, signed, sig) {
+				valid = true
+			}
+		}
 	}
 	if !valid {
 		return nil, errors.New("order: no signature by a trusted key")
@@ -150,6 +159,20 @@ func ParseEnvelope(b []byte) (*Envelope, error) {
 		return nil, errors.New("order: an envelope needs a payload, its type and a signature")
 	}
 	return &e, nil
+}
+
+// Digest is the SHA-256 of an envelope's payload: what a receipt names, so that a receipt
+// belongs to one exact order. It is empty for an envelope with no readable payload.
+func Digest(e *Envelope) string {
+	if e == nil {
+		return ""
+	}
+	payload, err := decode(e.Payload)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
 }
 
 // Keys are written as text: "ed25519:" and the key in base64. A private key is its 32-byte seed.
