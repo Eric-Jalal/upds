@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Page.Title}}</title>
+<meta name="description" content="{{.Page.About}}">
+<link rel="preload" href="/static/fonts/B612-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/B612-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/site.css">
+<script src="/static/theme.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+  <a class="mark" href="/" aria-label="UPDS, front page">UPDS</a>
+  <nav aria-label="Pages">
+    {{- range .Pages}}{{if .Nav}}
+    <a href="/{{.Slug}}"{{if eq .Slug $.Page.Slug}} aria-current="page"{{end}}>{{.Nav}}</a>{{end}}{{end}}
+    <a class="out" href="https://github.com/Eric-Jalal/upds">Source</a>
+    <button type="button" id="theme" hidden>Dark</button>
+  </nav>
+</header>
+<main id="main" class="sheet">
+{{template "content" .}}
+</main>
+<footer class="foot sheet">
+  <p>UPDS is open source under the Apache License 2.0. The specification, the tools and this site are in
+  <a href="https://github.com/Eric-Jalal/upds">one repository</a>. The archived release is
+  <a href="https://doi.org/10.5281/zenodo.25500464">doi.org/10.5281/zenodo.25500464</a>.</p>
+  <p>This site sets no cookies and loads nothing from other hosts. It is set in B612, a typeface made for
+  aircraft cockpit displays, used under the SIL Open Font License.</p>
+</footer>
+</body>
+</html>

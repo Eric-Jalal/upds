@@ -1,0 +1,64 @@
+{{define "content"}}
+<section class="hero">
+  <p class="label">An open specification for infrastructure permissions</p>
+  <h1>Declare before you&nbsp;deploy.</h1>
+  <p class="lede">A deploy pipeline usually holds an administrator role all month so that it can run for
+  a few minutes a day. UPDS removes the reason for that. The provider declares which API calls and
+  permissions stand behind each resource. From the plan, the pipeline derives what one change needs.
+  A person approves that list. It is granted to that one run, and it ends with the apply.</p>
+</section>
+
+<figure class="fig wide">
+  <div class="scroll">{{figMonth}}</div>
+  <figcaption><b>FIG. 1</b>What the deploy identity holds over one month. High means it holds rights, low
+  means it holds nothing. Widths are to scale: a {{n "default_grant_minutes"}}-minute grant is
+  {{n "grant_share_of_month_percent"}} % of the month, which is why the pulses are slivers.</figcaption>
+</figure>
+
+<h2>Held for {{n "hours_in_month"}} hours. Needed for {{n "example_hours_needed"}}.</h2>
+<div class="noted">
+  <p>Take a project whose pipeline deploys {{n "example_runs_per_month"}} times a month. Today its
+  identity is bound to a broad role the whole time, because nobody can say what the next change will
+  need. With UPDS it is bound to nothing. Each run is granted what its plan needs for at most
+  {{n "default_grant_minutes"}} minutes.</p>
+  <aside class="note"><b>Inputs</b>{{n "owner_permissions"}} is the size of Google Cloud's Owner
+  role, read on 29 December 2026. {{n "example_needed"}} is the example change below.
+  {{n "example_runs_per_month"}} runs a month is an assumption. The sum is arithmetic, not a
+  measurement.</aside>
+</div>
+<dl class="sum">
+  <div><dt>Today: {{n "owner_permissions"}} permissions × {{n "hours_in_month"}} hours</dt><dd class="held">{{n "exposure_today"}} permission-hours</dd></div>
+  <div><dt>With UPDS: {{n "example_needed"}} permissions × {{n "default_grant_minutes"}} minutes × {{n "example_runs_per_month"}} runs</dt><dd class="grant">{{n "exposure_upds"}} permission-hours</dd></div>
+  <div><dt>What an attacker inside the pipeline can reach, over the month</dt><dd>{{n "exposure_ratio"}} times less</dd></div>
+</dl>
+
+<h2>What one change needs</h2>
+<div class="noted">
+  <p>The example in the repository creates {{n "example_resources"}} resources on Google Cloud: a Cloud
+  Run service, a bucket, a Pub/Sub topic, a virtual machine and the network between them.
+  <code>upds</code> reads the plan and lists {{n "example_needed"}} permissions,
+  {{n "example_needed_write"}} that write and {{n "example_needed_read"}} that read. Below, every
+  tick is one permission of the Owner role. The marked ones are what this change needs.</p>
+  <aside class="note"><b>Too much and not enough</b>{{n "example_needed_outside_owner"}} of the
+  {{n "example_needed"}} are not in the Owner role's own list: <code>storage.buckets.get</code>,
+  <code>getIamPolicy</code> and <code>setIamPolicy</code>. The Editor role lacks
+  {{n "example_needed_outside_editor"}}. A broad role is no statement of what a change needs.</aside>
+</div>
+<figure class="fig wide">
+  <div class="scroll">{{figField}}</div>
+  <figcaption><b>FIG. 2</b>The {{n "owner_permissions"}} permissions of the Owner role in alphabetical
+  order, row by row. Marked: the {{n "example_needed_in_owner"}} of them that the
+  {{n "example_resources"}}-resource change needs, with the number per service at the right.</figcaption>
+</figure>
+
+<h2>How a change gets its permissions</h2>
+<p>Five steps, in this order. The first happens once, when the provider is released. The other four
+happen for every run.</p>
+<ol class="path wide">
+  <li><b>The provider declares</b>Which API calls each resource makes, and the permission behind each call.<span>A manifest, shipped with the provider</span></li>
+  <li><b>The plan is read</b>The declarations are applied to the planned change. Out comes the exact list.<span><code>upds permissions plan.json</code></span></li>
+  <li><b>A person approves</b>They see every permission and the call that needs it, the risky ones first.<span>A passkey on their phone</span></li>
+  <li class="is-grant"><b>The run is granted</b>Exactly that list, to that run's identity, with an expiry built in.<span>The platform's own IAM</span></li>
+  <li><b>The grant ends</b>When the apply finishes, or at the expiry if the run died.<span>Nothing is left behind</span></li>
+</ol>
+{{end}}

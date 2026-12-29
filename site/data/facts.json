@@ -1,0 +1,71 @@
+{
+  "owner_permissions": {
+    "value": 14329,
+    "source": "gcloud iam roles describe roles/owner, length of includedPermissions",
+    "read": "2026-12-29"
+  },
+  "editor_permissions": {
+    "value": 12634,
+    "source": "gcloud iam roles describe roles/editor, length of includedPermissions",
+    "read": "2026-12-29"
+  },
+  "example_resources": {
+    "value": 12,
+    "source": "examples/gcp-app/plan-create.json in the upds repository, release v1.0.0"
+  },
+  "example_needed": {
+    "value": 53,
+    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+  },
+  "example_needed_write": {
+    "value": 32,
+    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+  },
+  "example_needed_read": {
+    "value": 21,
+    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+  },
+  "example_needed_risky": {
+    "value": 5,
+    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+  },
+  "example_needed_in_owner": {
+    "value": 50,
+    "source": "the 53 permissions of the example compared with includedPermissions of roles/owner",
+    "read": "2026-12-29"
+  },
+  "example_needed_outside_owner": {
+    "value": 3,
+    "source": "the 53 permissions of the example compared with includedPermissions of roles/owner: storage.buckets.get, storage.buckets.getIamPolicy and storage.buckets.setIamPolicy are not in the list",
+    "read": "2026-12-29"
+  },
+  "example_needed_outside_editor": {
+    "value": 6,
+    "source": "the 53 permissions of the example compared with includedPermissions of roles/editor",
+    "read": "2026-12-29"
+  },
+  "default_grant_minutes": {
+    "value": 30,
+    "source": "the default grant length of a broker target, internal/broker/config.go, release v1.0.0"
+  },
+  "example_runs_per_month": {
+    "value": 20,
+    "source": "an assumption made for the illustration, not a measurement"
+  },
+  "gcp_types": {
+    "value": 1421,
+    "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0, release v1.0.0"
+  },
+  "gcp_types_complete": {
+    "value": 897,
+    "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0, release v1.0.0"
+  },
+  "aws_types": {
+    "value": 1725,
+    "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0, release v1.0.0"
+  },
+  "aws_types_complete": {
+    "value": 1646,
+    "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0, release v1.0.0"
+  }
+}
