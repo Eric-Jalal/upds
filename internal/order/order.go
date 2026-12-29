@@ -71,7 +71,9 @@ type Order struct {
 	// PlanSHA256 is the digest of the plan the permissions were worked out from.
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
 	// RequestHash is the digest the approvers signed: it covers the permissions, the grantee,
-	// the plan and the length of the grant.
+	// the plan, the length of the grant, and how long the approval stands for later requests
+	// where the target lets it. A grantor does not make it again. It is carried so that an
+	// order can be traced to what people approved.
 	RequestHash string `json:"request_hash,omitempty"`
 	// Run is who asked: the claims of the pipeline run's token.
 	Run       map[string]string `json:"run,omitempty"`

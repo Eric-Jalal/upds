@@ -187,7 +187,8 @@ func (r *Request) Actor() string {
 
 // ApprovalHash is the digest of everything an approval of the request covers. For a request to
 // grant: the id, the target, the phase, the platform, who receives the grant, the plan, the
-// grant's length and the permissions. For a proposal of a new policy: its kind, its id, the
+// grant's length, the permissions, and how long the approval stands for later requests where
+// it does (the target's repeat_within). For a proposal of a new policy: its kind, its id, the
 // digest of the policy text and the version it replaces.
 //
 // An approval names this digest: a passkey signs a challenge made from it, the decision and a

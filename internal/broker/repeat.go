@@ -51,14 +51,25 @@ const MaxRepeat = 30 * 24 * time.Hour
 // different sets of permissions, and of each set only the latest approvals matter.
 const (
 	maxKeptSets        = 200
-	maxKeptApprovals   = 64 // of one set, over all pipelines
-	maxKeptPerPipeline = 2  // of one set, for one pipeline of one state of the target
+	maxKeptApprovals   = 64  // of one set, over all pipelines
+	maxKeptPerPipeline = 2   // of one set, for one pipeline of one state of the target
+	maxKeptDenials     = 200 // the latest denial of each pipeline
 )
 
 // kept is what the service keeps of the approvals people gave for one target, for the repeat
 // rule. It is one document per target, so that looking for a repeat is one read.
 type kept struct {
 	Sets []keptSet `json:"sets"`
+	// Denials are the pipelines of which a person denied a request, each with when. An
+	// approval that was decided before the denial does not stand, also when its grant is made
+	// after it.
+	Denials []keptDenial `json:"denials,omitempty"`
+}
+
+// keptDenial is the last time a person denied a request of a pipeline.
+type keptDenial struct {
+	Who map[string]string `json:"who"` // the pipeline, by its token's claims alone
+	At  time.Time         `json:"at"`
 }
 
 // keptSet is one set of permissions people approved, with the latest approvals of it.
@@ -72,6 +83,13 @@ type keptSet struct {
 type keptApproval struct {
 	Request string    `json:"request"`
 	At      time.Time `json:"at"` // when the grant was made
+	// Decided is when the first of its approvers decided. A person who denies a request of the
+	// pipeline after that ends the approval, also when its grant is made later.
+	Decided time.Time `json:"decided"`
+	// Starter is who started the run, in the claims that say so. A target that asks for an
+	// approver other than the starter does not count an approver who started the run they
+	// approved, also when the target did not ask for that yet when they approved.
+	Starter map[string]string `json:"starter,omitempty"`
 	// Target is the target's digest when the request was made. A target that changed since is
 	// another target.
 	Target string `json:"target"`
@@ -106,8 +124,10 @@ var personClaims = map[string]bool{"actor": true, "actor_id": true, "user_login"
 
 // Details a runner reports that say which pipeline a run belongs to. They are the runner's word
 // and prove nothing. They only narrow: a repeat for another branch than the one people approved
-// is not a repeat, also when the branch is all the service knows of it.
-var pipelineReported = []string{"repository", "branch", "project", "workspace"}
+// is not a repeat, also when the branch is all the service knows of it. The pull request is
+// among them: a runner with one token for every pull request, such as an Atlantis server, says
+// which one a run is for, and what people approved for one does not stand for another.
+var pipelineReported = []string{"repository", "pull_request", "branch", "project", "workspace"}
 
 // pipelineOf says which pipeline a request comes from.
 func pipelineOf(t *Target, r *Request) map[string]string {
@@ -180,13 +200,49 @@ func pipelineKey(who map[string]string) string {
 // the runner's choice: it may narrow a repeat, and it must not narrow a take-back. The same
 // goes for the pull request: a denial on one pull request ends what stands for every pull
 // request of the pipeline.
+//
+// The time of the denial is written down too. An approval of the pipeline that was decided
+// before it, and whose grant is still being made, is not kept when that grant is made.
 func (s *Service) forgetPipeline(ctx context.Context, t *Target, r *Request) error {
-	who := proven(pipelineOf(t, r))
+	who, now := proven(pipelineOf(t, r)), s.now()
 	return s.changeKept(ctx, t.Name, func(k *kept) {
 		for i := range k.Sets {
 			k.Sets[i].Approvals = slices.DeleteFunc(k.Sets[i].Approvals, func(a keptApproval) bool { return maps.Equal(proven(a.Who), who) })
 		}
+		k.Denials = slices.DeleteFunc(k.Denials, func(d keptDenial) bool { return maps.Equal(d.Who, who) })
+		k.Denials = append(k.Denials, keptDenial{Who: who, At: now})
 	})
+}
+
+// deniedSince reports whether a person denied a request of a pipeline after an approval of it
+// was decided. An approval with no time of decision counts as decided before everything.
+func deniedSince(k *kept, who map[string]string, decided time.Time) bool {
+	pipeline := proven(who)
+	return slices.ContainsFunc(k.Denials, func(d keptDenial) bool { return maps.Equal(d.Who, pipeline) && decided.Before(d.At) })
+}
+
+// starterOf is who started a run, in the claims that say so, with the issuer they are from.
+func starterOf(r *Request) map[string]string {
+	starter := map[string]string{}
+	for claim := range personClaims {
+		if v := r.Run[claim]; v != "" {
+			starter[claim] = v
+		}
+	}
+	if len(starter) > 0 && r.Run["iss"] != "" {
+		starter["iss"] = r.Run["iss"]
+	}
+	return starter
+}
+
+// decidedAt is when the first person approved a request.
+func decidedAt(r *Request) (first time.Time) {
+	for _, d := range r.Approvals {
+		if d.Approver != "policy" && (first.IsZero() || d.At.Before(first)) {
+			first = d.At
+		}
+	}
+	return first
 }
 
 // proven is which pipeline asked by what its token says alone: without what the runner reported
@@ -238,8 +294,14 @@ func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 	perms := append([]string{}, r.Permissions...)
 	sort.Strings(perms)
 	// The time counts from now, when the grant was made: the moment the approval took effect.
-	a := keptApproval{Request: r.ID, At: s.now(), Target: r.TargetDigest, Who: pipelineOf(t, r), TTL: r.TTL, Approvers: names, Within: within}
+	a := keptApproval{Request: r.ID, At: s.now(), Decided: decidedAt(r), Starter: starterOf(r), Target: r.TargetDigest, Who: pipelineOf(t, r),
+		TTL: r.TTL, Approvers: names, Within: within}
 	err := s.changeKept(ctx, t.Name, func(k *kept) {
+		if deniedSince(k, a.Who, a.Decided) {
+			// A person denied a request of this pipeline while this grant was being made.
+			// The approval was decided before that, and the denial ended it.
+			return
+		}
 		digest := setDigest(perms)
 		i := slices.IndexFunc(k.Sets, func(set keptSet) bool { return set.Digest == digest })
 		if i < 0 {
@@ -260,18 +322,30 @@ func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 func (s *Service) changeKept(ctx context.Context, target string, change func(*kept)) error {
 	for attempt := 0; attempt < 12; attempt++ {
 		var k kept
-		ver, err := getJSON(ctx, s.Store, keptKey(target), &k)
-		if errors.Is(err, ErrNotFound) {
-			k, ver = kept{}, ""
-		} else if err != nil {
-			return err
+		unreadable := false
+		raw, ver, err := s.Store.Get(ctx, keptKey(target))
+		switch {
+		case errors.Is(err, ErrNotFound):
+			ver = ""
+		case err != nil:
+			return err // the store is away: nothing can be said, and nothing is changed
+		default:
+			if jerr := json.Unmarshal(raw, &k); jerr != nil {
+				// What is there is no record. Nothing can be told from it, so nothing of it
+				// stands, and it is replaced. Left as it is, it would stop every denial of
+				// the target while approvals went on.
+				s.Log.Warn("what is kept for the repeat rule cannot be read and is replaced", "event", "repeat.unreadable", "target", target, "error", jerr.Error())
+				k, unreadable = kept{}, true
+			}
 		}
 		before, _ := json.Marshal(k)
 		change(&k)
 		s.trim(&k)
 		after, _ := json.Marshal(k)
 		switch {
-		case len(k.Sets) == 0 && ver == "":
+		case unreadable:
+			// written whatever the change was
+		case len(k.Sets) == 0 && len(k.Denials) == 0 && ver == "":
 			return nil // nothing was there and nothing is to be kept
 		case string(before) == string(after):
 			return nil // nothing changed
@@ -316,6 +390,12 @@ func (s *Service) trim(k *kept) {
 		sets = sets[:maxKeptSets]
 	}
 	k.Sets = sets
+	// A denial matters for as long as an approval decided before it could still stand.
+	k.Denials = slices.DeleteFunc(k.Denials, func(d keptDenial) bool { return now.Sub(d.At) > MaxRepeat })
+	sort.SliceStable(k.Denials, func(i, j int) bool { return k.Denials[i].At.After(k.Denials[j].At) })
+	if len(k.Denials) > maxKeptDenials {
+		k.Denials = k.Denials[:maxKeptDenials]
+	}
 }
 
 // repeatable reports whether the repeat rule may decide a request at all: an apply with nothing
@@ -355,7 +435,7 @@ func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request
 		return nil
 	}
 	now, who := s.now(), pipelineOf(t, r)
-	var found *repeat
+	var candidates []keptApproval
 	for _, set := range k.Sets {
 		if !holdsAll(set.Permissions, r.Permissions) {
 			continue
@@ -365,18 +445,34 @@ func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request
 			if window <= 0 || now.Sub(a.At) > window || a.At.After(now) || a.Target != r.TargetDigest || a.Request == r.ID {
 				continue
 			}
-			if !maps.Equal(a.Who, who) || r.TTL > a.TTL {
+			if !maps.Equal(a.Who, who) || r.TTL > a.TTL || deniedSince(&k, a.Who, a.Decided) {
 				continue
 			}
-			if found != nil && !a.At.After(found.At) {
-				continue
-			}
-			if counted := s.stillApproved(ctx, p, t, r, a.Approvers); len(counted) > 0 {
-				found = &repeat{Request: a.Request, At: a.At, Approvers: counted}
-			}
+			candidates = append(candidates, a)
 		}
 	}
-	return found
+	// The newest first, and the first that holds is the one. Each approver is looked up once,
+	// however many approvals name them: the look is taken again at every decision.
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].At.After(candidates[j].At) })
+	type looked struct {
+		who *person
+		err error
+	}
+	seen := map[string]looked{}
+	lookUp := func(name string) (*person, error) {
+		if l, ok := seen[name]; ok {
+			return l.who, l.err
+		}
+		who, err := s.person(ctx, p, name)
+		seen[name] = looked{who, err}
+		return who, err
+	}
+	for _, a := range candidates {
+		if counted := s.stillApproved(p, t, r, &a, lookUp); len(counted) > 0 {
+			return &repeat{Request: a.Request, At: a.At, Approvers: counted}
+		}
+	}
+	return nil
 }
 
 // holdsAll reports whether every permission that is asked for is among the ones that were
@@ -391,22 +487,30 @@ func holdsAll(approvedPerms, asked []string) bool {
 }
 
 // stillApproved returns the people of an earlier approval whose approval would count today:
-// those who may still decide on the target, without the one who started this run where the
-// target asks for an approver other than the starter. It returns none when they are fewer than
-// the target asks for.
-func (s *Service) stillApproved(ctx context.Context, p *Policy, t *Target, r *Request, approvers []string) []string {
+// those who may still decide on the target. Where the target asks for an approver other than
+// the starter, that leaves out whoever started this run, and whoever started the run they
+// approved then: under today's rule that approval would not have counted. It returns none when
+// they are fewer than the target asks for.
+func (s *Service) stillApproved(p *Policy, t *Target, r *Request, a *keptApproval, lookUp func(string) (*person, error)) []string {
+	earlier := &Request{Run: a.Starter}
 	var counted []string
-	for _, name := range approvers {
-		who, err := s.person(ctx, p, name)
+	for _, name := range a.Approvers {
+		who, err := lookUp(name)
 		if err != nil || !p.MayDecide(t, who) {
 			continue
 		}
 		if t.DistinctApprover {
-			same, unknown := s.startedBy(who, r)
-			if unknown {
-				return nil // who started this run cannot be told, so nobody's approval stands for it
+			for _, run := range []*Request{r, earlier} {
+				same, unknown := s.startedBy(who, run)
+				if unknown {
+					return nil // who started a run cannot be told, so nobody's approval stands for it
+				}
+				if same {
+					who = nil
+					break
+				}
 			}
-			if same {
+			if who == nil {
 				continue
 			}
 		}
@@ -425,16 +529,25 @@ func repeatNote(a *repeat) string {
 }
 
 // forgetApprovals clears what is kept for the repeat rule of approvals that are older than any
-// target may let one stand. What cannot be read is left alone.
+// target may let one stand, and of targets that are no longer in the policy.
 func (s *Service) forgetApprovals(ctx context.Context) error {
 	keys, err := s.Store.List(ctx, "approved/")
 	if err != nil {
 		return err
 	}
+	p, perr := s.Policy(ctx)
 	var errs []error
 	for _, key := range keys {
 		target, ok := strings.CutSuffix(strings.TrimPrefix(key, "approved/"), ".json")
 		if !ok || strings.Contains(target, "/") {
+			continue
+		}
+		if perr == nil && p.Target(target) == nil {
+			// The target is gone from the policy. What people approved for it stands for
+			// nothing, and its record is not read again every hour for ever.
+			if err := s.Store.Delete(ctx, key); err != nil && !errors.Is(err, ErrNotFound) {
+				errs = append(errs, fmt.Errorf("removing what was kept for target %s: %w", target, err))
+			}
 			continue
 		}
 		if err := s.changeKept(ctx, target, func(*kept) {}); err != nil {

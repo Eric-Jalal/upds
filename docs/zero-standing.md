@@ -94,23 +94,29 @@ days. With it, an apply is granted without a person when all of this holds:
   approval given to another. On a target that takes requests from pull request comments
   (`require_lock`), the run of every comment has the same token, so the pull request that
   holds the target's lock is part of it: what people approved for one pull request does not
-  stand for another;
+  stand for another. A runner with one token for all its pull requests, such as an Atlantis
+  server, reports which pull request a run is for, and that is compared as well. A runner that
+  does neither is one pipeline to this rule, whatever its pull requests;
 * its grant goes to the same identity. A grantee that the target builds from the run's id is
   that one run, of the same pipeline every time. A grantee built from anything else, such as
   who started the run, has to be the same one that people approved for;
 * its grant lasts no longer than the one people approved;
 * people approved that request and its grant was made, within the time the target sets, and
   within the time the approval's own page said. A request writes down, when it is made, how
-  long an approval of it will stand, and its page says that to every approver. A rule that is
-  turned on or made longer while a request waits changes nothing for that request: nobody was
-  told. A rule that is made shorter or turned off does, at once;
+  long an approval of it stands at most, and its page says that number to every approver,
+  whatever the policy says at that moment. A rule that is turned on or made longer while a
+  request waits changes nothing for that request: nobody was told. A rule that is made shorter
+  or turned off does, at once: an approval stands for the shorter of the two;
 * nobody has denied a request of that pipeline since. A person who denies has seen something
   they did not like, and what the pipeline was approved for before is then asked for again. The
   denial is recorded only once that has taken hold, and it goes by the pipeline's token alone,
-  whatever the runner reports about the run and whichever pull request it was for;
+  whatever the runner reports about the run and whichever pull request it was for. An approval
+  that was decided before a denial does not come to stand afterwards either, when its grant
+  was still being made;
 * as many of those people as the target asks for today are still approvers of the target. On a
-  target with `distinct_approver`, whoever started this run does not count among them, and a run
-  whose starter cannot be told is never a repeat;
+  target with `distinct_approver`, whoever started this run does not count among them, and
+  neither does whoever started the run they approved then, also if the target did not ask for
+  that yet. A run whose starter cannot be told is never a repeat, and no repeat rests on one;
 * the target is what it was then: where grants go, who may ask, its ceiling.
 
 The approver is told before deciding. On a target with the rule, the page of a request whose
@@ -127,17 +133,19 @@ the trade the rule makes, which is why each target chooses it for itself, and wh
 change that turns it on or makes it longer is marked as one that lets more through.
 
 Off is off. On a target without the rule, making a request looks nothing up for it, and an
-approval keeps nothing. Only a denial still looks: it ends what may stand from a time when the
-rule was on.
+approval keeps nothing. Only a denial still does something there: it ends what may stand from a
+time when the rule was on, and writes down when it was.
 
 The rule needs a subject that stays the same from one commit to the next. Where an issuer puts
 the commit into the subject of its tokens, every run is another pipeline to this rule, and a
 person is asked every time.
 
 What the broker keeps for the rule is one small document per target: the sets of permissions
-people approved, at most 200 of them, and of each the latest two approvals per pipeline, at most
-64. Nothing older than thirty days stays. Looking for a repeat is one read, however many applies
-a target has had.
+people approved, at most 200 of them, of each the latest two approvals per pipeline, at most
+64, and the time of the last denial of each pipeline, at most 200. Nothing older than thirty
+days stays, and nothing of a target that has left the policy. A document that cannot be read
+is replaced by an empty one: nothing of it stands. Looking for a repeat reads that document
+once and each approver it names once, however many applies a target has had.
 
 ### A ceiling per target
 
