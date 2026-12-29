@@ -186,6 +186,31 @@ run "an_environment_and_a_workflow_narrow_the_trust" {
   }
 }
 
+# The documents the module writes for this setup are kept as files. upds doctor is tested against
+# those same files, and the documentation site prints the doctor's report on them. So the module,
+# the doctor and the site cannot drift apart without this run failing.
+run "the_documents_are_the_ones_the_doctor_is_tested_with" {
+  command = apply
+
+  variables {
+    github_environment = "production"
+    job_workflow_ref   = "acme/infra/.github/workflows/deploy.yml@refs/heads/main"
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.deploy.assume_role_policy) == jsondecode(file("${path.module}/tests/expected/trust.json"))
+    error_message = "The trust policy is not the one in tests/expected/trust.json."
+  }
+  assert {
+    condition     = jsondecode(aws_iam_policy.ceiling.policy) == jsondecode(file("${path.module}/tests/expected/ceiling.json"))
+    error_message = "The boundary is not the one in tests/expected/ceiling.json."
+  }
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.grantor[0].policy) == jsondecode(file("${path.module}/tests/expected/grantor.json"))
+    error_message = "The grantor's policy is not the one in tests/expected/grantor.json."
+  }
+}
+
 run "a_role_name_the_broker_would_refuse_gets_its_own_target_name" {
   command = apply
 

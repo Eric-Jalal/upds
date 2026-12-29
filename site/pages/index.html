@@ -104,8 +104,10 @@ happen for every run.</p>
   <tr><td>The approval service: passkeys, approvers from GitHub teams, rules that change without a restart</td><td>Built</td></tr>
   <tr><td>Grants on Google Cloud and AWS</td><td>Built</td></tr>
   <tr><td>A ceiling per target in the approval policy</td><td>Built</td></tr>
+  <tr><td>Ceilings the platform enforces: a permissions boundary on AWS, an organisation policy on Google Cloud</td><td>Built as Terraform modules, tested against stand-ins. Not applied to a real account yet</td></tr>
+  <tr><td><code>upds doctor</code>: reads a real setup and says which rule it breaks</td><td>Built, tested against stand-ins. Not run against a real account yet</td></tr>
   <tr><td>A library for providers, and the check inside <code>terraform plan</code></td><td>Built, with a demo provider</td></tr>
-  <tr><td>Ceilings the platform enforces, the grantor as its own piece, grants on Kubernetes</td><td>Designed, being built</td></tr>
+  <tr><td>The grantor as its own piece, grants on Kubernetes</td><td>Designed, being built</td></tr>
   </tbody>
 </table>
 </div>

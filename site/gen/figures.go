@@ -15,6 +15,7 @@ import (
 	"github.com/Eric-Jalal/upds/catalog"
 	"github.com/Eric-Jalal/upds/internal/broker"
 	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/doctor"
 )
 
 // fact is one number or statement the site quotes, with where it comes from. Pages print facts
@@ -46,6 +47,7 @@ type figures struct {
 	facts      map[string]fact
 	field      field
 	ex         *example
+	checkup    *checkup
 	rasterRuns [][]float64 // per target, the minutes at which its runs start
 }
 
@@ -85,6 +87,24 @@ func newFigures(repo, dataDir string) (f *figures, err error) {
 	f.facts["aws_example_actions"] = fact{Value: float64(len(f.ex.AWS.Permissions["aws"])), Source: "upds permissions examples/aws-localstack/plan-create.json, computed when the site is built"}
 	f.facts["aws_example_policy_chars"] = fact{Value: float64(f.ex.AWSPolicySize), Source: "the size of the exact policy for examples/aws-localstack/plan-create.json as the tool counts it for AWS's limits, computed when the site is built"}
 	f.facts["example_grant_expiry"] = fact{Text: exampleNow.Add(ttl).Format("15:04") + " UTC", Source: "the fixed time of the recorded example plus the grant length"}
+	if f.checkup, err = loadCheckup(repo); err != nil {
+		return nil, err
+	}
+	const told = "upds doctor on the documents of deploy/aws-target/tests/expected, run when the site is built"
+	f.facts["doctor_sound_kept"] = fact{Value: float64(f.checkup.Sound.Count(doctor.OK)), Source: told}
+	f.facts["doctor_sound_weak"] = fact{Value: float64(f.checkup.Sound.Count(doctor.Warn)), Source: told}
+	f.facts["doctor_loose_broken"] = fact{Value: float64(f.checkup.Loose.Count(doctor.Fail)), Source: told + ", with the administrator policy attached, no boundary and a trust for every branch"}
+	// The tests of the two deploy modules, counted in their files.
+	for key, file := range map[string]string{
+		"aws_target_tests":  "deploy/aws-target/tests/target.tftest.hcl",
+		"gcp_ceiling_tests": "deploy/gcp-cloud-run/tests/ceiling.tftest.hcl",
+	} {
+		b, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(file)))
+		if err != nil {
+			return nil, err
+		}
+		f.facts[key] = fact{Value: float64(strings.Count(string(b), "\nrun \"")), Source: file + ": its run blocks, counted when the site is built"}
+	}
 	return f, f.agree()
 }
 
@@ -235,6 +255,11 @@ func (f *figures) funcs() template.FuncMap {
 		"figPlanes":   f.planes,
 		// The example, as the tool sees it.
 		"example": func() *example { return f.ex },
+		// What the doctor reports on a sound setup and on a loose one.
+		"checkup": func() *checkup { return f.checkup },
+		"reports": reports,
+		"parts":   parts,
+		"verdict": verdictWord,
 		"risky": func() []derive.Usage {
 			var out []derive.Usage
 			for _, u := range f.ex.GCP.Usages {

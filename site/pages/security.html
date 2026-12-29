@@ -59,10 +59,11 @@ of them the attacker's reach was whatever the pipeline held at that moment.</p>
 <dl class="terms">
   <dt>The approval service is the trust anchor</dt>
   <dd>Whoever controls it can grant, up to the ceiling. That is why it runs no Terraform and no code from
-  a repository, why it is small, and why ceilings stand above it. The ceiling in its own policy is
-  built: it limits what can be asked of an approver. A ceiling the platform enforces limits the service
-  itself. Those are designed and are being built. Until they are in place, the limit on a service that
-  was taken over is its own narrow rights.</dd>
+  a repository, why it is small, and why ceilings stand above it. The ceiling in its own policy limits
+  what can be asked of an approver. A ceiling the platform enforces limits the service itself: a
+  permissions boundary on AWS, an organisation policy on Google Cloud. Both are built and tested
+  against stand-ins. Neither has been applied to a real account yet, and where one is not in place the
+  limit on a service that was taken over is its own narrow rights.</dd>
   <dt>During the apply, the provider holds the grant</dt>
   <dd>A malicious provider or module can use the granted permissions for those minutes. The grant limits
   what can be done and for how long. It does not limit who inside the run does it.</dd>
