@@ -51,6 +51,7 @@ func (g *memGranter) Revoke(context.Context, *grant.Record) error {
 type loop struct {
 	t       *testing.T
 	ts      *httptest.Server
+	issuer  *oidctest.Issuer
 	svc     *broker.Service
 	granter *memGranter
 	secret  string
@@ -74,7 +75,10 @@ admins: {approvals: 1, proposers: {repository: acme/infra, ref: refs/heads/main}
 
 // newLoop runs a broker, an OIDC issuer and a GitHub-like token endpoint, and enrolls a one-time
 // code for approver bob. With inStore, the policy lives in the store (loopPolicy).
-func newLoop(t *testing.T, inStore bool) *loop {
+func newLoop(t *testing.T, inStore bool) *loop { return newLoopFor(t, inStore, loopTargets) }
+
+// newLoopFor is newLoop with targets of the test's own, when the policy is in the configuration.
+func newLoopFor(t *testing.T, inStore bool, targets string) *loop {
 	is, err := oidctest.New()
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +101,7 @@ func newLoop(t *testing.T, inStore bool) *loop {
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token")
 	t.Setenv("GITHUB_ACTIONS", "")
 
-	policy := "approvers: [{name: bob}]\n" + loopTargets
+	policy := "approvers: [{name: bob}]\n" + targets
 	if inStore {
 		policy = "policy: store\n"
 	}
@@ -113,7 +117,7 @@ issuers: [{issuer: ` + is.URL() + `}]
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &loop{t: t, ts: ts, granter: &memGranter{}}
+	l := &loop{t: t, ts: ts, issuer: is, granter: &memGranter{}}
 	l.svc = &broker.Service{Config: cfg, Store: broker.NewMemory(), Registry: reg, Granter: l.granter,
 		Verifiers: oidc.Set{is.URL(): {Issuer: is.URL(), Audience: ts.URL, AllowHTTP: true}},
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)), Now: l.now}

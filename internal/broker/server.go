@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -361,6 +362,9 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 		"id": r.ID, "status": r.Status, "target": r.Target, "phase": r.Phase, "platform": r.Platform,
 		"grantee": r.Grantee, "approve_url": svc.ApproveURL(r.ID), "permissions": r.Permissions,
 		"risky": r.Risky, "approvals_needed": r.Needed, "deadline": r.Deadline, "ttl_seconds": r.TTL,
+	}
+	if len(r.ReportedDropped) > 0 {
+		doc["reported_dropped"] = r.ReportedDropped
 	}
 	if r.PR > 0 {
 		doc["pr"] = r.PR
@@ -760,6 +764,65 @@ type pageView struct {
 	Outcome string
 	// PRURL links to the pull request of the comment flow.
 	PRURL string
+	// Reported is what the runner said about the run, in a fixed order.
+	Reported []reportedDetail
+}
+
+// reportedDetail is one thing a runner said about its run, for the approval page. Address is
+// where the pull request's link goes, written out, so that the approver sees it before following
+// it.
+type reportedDetail struct{ Label, Value, URL, Address string }
+
+// The words the page uses for what a runner reports.
+var reportedLabels = map[string]string{
+	"pull_request": "pull request", "commit": "commit", "branch": "branch", "commenter": "started by", "author": "pull request by",
+	"repository": "repository", "project": "project", "workspace": "workspace", "runner": "runner",
+}
+
+// reportedLine is what a runner reported, in one line, for the log.
+func reportedLine(r *Request) string {
+	var parts []string
+	for _, d := range reportedView(r) {
+		parts = append(parts, d.Label+" "+d.Value)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// plainName is a name with nothing in it a chat program would turn into a link.
+var plainName = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[bot\])?$`)
+
+// reportedNote is the part of what a runner reported that goes into a message to approvers: the
+// pull request's number, and who started the run if that is a plain name. A message is read on a
+// phone and its text is turned into links by the program that shows it, so nothing with a dot
+// or a slash in it goes in.
+func reportedNote(r *Request) string {
+	var parts []string
+	if n := r.Reported["pull_request"]; n != "" {
+		parts = append(parts, "pull request "+n)
+	}
+	if who := r.Reported["commenter"]; plainName.MatchString(who) {
+		parts = append(parts, "started by "+who)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// reportedView puts what a runner reported into the order and the words of the page. The pull
+// request's address goes with its number.
+func reportedView(r *Request) []reportedDetail {
+	var out []reportedDetail
+	for _, known := range reportable {
+		v, ok := r.Reported[known.name]
+		if !ok || known.name == "pull_request_url" {
+			continue
+		}
+		d := reportedDetail{Label: reportedLabels[known.name], Value: v}
+		if known.name == "pull_request" {
+			d.URL = r.Reported["pull_request_url"]
+			d.Address = strings.TrimPrefix(d.URL, "https://")
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
@@ -783,7 +846,7 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 			req.event(s.Svc.now(), why)
 		}
 	}
-	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL()}
+	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req)}
 	if perr == nil && v.Pending {
 		if names, err := s.Svc.deciders(r.Context(), p, req); err == nil {
 			v.Approvers = names

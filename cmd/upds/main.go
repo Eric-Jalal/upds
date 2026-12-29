@@ -63,6 +63,7 @@ var commands = map[string]func(args []string, stdout io.Writer) error{
 	"request":     cmdRequest,
 	"bundle":      cmdBundle,
 	"done":        cmdDone,
+	"run":         cmdRun,
 	"policy":      cmdPolicy,
 	"lock":        cmdLock,
 	"doctor":      cmdDoctor,
@@ -84,6 +85,7 @@ Usage:
   upds request <plan.json> --broker URL --target T   ask the approval broker; wait for the phone approval
   upds request --phase plan --broker URL --target T  the reads a plan needs, before planning
   upds done                              end the run's grant at the broker
+  upds run <plan.json> [flags] -- <command>   ask the broker, run the command once granted, and always end the grant after it
   upds policy propose <policy.yaml> --broker URL   propose new broker approvers and targets; admins approve
   upds lock take|plan|show|release --pr N          hold a broker target for a pull request (/upds comments)
   upds doctor aws|gcp [flags]            read a real setup: is the deploy identity empty, under a ceiling, and safe from its grantor

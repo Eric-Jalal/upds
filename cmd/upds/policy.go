@@ -55,7 +55,7 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	token, err := ciToken(ctx, aud, *tokenEnv)
+	token, err := ciToken(ctx, aud, *tokenEnv, "")
 	if err != nil {
 		return err
 	}

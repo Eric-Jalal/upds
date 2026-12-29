@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -136,6 +138,75 @@ type CreateInput struct {
 	// PR is the pull request of the comment flow (/upds plan, /upds apply), for a target with
 	// require_lock.
 	PR int `json:"pr,omitempty"`
+	// Reported is what the runner says about the run that its token does not prove: the pull
+	// request, the commit, who commented. A runner such as Atlantis has one identity for every
+	// run, so these come from the runner's own word. They are shown to the approver as such.
+	Reported map[string]string `json:"reported,omitempty"`
+}
+
+// The details a runner may report, in the order they are shown, each with the shape its value
+// has to have.
+//
+// The shapes are narrow on purpose. These values come from the runner, and a runner runs code
+// from pull requests. They are shown to approvers, on the page and in messages. So a value must
+// not be able to carry a sentence or an address of its own: no spaces, no colon outside the one
+// address, and a pull request is a number.
+var reportable = []struct {
+	name  string
+	shape *regexp.Regexp
+}{
+	{"pull_request", regexp.MustCompile(`^[0-9]{1,12}$`)},
+	// An https address with a host and a path, and no query or fragment.
+	{"pull_request_url", regexp.MustCompile(`^https://[A-Za-z0-9.-]{1,100}(:[0-9]{1,5})?/[A-Za-z0-9._~/+@%-]{1,180}$`)},
+	{"commit", regexp.MustCompile(`^[0-9a-f]{7,64}$`)},
+	{"branch", regexp.MustCompile(`^[A-Za-z0-9._/+@=~#-]{1,150}$`)},
+	{"commenter", regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}(\[bot\])?$`)},
+	{"author", regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}(\[bot\])?$`)},
+	{"repository", regexp.MustCompile(`^[A-Za-z0-9._/-]{1,150}$`)},
+	{"project", regexp.MustCompile(`^[A-Za-z0-9._/-]{1,100}$`)},
+	{"workspace", regexp.MustCompile(`^[A-Za-z0-9._-]{1,90}$`)},
+	{"runner", regexp.MustCompile(`^[a-z0-9-]{1,40}$`)},
+}
+
+// reportableNames lists the details a runner may report, for a message.
+func reportableNames() string {
+	names := make([]string, len(reportable))
+	for i, r := range reportable {
+		names[i] = r.name
+	}
+	return strings.Join(names, ", ")
+}
+
+// reported sorts what a runner reports about its run. A name the service does not know is
+// refused: that is a mistake of whoever wrote the pipeline. A value that does not have its
+// detail's shape is left out and named in dropped, so that an unusual branch name costs the
+// approver one detail and the run nothing.
+func reported(in map[string]string) (kept map[string]string, dropped []string, err error) {
+	for k := range in {
+		if !slices.ContainsFunc(reportable, func(r struct {
+			name  string
+			shape *regexp.Regexp
+		}) bool {
+			return r.name == k
+		}) {
+			return nil, nil, refuse(400, "reported detail %q: a runner may report %s", k, reportableNames())
+		}
+	}
+	for _, r := range reportable {
+		v, ok := in[r.name]
+		if !ok || v == "" {
+			continue
+		}
+		if !r.shape.MatchString(v) {
+			dropped = append(dropped, r.name)
+			continue
+		}
+		if kept == nil {
+			kept = map[string]string{}
+		}
+		kept[r.name] = v
+	}
+	return kept, dropped, nil
 }
 
 // PreviousRequest names an earlier request of the same job.
@@ -176,11 +247,15 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 			return nil, "", refuse(400, "ttl %q: between 1m and %s", in.TTL, time.Duration(t.MaxTTL))
 		}
 	}
+	said, notShown, err := reported(in.Reported)
+	if err != nil {
+		return nil, "", err
+	}
 	now := s.now()
 	r := &Request{
 		ID: newToken(16), Target: t.Name, Platform: t.Platform, Status: StatusPending,
 		Created: now, Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), TTL: int64(ttl / time.Second),
-		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(),
+		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(), Reported: said, ReportedDropped: notShown,
 	}
 	if t.RequireLock {
 		r.PR = in.PR // checked against the lock above; otherwise a number nobody checked is not shown
@@ -212,7 +287,8 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		return nil, "", err
 	}
 	s.Log.Info("request created", "event", "request.created", "request", r.ID, "target", t.Name, "phase", r.Phase,
-		"repository", r.Repository(), "run", r.Run["run_id"], "actor", r.Actor(), "permissions", len(r.Permissions), "risky", r.Risky)
+		"repository", r.Repository(), "run", r.Run["run_id"], "actor", r.Actor(), "permissions", len(r.Permissions), "risky", r.Risky,
+		"reported", reportedLine(r))
 	if s.autoGrantable(t, r) {
 		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "plan_reads: auto", At: now}, true, r.Hash)
 		if err != nil {
@@ -899,6 +975,10 @@ func (s *Service) announce(r *Request) string {
 	}
 	if a := r.Actor(); a != "" {
 		fmt.Fprintf(&b, ", started by %s", a)
+	}
+	if said := reportedNote(r); said != "" {
+		// Not proven by the runner's token, and said as such.
+		fmt.Fprintf(&b, ". The runner reports: %s", said)
 	}
 	fmt.Fprintf(&b, ". Review: %s", s.ApproveURL(r.ID))
 	return b.String()

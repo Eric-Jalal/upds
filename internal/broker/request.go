@@ -97,6 +97,10 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
+	// Reported is what the runner said about the run and its token does not prove.
+	Reported map[string]string `json:"reported,omitempty"`
+	// ReportedDropped names the details the runner sent whose values were not taken.
+	ReportedDropped []string `json:"reported_dropped,omitempty"`
 	// Policy is the proposed policy of a request of kind "policy".
 	Policy *PolicyChange `json:"policy,omitempty"`
 }
