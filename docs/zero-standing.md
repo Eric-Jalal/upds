@@ -411,6 +411,10 @@ done. Its own role needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:Delet
 the apply role only. IAM changes apply to sessions that already exist, so the pipeline can assume
 the role before the grant.
 
+[deploy/aws-target](../deploy/aws-target) sets all of this up: the role with a trust that names
+one deploy workflow, a permissions boundary as the ceiling that AWS itself enforces (it holds
+even if the broker is taken over), and the three actions for the broker's role.
+
 ## Threats, and what stops them
 
 | If someone... | then |
