@@ -3,8 +3,10 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +52,17 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	r, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "2"}), planWith(t, "google_cloud_run_domain_mapping"))
 	if err != nil || r.Status != StatusPending || !slices.Contains(r.Unlisted, "run.domainmappings.create") {
 		t.Fatalf("a plan with a permission the table does not have: %v, %+v", err, r)
+	}
+	// The run and the approvers' channel are told too: if Google refuses the grant later, the
+	// run's own output and the announcement name the likely cause.
+	if doc := statusDoc(f.svc, r); !reflect.DeepEqual(doc["unlisted"], r.Unlisted) {
+		t.Errorf("what the run is told of the unlisted names: %v", doc["unlisted"])
+	}
+	if len(f.notes) != 1 || !strings.Contains(f.notes[0], fmt.Sprintf(", %d not in Google's list of permissions", len(r.Unlisted))) {
+		t.Errorf("the announcement: %v", f.notes)
+	}
+	if doc := statusDoc(f.svc, &Request{ID: "x", Permissions: []string{"storage.buckets.get"}}); doc["unlisted"] != nil {
+		t.Errorf("a request with nothing unlisted says %v", doc["unlisted"])
 	}
 	resp, err := http.Get(newServerURL(t, f) + "/r/" + r.ID)
 	if err != nil {
@@ -98,6 +111,36 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	force, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "5"}), planWith(t, "google_iam_workforce_pool", "google_pubsub_topic"))
 	if err != nil || force.Status != StatusPending || !slices.Contains(force.Permissions, "iam.googleapis.com/workforcePools.create") {
 		t.Errorf("a plan with a workforce pool: %v", err)
+	}
+
+	// A change that needs only what applies above the project: a grant in the project would hold
+	// nothing. That is said when the request arrives, and nobody is asked.
+	bare := newFixture(t, strings.Replace(testConfig, "    extra: [storage.objects.get]\n", "", 1))
+	_, _, err = bare.svc.Create(ctx, bare.token(nil), planWith(t, "google_billing_budget"))
+	if status(err) != 422 || !strings.Contains(err.Error(), "applies above the project") || !strings.Contains(err.Error(), "my-project") {
+		t.Errorf("a plan that needs only what is above the project: %v", err)
+	}
+	if len(bare.notes) != 0 {
+		t.Errorf("approvers were told of a request that can grant nothing: %v", bare.notes)
+	}
+	// With something in the project beside it, the request is made as before.
+	if r, _, err := bare.svc.Create(ctx, bare.token(map[string]any{"run_id": "2"}), planWith(t, "google_billing_budget", "google_pubsub_topic")); err != nil || r.Status != StatusPending {
+		t.Errorf("a plan with a budget and a topic: %v", err)
+	}
+
+	// What every grant of a target carries has to be something a custom role can hold. A policy
+	// whose extra permissions are not is refused when it is read, and not by every request.
+	for extra, want := range map[string]string{
+		"gkehub.fleet.get":                      "extra: gkehub.fleet.get cannot be held by a custom role (Google's table, read " + grant.GCPSupportRead() + ")",
+		"storage.objects.get":                   "",
+		"run.domainmappings.create":             "", // not in the table: said by upds-broker check, not refused
+		"orgpolicy.policy.set":                  "", // above the project: left out of a grant anyway
+		"iam.googleapis.com/workforcePools.get": "",
+	} {
+		_, err := ParseConfig([]byte(strings.ReplaceAll(strings.Replace(testConfig, "    extra: [storage.objects.get]", "    extra: ["+extra+", storage.buckets.get]", 1), "ISSUER", "https://issuer.example")))
+		if (err == nil) != (want == "") || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("a policy with the extra permission %s: %v", extra, err)
+		}
 	}
 
 	// A ceiling's pattern for the service speaks of these permissions too.

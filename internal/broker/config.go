@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Eric-Jalal/upds/internal/github"
+	"github.com/Eric-Jalal/upds/internal/grant"
 )
 
 // Duration is a time.Duration written as "30m" in YAML.
@@ -575,6 +576,14 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 	}
 	if err := t.Ceiling.Check(t.Platform); err != nil {
 		return err
+	}
+	if t.Platform == "gcp" {
+		// What every grant of the target carries has to be something a custom role can hold,
+		// or every request of the target would be refused for it.
+		project, _ := grant.SplitProjectLevel(t.Extra)
+		if no, _ := grant.GCPOutsideCustomRoles(project); len(no) > 0 {
+			return fmt.Errorf("extra: %s cannot be held by a custom role (Google's table, read %s)", listSome(no, 3), grant.GCPSupportRead())
+		}
 	}
 	if out := t.Ceiling.Outside(t.Platform, t.Extra); len(out) > 0 {
 		return fmt.Errorf("extra: %s is outside the target's own ceiling", listSome(out, 3))

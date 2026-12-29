@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/Eric-Jalal/upds/catalog"
@@ -73,4 +74,55 @@ func join(list []string) string {
 		out += s
 	}
 	return out
+}
+
+// Google has two kinds of pool: workload identity pools, which belong to a project, and workforce
+// pools, which belong to an organization. Their permissions have names that differ in one word,
+// and the dataset the catalog is made from has had them the wrong way round. A method on one
+// kind of pool needs no permission of the other kind.
+func TestPoolsNeedPermissionsOfTheirOwnKind(t *testing.T) {
+	f, err := catalog.Files.Open("gcp.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	methods := 0
+	for sc.Scan() {
+		var m struct {
+			Resource string `json:"resource"`
+			Actions  map[string]struct {
+				Operations []struct {
+					Call        string   `json:"call"`
+					Permissions []string `json:"permissions"`
+				} `json:"operations"`
+			} `json:"actions"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		for action, a := range m.Actions {
+			for _, op := range a.Operations {
+				other := ""
+				switch {
+				case strings.Contains(op.Call, ".workforcePools.") && !strings.Contains(op.Call, ".operations."):
+					other = "workloadIdentityPool"
+				case strings.Contains(op.Call, ".workloadIdentityPools."):
+					other = "workforcePool"
+				default:
+					continue
+				}
+				methods++
+				for _, p := range op.Permissions {
+					if strings.Contains(p, other) {
+						t.Errorf("%s, %s: the method %s is given %s", m.Resource, action, op.Call, p)
+					}
+				}
+			}
+		}
+	}
+	if methods < 20 {
+		t.Errorf("only %d methods on pools were looked at", methods)
+	}
 }

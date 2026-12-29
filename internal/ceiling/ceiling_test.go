@@ -196,11 +196,25 @@ func TestGoogleNamesWithAServiceAddress(t *testing.T) {
 			t.Errorf("a partner's permission, %s: outside %v, want %v", name, got, c.outside)
 		}
 	}
+	// Google's list has some permissions under both names. A deny pattern written with the
+	// address speaks of the permission under its common name too. An allow pattern written with
+	// the address is read narrowly: it allows the names written with the address and no others.
+	common := "iam.workloadIdentityPools.create"
+	if out := (&Ceiling{Deny: []string{"iam.googleapis.com/workloadIdentityPools.*"}}).Outside("gcp", []string{common, "iam.roles.get"}); !reflect.DeepEqual(out, []string{common}) {
+		t.Errorf("a deny pattern written with the address, and the common name: outside %v", out)
+	}
+	if out := (&Ceiling{Allow: []string{"iam.googleapis.com/*"}}).Outside("gcp", []string{common, "iam.roles.create", "iam.googleapis.com/workloadIdentityPools.get"}); !reflect.DeepEqual(out, []string{"iam.roles.create", common}) {
+		t.Errorf("an allow pattern written with the address: outside %v", out)
+	}
+	// Such a deny pattern is no slip where upds knows the permission under its common name only.
+	if slips := (&Ceiling{Deny: []string{"iam.googleapis.com/roles.*"}, Allow: []string{"storage.googleapis.com/*"}}).Unmatched("gcp", []string{"iam.roles.create", "storage.buckets.get"}); !reflect.DeepEqual(slips, []string{"storage.googleapis.com/*"}) {
+		t.Errorf("patterns that match nothing: %v", slips)
+	}
 	// On another platform a name is what it is.
-	if got := otherNames("aws", "iam.googleapis.com/x.y"); !reflect.DeepEqual(got, []string{"iam.googleapis.com/x.y"}) {
+	if got := otherNames("aws", "iam.googleapis.com/x.y", true); !reflect.DeepEqual(got, []string{"iam.googleapis.com/x.y"}) {
 		t.Errorf("on AWS: %v", got)
 	}
-	if got := otherNames("gcp", "storage.buckets.get"); !reflect.DeepEqual(got, []string{"storage.buckets.get"}) {
-		t.Errorf("a name with no slash: %v", got)
+	if got := otherNames("gcp", "storage.buckets.get", false); !reflect.DeepEqual(got, []string{"storage.buckets.get"}) {
+		t.Errorf("a name with no slash, for an allow pattern: %v", got)
 	}
 }

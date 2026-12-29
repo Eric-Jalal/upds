@@ -156,12 +156,12 @@
     "read": "2026-12-22"
   },
   "gcp_custom_role_supported": {
-    "value": 2547,
+    "value": 2551,
     "source": "the distinct permissions of the generated Google catalog held against Google's table of custom role support (internal/grant/gcp-custom-role-support.txt)",
     "read": "2026-12-29"
   },
   "gcp_catalog_permissions": {
-    "value": 2636,
+    "value": 2639,
     "source": "distinct permissions in catalog/gcp.jsonl, counted by a test"
   },
   "gcp_custom_role_unsupported": {
@@ -175,7 +175,7 @@
     "read": "2026-12-29"
   },
   "gcp_custom_role_unlisted": {
-    "value": 35,
+    "value": 34,
     "source": "permissions of the generated Google catalog that Google's table does not have (catalog/gcp-unlisted.txt)",
     "read": "2026-12-29"
   },

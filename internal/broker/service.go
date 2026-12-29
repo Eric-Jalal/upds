@@ -447,6 +447,11 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 		// said now, when the request arrives, and not after people approved. What applies
 		// above the project is left out of the grant anyway and is not looked at here.
 		project, _ := grant.SplitProjectLevel(r.Permissions)
+		if len(project) == 0 && len(r.Permissions) > 0 {
+			// Everything this change needs applies above the project. A grant in the project
+			// would hold nothing, and the grant code refuses to make one. Said now.
+			return refuse(422, "every permission this change needs applies above the project (organization, folder or billing account): nothing of it can be granted in project %s", t.GCP.Project)
+		}
 		notSupported, unlisted := grant.GCPOutsideCustomRoles(project)
 		if len(notSupported) > 0 {
 			return refuse(422, "%d permission(s) cannot be held by a custom role, so this change cannot be granted on Google Cloud: %s (Google's table, read %s)",
@@ -988,6 +993,9 @@ func (s *Service) announce(r *Request) string {
 	}
 	if len(r.Destructive) > 0 {
 		fmt.Fprintf(&b, ", destroys %d resource(s)", len(r.Destructive))
+	}
+	if len(r.Unlisted) > 0 {
+		fmt.Fprintf(&b, ", %d not in Google's list of permissions", len(r.Unlisted))
 	}
 	if a := r.Actor(); a != "" {
 		fmt.Fprintf(&b, ", started by %s", a)

@@ -388,3 +388,43 @@ func TestLockCommands(t *testing.T) {
 		t.Fatalf("after release: %s", out)
 	}
 }
+
+// A plan that needs a permission Google's list does not have: the run's own output says so when
+// the request is made. If Google refuses the grant after the approval, the cause stands there.
+func TestRequestSaysWhatGooglesListDoesNotHave(t *testing.T) {
+	l := newLoop(t, false)
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "plan.json")
+	raw, _ := json.Marshal(map[string]any{"format_version": "1.2", "terraform_version": "1.9.8", "resource_changes": []map[string]any{{
+		"address": "google_cloud_run_domain_mapping.x", "mode": "managed", "type": "google_cloud_run_domain_mapping", "name": "x",
+		"provider_name": "registry.terraform.io/hashicorp/google",
+		"change":        map[string]any{"actions": []string{"create"}, "before": nil, "after": map[string]any{}},
+	}}})
+	os.WriteFile(plan, raw, 0o600)
+	planFile := filepath.Join(dir, "tf.plan")
+	os.WriteFile(planFile, []byte("a saved plan"), 0o600)
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRequest([]string{plan, "--broker", l.ts.URL, "--target", "prod", "--plan-file", planFile, "--wait", "2m", "--wait-iam", "0",
+			"-o", filepath.Join(dir, "r.json")}, &out)
+	}()
+	l.decide("deny", done)
+	<-done
+	if !strings.Contains(out.String(), "not in Google's list of permissions: ") || !strings.Contains(out.String(), "run.domainmappings.create") ||
+		!strings.Contains(out.String(), "Google refuses the whole grant after the approval") {
+		t.Errorf("the run's output:\n%s", out.String())
+	}
+	// A plan whose permissions are all in the list says nothing of it.
+	out.Reset()
+	again := make(chan error, 1)
+	go func() {
+		again <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--broker", l.ts.URL, "--target", "prod", "--plan-file", planFile,
+			"--wait", "2m", "--wait-iam", "0", "-o", filepath.Join(dir, "r2.json")}, &out)
+	}()
+	l.decide("deny", again)
+	<-again
+	if strings.Contains(out.String(), "Google's list") {
+		t.Errorf("a plan with listed permissions only:\n%s", out.String())
+	}
+}

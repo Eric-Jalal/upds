@@ -23,7 +23,6 @@ compute.routers.updateNamedSet
 documentai.schemaversions.delete
 documentai.schemaversions.get
 eventarc.googleChannelConfig.get
-iam.permissions.none
 networkconnectivity.groups.update
 networkconnectivity.hubGroups.get
 orgpolicy.policies.get

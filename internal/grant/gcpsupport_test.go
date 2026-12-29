@@ -40,6 +40,17 @@ func TestEveryListedPermissionIsANameAGrantTakes(t *testing.T) {
 	}
 }
 
+// A checkout on Windows may turn the line ends of the table's file. The names are read the same:
+// with a carriage return behind each name the whole table would know no permission, nothing
+// would be refused when a request arrives, and every permission would be shown as not listed.
+func TestTheTableIsReadWithTurnedLineEnds(t *testing.T) {
+	text := "# Google's table\r\n# Read: 2026-12-29\r\nS storage.buckets.get\r\nN gkehub.fleet.create\r\nT a.b.c \r\n"
+	level, day := parseGCPSupport(text)
+	if day != "2026-12-29" || len(level) != 3 || level["storage.buckets.get"] != Supported || level["gkehub.fleet.create"] != NotSupported || level["a.b.c"] != Testing {
+		t.Errorf("read %q, %v", day, level)
+	}
+}
+
 // Workforce pools belong to an organization. Their permissions are left out of a project's grant
 // and reported, like the organization's own.
 func TestWorkforcePoolsAreAboveTheProject(t *testing.T) {

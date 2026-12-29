@@ -593,6 +593,9 @@ func describe(p *broker.Policy) {
 		}
 		fmt.Printf("target %s (%s): %s; %d approval(s), %d when risky; ttl %s, max %s\n", t.Name, t.Platform, grantee,
 			t.Approvals, t.ApprovalsRisky, time.Duration(t.TTL), time.Duration(t.MaxTTL))
+		if note := unlistedExtra(t); note != "" {
+			fmt.Println("  " + note)
+		}
 	}
 	if a := p.Admins; a != nil {
 		who := strings.Join(a.Approvers, ", ")
@@ -609,6 +612,22 @@ func describe(p *broker.Policy) {
 			fmt.Println("  no proposers: only upds-broker policy set can change it")
 		}
 	}
+}
+
+// unlistedExtra is the note about a target's extra permissions that Google's table does not
+// have. Every grant of the target carries them, so a name among them that is no permission
+// would make Google refuse every grant of the target, after the approval.
+func unlistedExtra(t *broker.Target) string {
+	if t.Platform != "gcp" {
+		return ""
+	}
+	project, _ := grant.SplitProjectLevel(t.Extra)
+	_, unlisted := grant.GCPOutsideCustomRoles(project)
+	if len(unlisted) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("warning: extra permission(s) not in Google's list of permissions: %s. If one of them is no permission, Google refuses every grant of this target",
+		strings.Join(unlisted, ", "))
 }
 
 func policyCmd(args []string) error {

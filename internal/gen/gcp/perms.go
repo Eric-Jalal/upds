@@ -78,6 +78,7 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 				if !ok {
 					continue
 				}
+				name = forMethod(id, name)
 				idx.byMethod[id] = append(idx.byMethod[id], name)
 				permPrefix, _, _ := strings.Cut(name, ".")
 				if prefixVotes[idPrefix] == nil {
@@ -105,6 +106,21 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 	return idx, nil
 }
 
+// forMethod corrects a documented permission that belongs to another kind of pool than the
+// method. The dataset has the patch methods of workload identity pool providers and of workforce
+// pool providers the wrong way round: each is given the other's permissions. A method on a
+// workforce pool needs a workforce pool permission, and one on a workload identity pool a
+// workload identity pool permission.
+func forMethod(methodID, name string) string {
+	switch {
+	case strings.Contains(methodID, ".workforcePools.") && strings.Contains(name, "workloadIdentityPool"):
+		return strings.Replace(name, "workloadIdentityPool", "workforcePool", 1)
+	case strings.Contains(methodID, ".workloadIdentityPools.") && strings.Contains(name, "workforcePool"):
+		return strings.Replace(name, "workforcePool", "workloadIdentityPool", 1)
+	}
+	return name
+}
+
 // needsNothing reports whether the dataset's entry says that a method needs no permission.
 func needsNothing(name string) bool {
 	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(name), "."), "No permissions required")
@@ -122,6 +138,12 @@ func needsNothing(name string) bool {
 // Each of these was held against Google's own table of permissions on 2026-12-29.
 func documentedName(name string) (string, bool) {
 	if name == "" || strings.ContainsAny(name, " <>") || !strings.Contains(name, ".") {
+		return "", false
+	}
+	if name == "iam.permissions.none" {
+		// A placeholder that stands where no permission is written down for a method. It is
+		// not in Google's table of permissions, so a role that names it may be refused whole.
+		// The naming rule is asked instead, and the method is a gap if that finds nothing.
 		return "", false
 	}
 	if service, rest, ok := strings.Cut(name, ".googleapis.com-"); ok && service != "" && rest != "" {

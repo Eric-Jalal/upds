@@ -98,6 +98,11 @@ func parseRolesPage(page string, perms map[string]bool, roles map[string][]strin
 			perms[m[2]] = true // the name as Google writes it, with its slash
 			continue
 		}
+		if strings.Contains(m[1], ".com_") {
+			// An id that stands for a name with a slash, and the name was not beside it. The
+			// id is no permission's name, so it is left out and not taken for one.
+			continue
+		}
 		perms[m[1]] = true
 	}
 	titles := roleTitle.FindAllStringSubmatchIndex(page, -1)

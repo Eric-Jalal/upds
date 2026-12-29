@@ -116,11 +116,17 @@ On 2026-12-29 that check found 25 names that were no permissions, and they were 
 | `iam.googleapis.com-workloadIdentityPools.create` (a dash) | `iam.googleapis.com/workloadIdentityPools.create`: Google writes the permissions of workload identity pools and workforce pools with the service's address and a slash |
 | `looker.googleapis.com/looker.instances.get` | `looker.instances.get` |
 | `CALLBACK`, `No permissions required.` | not names at all, left out |
+| `iam.permissions.none` | a placeholder that stands where no permission is written down for a method, and not in Google's table. The naming rule is asked instead: the agent gateway's methods get `networkservices.agentGateways.create` and the like, which the table has |
+| workload identity pool providers given `workforcePoolProviders.update`, and workforce pool providers given `workloadIdentityPoolProviders.update` | each kind of pool its own: the dataset has the two patch methods the wrong way round |
 
-The catalog was corrected line by line, not generated anew: 9 of its lines changed. 35 names that
+The catalog was corrected line by line, not generated anew: 11 of its lines changed. 34 names that
 the generator made by its naming rule are still not in Google's table and are listed in
 `gcp-unlisted.txt`. The approval service shows such a name to the approver, with what follows if
-it is no permission.
+it is no permission, and says it in the run's own output and in the announcement.
+
+Three more tests hold the catalog to what was learned: each manifest names the permissions the
+risk rules call risky as sensitive, a method on one kind of pool is given no permission of the
+other kind, and every name in Google's table is one the grant code takes.
 
 ## Conditions
 

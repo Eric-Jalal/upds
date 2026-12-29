@@ -367,6 +367,9 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	if len(r.ReportedDropped) > 0 {
 		doc["reported_dropped"] = r.ReportedDropped
 	}
+	if len(r.Unlisted) > 0 {
+		doc["unlisted"] = r.Unlisted
+	}
 	if r.PR > 0 {
 		doc["pr"] = r.PR
 	}

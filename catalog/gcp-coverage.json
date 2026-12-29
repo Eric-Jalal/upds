@@ -11,8 +11,8 @@
  "requests_matched": 12228,
  "methods": 10676,
  "methods_by_permission_source": {
-  "convention": 2393,
-  "documented": 7001,
+  "convention": 2399,
+  "documented": 6995,
   "none": 1282
  },
  "gap_reasons": {

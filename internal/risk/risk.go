@@ -80,7 +80,6 @@ var awsExact = map[string]string{
 	"kms:Decrypt":                   SecretAccess,
 }
 
-// Classify returns the risk category of a permission, or "" when it is ordinary.
 // GCPCommonName is a Google permission's name in the common shape, service.resource.verb.
 // Google writes the permissions of a few services with the service's address before a slash:
 // iam.googleapis.com/workloadIdentityPools.create. Rules that are written for the common shape,
@@ -94,6 +93,7 @@ func GCPCommonName(permission string) string {
 	return service + "." + rest
 }
 
+// Classify returns the risk category of a permission, or "" when it is ordinary.
 func Classify(platform, permission string) string {
 	if strings.ContainsAny(permission, "*?") {
 		return Wildcard

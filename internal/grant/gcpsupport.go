@@ -36,10 +36,19 @@ var gcpSupport struct {
 }
 
 func loadGCPSupport() {
-	gcpSupport.level = make(map[string]Support, 16000)
-	for _, line := range strings.Split(gcpSupportText, "\n") {
+	gcpSupport.level, gcpSupport.read = parseGCPSupport(gcpSupportText)
+}
+
+// parseGCPSupport reads the table's file: a line "# Read: <day>", and a line per permission with
+// a letter for its level. A checkout may have turned the line ends (Windows), so what stands at
+// the end of a line besides the name is dropped: a name with a carriage return behind it would
+// match no permission, and the whole table would say nothing.
+func parseGCPSupport(text string) (map[string]Support, string) {
+	level, day := make(map[string]Support, 16000), ""
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r \t")
 		if read, ok := strings.CutPrefix(line, "# Read: "); ok {
-			gcpSupport.read = strings.TrimSpace(read)
+			day = strings.TrimSpace(read)
 			continue
 		}
 		letter, name, ok := strings.Cut(line, " ")
@@ -48,13 +57,14 @@ func loadGCPSupport() {
 		}
 		switch letter {
 		case "S":
-			gcpSupport.level[name] = Supported
+			level[name] = Supported
 		case "T":
-			gcpSupport.level[name] = Testing
+			level[name] = Testing
 		case "N":
-			gcpSupport.level[name] = NotSupported
+			level[name] = NotSupported
 		}
 	}
+	return level, day
 }
 
 // GCPCustomRoleSupport says whether a custom role can hold a permission, by Google's table.

@@ -151,12 +151,12 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 		sort.Strings(out)
 		return out
 	}
-	for _, list := range [][]string{c.Allow, c.Deny} {
+	for i, list := range [][]string{c.Allow, c.Deny} {
 	patterns:
 		for _, p := range list {
 			pattern := c.fold(platform, p)
 			for _, k := range known {
-				for _, name := range otherNames(platform, c.fold(platform, k)) {
+				for _, name := range otherNames(platform, c.fold(platform, k), i == 1) {
 					if ok, _ := path.Match(pattern, name); ok {
 						continue patterns
 					}
@@ -170,7 +170,7 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 }
 
 // otherNames returns the names a permission is held against a pattern under: its own, and on
-// Google Cloud two more for a name that has a slash in it.
+// Google Cloud a few more.
 //
 // Google writes the permissions of a few services, and of some partners, with an address before
 // a slash: iam.googleapis.com/workloadIdentityPools.create,
@@ -179,8 +179,19 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 // permission lets it through. So such a permission is also held against the patterns with a dot
 // in place of the slash, and one of Google's own services under its common name
 // (iam.workloadIdentityPools.create) too.
-func otherNames(platform, perm string) []string {
-	if platform != "gcp" || !strings.Contains(perm, "/") {
+//
+// Google's list has some permissions under both names. A deny pattern that is written with the
+// address (iam.googleapis.com/workloadIdentityPools.*) therefore speaks of the permission under
+// its common name as well. That holds for deny alone: what a ceiling allows is read narrowly,
+// and an allow pattern written with the address allows the names written with it and no others.
+func otherNames(platform, perm string, deny bool) []string {
+	if platform != "gcp" {
+		return []string{perm}
+	}
+	if !strings.Contains(perm, "/") {
+		if service, rest, ok := strings.Cut(perm, "."); deny && ok && service != "" && rest != "" {
+			return []string{perm, service + ".googleapis.com/" + rest}
+		}
 		return []string{perm}
 	}
 	names := []string{perm, strings.ReplaceAll(perm, "/", ".")}
@@ -211,10 +222,10 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 	if platform == "kubernetes" {
 		return c.outsideKubernetes(perms)
 	}
-	matches := func(patterns []string, perm string) bool {
+	matches := func(patterns []string, perm string, deny bool) bool {
 		for _, p := range patterns {
 			pattern := c.fold(platform, p)
-			for _, name := range otherNames(platform, perm) {
+			for _, name := range otherNames(platform, perm, deny) {
 				if ok, _ := path.Match(pattern, name); ok {
 					return true
 				}
@@ -225,7 +236,7 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 	var out []string
 	for _, perm := range perms {
 		f := c.fold(platform, perm)
-		if strings.ContainsAny(perm, "*?[") || (len(c.Allow) > 0 && !matches(c.Allow, f)) || matches(c.Deny, f) {
+		if strings.ContainsAny(perm, "*?[") || (len(c.Allow) > 0 && !matches(c.Allow, f, false)) || matches(c.Deny, f, true) {
 			out = append(out, perm)
 		}
 	}

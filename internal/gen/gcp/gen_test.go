@@ -1,7 +1,11 @@
 package gcp
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -174,6 +178,23 @@ func TestDocumentedName(t *testing.T) {
 			t.Errorf("%q was taken for a permission: %q", none, got)
 		}
 	}
+	// The dataset's mark for a permission it does not know is no name either.
+	if got, ok := documentedName("iam.permissions.none"); ok {
+		t.Errorf("the dataset's mark was taken for a permission: %q", got)
+	}
+	// The dataset has the patch methods of the two kinds of pool provider the wrong way round.
+	// A method is given the permission of its own kind of pool.
+	for _, c := range [][3]string{
+		{"iam.locations.workforcePools.providers.patch", "iam.googleapis.com/workloadIdentityPoolProviders.update", "iam.googleapis.com/workforcePoolProviders.update"},
+		{"iam.projects.locations.workloadIdentityPools.providers.patch", "iam.googleapis.com/workforcePoolProviders.get", "iam.googleapis.com/workloadIdentityPoolProviders.get"},
+		{"iam.projects.locations.workloadIdentityPools.providers.create", "iam.googleapis.com/workloadIdentityPoolProviders.create", "iam.googleapis.com/workloadIdentityPoolProviders.create"},
+		{"iam.locations.workforcePools.operations.get", "iam.operations.get", "iam.operations.get"},
+		{"storage.buckets.get", "storage.buckets.get", "storage.buckets.get"},
+	} {
+		if got := forMethod(c[0], c[1]); got != c[2] {
+			t.Errorf("%s with %s: %s, want %s", c[0], c[1], got, c[2])
+		}
+	}
 	// "No permissions required." is no name, and it is knowledge: such a method is documented
 	// as needing nothing, and no name is made up for it by the naming rule.
 	if !needsNothing("No permissions required.") || needsNothing("CALLBACK") || needsNothing("storage.buckets.get") {
@@ -182,6 +203,61 @@ func TestDocumentedName(t *testing.T) {
 	idx := &permIndex{byMethod: map[string][]string{}, nothing: map[string]bool{"storage.things.peek": true}, valid: map[string]bool{"storage.things.peek": true}, prefix: map[string]string{}}
 	if ps, source := idx.permissions("storage.things.peek"); len(ps) != 0 || source != permDocumented {
 		t.Errorf("a method documented as needing nothing: %v, %s", ps, source)
+	}
+}
+
+// The index of permissions, read from the dataset's two files as the generator reads them: names
+// are corrected on the way in, so that no later step sees the dataset's own spelling.
+func TestPermissionIndexCorrectsTheDataset(t *testing.T) {
+	dir := t.TempDir()
+	at := filepath.Join(dir, "iam-dataset", "ref", "gcp")
+	if err := os.MkdirAll(at, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	methods := map[string][]string{
+		"iam.locations.workforcePools.providers.patch":                 {"iam.googleapis.com-workloadIdentityPoolProviders.get", "iam.googleapis.com-workloadIdentityPoolProviders.update"},
+		"iam.projects.locations.workloadIdentityPools.providers.patch": {"iam.googleapis.com-workforcePoolProviders.update"},
+		"iam.projects.locations.workloadIdentityPools.create":          {"iam.googleapis.com-workloadIdentityPools.create"},
+		"networkservices.projects.locations.agentGateways.create":      {"iam.permissions.none"},
+		"dataplex.projects.locations.dataScans.get":                    {"dataplex.datascans.get", "iam.permissions.none"},
+		"storage.things.peek":                                          {"No permissions required."},
+		"storage.buckets.get":                                          {"storage.buckets.get"},
+	}
+	api := map[string]any{}
+	for id, names := range methods {
+		var list []map[string]string
+		for _, n := range names {
+			list = append(list, map[string]string{"name": n})
+		}
+		api[id] = map[string]any{"permissions": list}
+	}
+	raw, _ := json.Marshal(map[string]any{"api": map[string]any{"x": map[string]any{"methods": api}}})
+	os.WriteFile(filepath.Join(at, "map.json"), raw, 0o644)
+	os.WriteFile(filepath.Join(at, "permissions.json"), []byte(`{"networkservices.agentGateways.create":{},"storage.things.peek":{},"storage.buckets.get":{}}`), 0o644)
+	idx, err := loadPermIndex(dir, "ref")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]struct {
+		perms  []string
+		source string
+	}{
+		// Each kind of pool its own, whichever the dataset wrote.
+		"iam.locations.workforcePools.providers.patch":                 {[]string{"iam.googleapis.com/workforcePoolProviders.get", "iam.googleapis.com/workforcePoolProviders.update"}, permDocumented},
+		"iam.projects.locations.workloadIdentityPools.providers.patch": {[]string{"iam.googleapis.com/workloadIdentityPoolProviders.update"}, permDocumented},
+		"iam.projects.locations.workloadIdentityPools.create":          {[]string{"iam.googleapis.com/workloadIdentityPools.create"}, permDocumented},
+		// The placeholder is no name: the naming rule is asked, and finds Google's name.
+		"networkservices.projects.locations.agentGateways.create": {[]string{"networkservices.agentGateways.create"}, permConvention},
+		// Beside a real name the placeholder is dropped.
+		"dataplex.projects.locations.dataScans.get": {[]string{"dataplex.datascans.get"}, permDocumented},
+		// Documented as needing nothing: no name is made up, although the naming rule has one.
+		"storage.things.peek": {nil, permDocumented},
+		"storage.buckets.get": {[]string{"storage.buckets.get"}, permDocumented},
+	} {
+		got, source := idx.permissions(id)
+		if !reflect.DeepEqual(got, want.perms) || source != want.source {
+			t.Errorf("%s: %v (%s), want %v (%s)", id, got, source, want.perms, want.source)
+		}
 	}
 }
 
@@ -202,6 +278,14 @@ func TestRolePagesGiveNamesWithASlash(t *testing.T) {
 	}
 	if perms["iam.googleapis.com_workloadIdentityPools.create"] {
 		t.Error("the id was taken for the name")
+	}
+	// A heading whose name does not stand where the reader looks for it: the id of a name with a
+	// slash is no permission's name, and is left out and not taken for one.
+	moved, none := map[string]bool{}, map[string][]string{}
+	parseRolesPage(`<h3 class="permission-name add-link" id="iam.googleapis.com_workforcePools.get" tabindex="-1" data-text="iam.googleapis.com/workforcePools.get">x</h3>
+<h3 class="permission-name add-link" id="storage.buckets.get" tabindex="-1" data-text="storage.buckets.get">y</h3>`, moved, none)
+	if moved["iam.googleapis.com_workforcePools.get"] || !moved["storage.buckets.get"] {
+		t.Errorf("a heading with its attributes in another order: %v", moved)
 	}
 	if got := roles["roles/iam.workloadIdentityPoolAdmin"]; len(got) != 2 || got[0] != "iam.googleapis.com/workloadIdentityPools.create" || got[1] != "iam.roles.create" {
 		t.Errorf("the role's permissions: %v", got)
