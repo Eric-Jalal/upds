@@ -30,7 +30,8 @@ const (
 	PartOneRun  = "A grant belongs to one run"
 )
 
-var parts = []string{PartEmpty, PartBecome, PartCeiling, PartGrantor, PartEnds, PartOneRun}
+// Parts are the parts of a setup, in the order a report shows them.
+var Parts = []string{PartEmpty, PartBecome, PartCeiling, PartGrantor, PartEnds, PartOneRun}
 
 // Check is one thing the doctor looked at.
 type Check struct {
@@ -90,7 +91,7 @@ var marks = map[string]string{OK: "ok  ", Fail: "FAIL", Warn: "warn", Unknown: "
 // Write prints the report as text, part by part.
 func (r *Report) Write(w io.Writer) {
 	fmt.Fprintf(w, "%s: %s\n", r.Platform, r.Subject)
-	for _, part := range parts {
+	for _, part := range Parts {
 		var of []Check
 		for _, c := range r.Checks {
 			if c.Part == part {

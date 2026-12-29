@@ -243,6 +243,18 @@ col.c-action { width: 7%; } col.c-call { width: 29%; } col.c-perm { width: 26%; 
 .ledger .why { grid-column: 2; font-size: 0.875rem; color: var(--ink-2); margin-top: 0.15rem; }
 .ledger .tape { grid-column: 2; margin-top: 0.7rem; }
 
+/* Two reports of the doctor, side by side. Only a broken rule takes colour: it is a right held. */
+.reports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--gap); margin: 2.2rem 0 2.4rem; align-items: start; }
+.report { border-top: 1.5px solid var(--ink); padding-top: 0.9rem; min-width: 0; }
+.report .label { margin-bottom: 0.4rem; }
+.report dl { margin: 0; }
+.report dt { margin-top: 1.2rem; padding-bottom: 0.35rem; font-weight: 700; font-size: 0.9375rem; line-height: 1.35; border-bottom: 1px solid var(--rule); }
+.report dd { margin: 0; padding: 0.45rem 0; display: grid; grid-template-columns: 5.2rem minmax(0, 1fr); font-size: 0.875rem; line-height: 1.5; overflow-wrap: anywhere; border-bottom: 1px solid var(--rule); }
+.report dd b { font: 400 0.75rem/1.75 var(--mono); letter-spacing: 0.04em; color: var(--ink-2); }
+.report dd.is-fail, .report dd.is-fail b { color: var(--held); }
+.report dd.is-fail b { font-weight: 600; }
+.report .tally { margin: 0.9rem 0 0; font: 600 0.8125rem/1.4 var(--mono); }
+
 /* The foot. */
 .foot { margin-top: 7rem; padding-block: 2rem 3.5rem; border-top: 1px solid var(--rule); font-size: 0.8125rem; color: var(--ink-2); }
 .foot p { margin: 0 0 0.6rem; }
@@ -264,6 +276,7 @@ col.c-action { width: 7%; } col.c-call { width: 29%; } col.c-perm { width: 26%; 
   .path { grid-template-columns: 1fr; border-top: 0; border-left: 1.5px solid var(--ink); }
   .path li { padding: 0 0 1.3rem 1.4rem; }
   .path li::before { top: 0.2rem; left: -0.45rem; padding: 0.15rem 0; }
+  .reports { grid-template-columns: 1fr; gap: 2.4rem 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }

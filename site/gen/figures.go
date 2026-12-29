@@ -46,6 +46,7 @@ type figures struct {
 	facts      map[string]fact
 	field      field
 	ex         *example
+	checkup    *checkup
 	rasterRuns [][]float64 // per target, the minutes at which its runs start
 }
 
@@ -85,6 +86,35 @@ func newFigures(repo, dataDir string) (f *figures, err error) {
 	f.facts["aws_example_actions"] = fact{Value: float64(len(f.ex.AWS.Permissions["aws"])), Source: "upds permissions examples/aws-localstack/plan-create.json, computed when the site is built"}
 	f.facts["aws_example_policy_chars"] = fact{Value: float64(f.ex.AWSPolicySize), Source: "the size of the exact policy for examples/aws-localstack/plan-create.json as the tool counts it for AWS's limits, computed when the site is built"}
 	f.facts["example_grant_expiry"] = fact{Text: exampleNow.Add(ttl).Format("15:04") + " UTC", Source: "the fixed time of the recorded example plus the grant length"}
+	if f.checkup, err = loadCheckup(repo); err != nil {
+		return nil, err
+	}
+	// The tests of the two deploy modules: the run blocks of every test file, counted.
+	for key, dir := range map[string]string{
+		"aws_target_tests":  "deploy/aws-target/tests",
+		"gcp_ceiling_tests": "deploy/gcp-cloud-run/tests",
+	} {
+		files, err := filepath.Glob(filepath.Join(repo, filepath.FromSlash(dir), "*.tftest.hcl"))
+		if err != nil {
+			return nil, err
+		}
+		runs := 0
+		for _, file := range files {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				return nil, err
+			}
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(line, "run \"") {
+					runs++
+				}
+			}
+		}
+		if runs == 0 {
+			return nil, fmt.Errorf("site: no test runs found in %s", dir)
+		}
+		f.facts[key] = fact{Value: float64(runs), Source: dir + ": the run blocks of its test files, counted when the site is built"}
+	}
 	return f, f.agree()
 }
 
@@ -235,6 +265,11 @@ func (f *figures) funcs() template.FuncMap {
 		"figPlanes":   f.planes,
 		// The example, as the tool sees it.
 		"example": func() *example { return f.ex },
+		// What the doctor reports on a sound setup and on a loose one.
+		"checkup": func() *checkup { return f.checkup },
+		"reports": reports,
+		"parts":   parts,
+		"verdict": verdictWord,
 		"risky": func() []derive.Usage {
 			var out []derive.Usage
 			for _, u := range f.ex.GCP.Usages {
