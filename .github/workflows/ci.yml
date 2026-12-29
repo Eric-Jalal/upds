@@ -68,6 +68,29 @@ jobs:
           go test -mod=readonly ./...
           git checkout -- go.mod go.sum
 
+  # The Terraform modules that set up a target and the broker: valid, and for the AWS target,
+  # tested against a stand-in provider (the trust, the ceiling and what the grantor may do).
+  deploy-modules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - name: Formatting
+        run: terraform fmt -check -recursive deploy
+      - name: The AWS target module is valid and its tests pass
+        working-directory: deploy/aws-target
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+          terraform test
+      - name: The Google Cloud broker module is valid
+        working-directory: deploy/gcp-cloud-run
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
   # The action itself, used from this checkout on each kind of runner: it builds the upds it came
   # with and reports on an example plan.
   action:
