@@ -9,6 +9,8 @@ One UPDS manifest per line, per platform, built into the `upds` binary.
 | `gcp-methods.jsonl.idx` | URL patterns of the Google API methods the catalog uses (for `upds observe`) |
 | `aws.jsonl` | every resource type of `hashicorp/aws` |
 | `aws-coverage.json` | coverage of the AWS generator |
+| `awscc.jsonl` | every resource type of `hashicorp/awscc`, converted from AWS's own declarations |
+| `awscc-coverage.json` | what the conversion produced and what it could not |
 
 Each manifest's `provenance` names the provider version and data it was generated from, each
 operation's `evidence` names the provider function (or rule) it came from, and
@@ -20,6 +22,39 @@ operation's `evidence` names the provider function (or rule) it came from, and
 * `rule`: a check the platform makes inside a call on a referenced resource (see
   `internal/gen/gcp/rules.go`);
 * `none`: nothing is known; the type then lists the method under `gaps`.
+
+## The awscc catalog: converted, not analysed
+
+A CloudFormation resource type schema has to list the IAM permissions each of its handlers needs
+(`handlers.create.permissions` and so on) and the properties whose change replaces the resource
+(`createOnlyProperties`). The `hashicorp/awscc` provider is generated from these schemas and
+manages every resource through the Cloud Control API, which runs the handlers with the caller's
+credentials. So the declaration exists, written by AWS. `upds-gen awscc` converts it:
+
+* each action gets the Cloud Control calls the provider makes for it (the request, the wait for
+  it, the read back into state, read from the provider's `internal/generic/resource.go`), with
+  their IAM actions, which carry the `cloudformation:` prefix;
+* each action gets the permissions of the handlers Cloud Control runs for it. Create and update
+  read the resource back, so they carry the read handler's permissions too;
+* a type with no update handler is always replaced. Create-only properties become replace
+  triggers, under the attribute names the provider gives them;
+* the list handler serves data sources, so its permissions are in no action.
+
+What the conversion cannot say, because the schema does not: the order of the calls, the
+configuration under which a permission is needed, and the reason for it. A handler's permissions
+are one flat list. A curated manifest, or the provider's own, can refine a type.
+
+Read `awscc-coverage.json` with this in mind:
+
+* `types_with_gaps`: a handler declares no permissions, or names something that is not an IAM
+  action (`s3:REST.PUT.OBJECT`);
+* `wildcard_permissions`: some schemas declare wildcards such as `s3:*` or `ec2:Describe*`. They
+  are kept as declared. A grant made from one is broader than a list of actions;
+* `permissions_not_in_service_reference`: declared permissions that AWS's published reference
+  of IAM actions does not list. They are kept as declared;
+* when the provider is configured with `role_arn`, Cloud Control assumes that role to run the
+  handlers. The handler permissions are then needed by that role, and the caller needs
+  `iam:PassRole` on it.
 
 ## Regenerating
 
@@ -41,12 +76,21 @@ version it was traced from):
 go run ./cmd/upds-gen aws -autopilot <commit> -out catalog
 ```
 
+The awscc provider, from a checkout at a release tag (only the schemas and the mapping file are
+read):
+
+```bash
+git clone --depth 1 --branch v1.112.0 --filter=blob:none --sparse https://github.com/hashicorp/terraform-provider-awscc
+git -C terraform-provider-awscc sparse-checkout set internal/service/cloudformation/schemas internal/provider
+go run ./cmd/upds-gen awscc -provider terraform-provider-awscc -version v1.112.0 -out catalog
+```
+
 Then `go test ./...` and `go run ./cmd/upds validate`. One manifest per line keeps the diff of a
 provider upgrade readable per resource type.
 
 The current catalogs were generated on 2026-12-16 from terraform-provider-google v8.12.0 with
 iam-dataset `ef8d42f31316`, and from iam-policy-autopilot `32f2c034f856` (terraform-provider-aws
-v6.66.0).
+v6.66.0). The awscc catalog was converted on 2026-12-29 from terraform-provider-awscc v1.112.0.
 
 ## Conditions
 

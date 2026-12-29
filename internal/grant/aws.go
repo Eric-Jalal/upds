@@ -43,7 +43,8 @@ var (
 	roleNamePattern   = regexp.MustCompile(`^[\w+=,.@-]{1,64}$`)
 	policyNamePattern = regexp.MustCompile(`^[\w+=,.@-]{1,128}$`)
 	roleARNPattern    = regexp.MustCompile(`^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$`)
-	actionPattern     = regexp.MustCompile(`^[a-z0-9-]+:[A-Za-z0-9*]+$`)
+	// A name may hold a hyphen: AWS lists vpc-lattice:AssociateViaAWSService-EventsAndStates.
+	actionPattern = regexp.MustCompile(`^[a-z0-9-]+:[A-Za-z0-9*-]+$`)
 )
 
 // AWSRequest is what to grant to a role.

@@ -40,6 +40,20 @@ type refService struct {
 	} `json:"Operations"`
 }
 
+// KnownActions returns a test for whether AWS's published Service Reference lists an IAM action,
+// for generators that take permissions from another source and want to check them. The reference
+// is fetched once per date and kept in cacheDir.
+func KnownActions(cacheDir, date string) (func(action string) bool, error) {
+	ref, err := loadServiceReference(Options{CacheDir: cacheDir, Generated: date})
+	if err != nil {
+		return nil, err
+	}
+	return func(action string) bool {
+		prefix, name, found := strings.Cut(action, ":")
+		return found && ref.actions[strings.ToLower(prefix)+":"+name]
+	}, nil
+}
+
 // loadServiceReference fetches every service document once per generation date.
 func loadServiceReference(opts Options) (*serviceRef, error) {
 	var index []struct {
