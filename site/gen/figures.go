@@ -45,7 +45,7 @@ type figures struct {
 	rasterRuns [][]float64 // per target, the minutes at which its runs start
 }
 
-func newFigures(dataDir string) (*figures, error) {
+func newFigures(repo, dataDir string) (*figures, error) {
 	f := &figures{}
 	if err := readJSON(filepath.Join(dataDir, "facts.json"), &f.facts); err != nil {
 		return nil, err
@@ -63,7 +63,7 @@ func newFigures(dataDir string) (*figures, error) {
 	}
 	f.derive()
 	var err error
-	if f.ex, err = loadExample(filepath.Join(dataDir, "..", "..")); err != nil {
+	if f.ex, err = loadExample(repo); err != nil {
 		return nil, err
 	}
 	f.facts["aws_example_actions"] = fact{Value: float64(len(f.ex.AWS.Permissions["aws"])), Source: "upds permissions examples/aws-localstack/plan-create.json, computed when the site is built"}

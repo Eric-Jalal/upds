@@ -214,6 +214,8 @@ td { padding: 0.6rem 1rem 0.6rem 0; border-bottom: 1px solid var(--rule); vertic
 td:last-child, th:last-child { padding-right: 0; }
 tr:last-child td { border-bottom: 1.5px solid var(--ink); }
 td code { font-size: 0.8125rem; }
+/* Column widths, as classes: the site's content policy allows no inline styles. */
+col.w13 { width: 13%; } col.w14 { width: 14%; } col.w16 { width: 16%; } col.w17 { width: 17%; } col.w20 { width: 20%; } col.w21 { width: 21%; } col.w22 { width: 22%; } col.w25 { width: 25%; } col.w26 { width: 26%; } col.w27 { width: 27%; } col.w28 { width: 28%; } col.w29 { width: 29%; } col.w30 { width: 30%; } col.w34 { width: 34%; } col.w36 { width: 36%; } col.w39 { width: 39%; } col.w40 { width: 40%; } col.w62 { width: 62%; }
 col.c-action { width: 7%; } col.c-call { width: 29%; } col.c-perm { width: 26%; } col.c-risk { width: 20%; }
 .tablewrap { overflow-x: auto; }
 .tablewrap table { min-width: 40rem; }

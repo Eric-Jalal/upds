@@ -37,6 +37,7 @@ var pages = []page{
 	{"scale", "At scale", "UPDS at scale", "Where each part of UPDS sits in an organisation with many teams, accounts, projects and clusters, and how approval is kept from becoming a queue."},
 	{"security", "Security", "Security of UPDS", "What an attacker in a pipeline gets with UPDS and when, what each safeguard stops, what the design does not solve, and what an auditor can be shown."},
 	{"adopt", "Adoption", "Adopting UPDS", "What each party would have to do to adopt UPDS: provider authors, cloud vendors, Terraform and OpenTofu, CI systems and platform teams."},
+	{"404", "", "Not found", "There is nothing at this address."},
 }
 
 type view struct {
@@ -53,12 +54,13 @@ func (v view) Path() string {
 }
 
 func main() {
+	repo := flag.String("repo", ".", "the root of the repository: the examples are read from it")
 	root := flag.String("root", "site", "the site's source directory")
 	out := flag.String("out", "site/dist", "where to write the built site")
 	serve := flag.String("serve", "", "after building, serve the site on this address")
 	flag.Parse()
 
-	if err := build(*root, *out); err != nil {
+	if err := build(*repo, *root, *out); err != nil {
 		log.Fatal(err)
 	}
 	if *serve == "" {
@@ -68,14 +70,14 @@ func main() {
 	log.Fatal(http.ListenAndServe(*serve, cleanURLs(*out)))
 }
 
-func build(root, out string) error {
+func build(repo, root, out string) error {
 	if err := os.RemoveAll(out); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
-	figs, err := newFigures(filepath.Join(root, "data"))
+	figs, err := newFigures(repo, filepath.Join(root, "data"))
 	if err != nil {
 		return err
 	}

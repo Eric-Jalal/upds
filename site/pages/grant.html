@@ -38,7 +38,7 @@
 </div>
 <div class="tablewrap wide">
 <table>
-  <colgroup><col style="width:16%"><col style="width:28%"><col style="width:28%"><col></colgroup>
+  <colgroup><col class="w16"><col class="w28"><col class="w28"><col></colgroup>
   <thead><tr><th></th><th>AWS</th><th>Google Cloud</th><th>Kubernetes</th></tr></thead>
   <tbody>
   <tr><td><strong>Empty deploy identity</strong></td>
@@ -78,7 +78,7 @@
 </div>
 <div class="tablewrap wide">
 <table>
-  <colgroup><col style="width:14%"><col style="width:40%"><col></colgroup>
+  <colgroup><col class="w14"><col class="w40"><col></colgroup>
   <thead><tr><th>Platform</th><th>Call</th><th>What for</th></tr></thead>
   <tbody>
   <tr><td>Google Cloud</td><td><code>{{id "cloudresourcemanager.projects.getIamPolicy"}}</code></td><td>Read the project's policy, to see whether a grant is live and to edit it</td></tr>
@@ -105,7 +105,7 @@
 </div>
 <div class="tablewrap wide">
 <table>
-  <colgroup><col style="width:14%"><col style="width:34%"><col style="width:26%"><col></colgroup>
+  <colgroup><col class="w14"><col class="w34"><col class="w26"><col></colgroup>
   <thead><tr><th>Platform</th><th>What is missing</th><th>What that forces</th><th>What would close it</th></tr></thead>
   <tbody>
   <tr><td>AWS</td><td>A session can be narrowed to a policy of at most {{n "aws_session_policy_limit"}} characters. A seven-resource change already needs {{n "aws_example_policy_chars"}}.</td><td>The exact list cannot travel with the session. It has to be written onto the role by a grantor.</td><td>Larger scope-down policies, or a policy passed by reference.</td></tr>
@@ -124,7 +124,7 @@ a platform and a CI system already offer. It grants the stack's role instead of 
 can start there and move on.</p>
 <div class="tablewrap wide">
 <table>
-  <colgroup><col style="width:22%"><col style="width:39%"><col></colgroup>
+  <colgroup><col class="w22"><col class="w39"><col></colgroup>
   <thead><tr><th></th><th>Native gate</th><th>Exact grant</th></tr></thead>
   <tbody>
   <tr><td><strong>What is granted</strong></td><td>The least-privilege role of the whole stack</td><td>The permissions of this one change</td></tr>
