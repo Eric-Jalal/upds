@@ -1,0 +1,245 @@
+{
+ "_source": "gcloud iam roles describe roles/owner and roles/editor (includedPermissions), read 2026-12-29 15:27 UTC; needed = upds permissions examples/gcp-app/plan-create.json at v1.0.0",
+ "role": "roles/owner",
+ "role_permissions": 14329,
+ "editor_permissions": 12634,
+ "needed": 53,
+ "needed_in_role": 50,
+ "needed_outside_role": [
+  "storage.buckets.get",
+  "storage.buckets.getIamPolicy",
+  "storage.buckets.setIamPolicy"
+ ],
+ "needed_outside_editor": [
+  "compute.disks.createTagBinding",
+  "pubsub.topics.getIamPolicy",
+  "pubsub.topics.setIamPolicy",
+  "storage.buckets.get",
+  "storage.buckets.getIamPolicy",
+  "storage.buckets.setIamPolicy"
+ ],
+ "lit": [
+  {
+   "permission": "artifactregistry.repositories.downloadArtifacts",
+   "index": 1377
+  },
+  {
+   "permission": "compute.addresses.use",
+   "index": 4667
+  },
+  {
+   "permission": "compute.addresses.useInternal",
+   "index": 4668
+  },
+  {
+   "permission": "compute.disks.create",
+   "index": 4728
+  },
+  {
+   "permission": "compute.disks.createTagBinding",
+   "index": 4730
+  },
+  {
+   "permission": "compute.disks.get",
+   "index": 4733
+  },
+  {
+   "permission": "compute.disks.setLabels",
+   "index": 4741
+  },
+  {
+   "permission": "compute.disks.use",
+   "index": 4747
+  },
+  {
+   "permission": "compute.firewalls.create",
+   "index": 4778
+  },
+  {
+   "permission": "compute.firewalls.get",
+   "index": 4782
+  },
+  {
+   "permission": "compute.globalOperations.get",
+   "index": 4873
+  },
+  {
+   "permission": "compute.images.get",
+   "index": 4923
+  },
+  {
+   "permission": "compute.images.getFromFamily",
+   "index": 4924
+  },
+  {
+   "permission": "compute.images.useReadOnly",
+   "index": 4932
+  },
+  {
+   "permission": "compute.instances.create",
+   "index": 4957
+  },
+  {
+   "permission": "compute.instances.get",
+   "index": 4964
+  },
+  {
+   "permission": "compute.instances.pscInterfaceCreate",
+   "index": 4981
+  },
+  {
+   "permission": "compute.instances.setLabels",
+   "index": 4989
+  },
+  {
+   "permission": "compute.instances.setServiceAccount",
+   "index": 4997
+  },
+  {
+   "permission": "compute.instances.setTags",
+   "index": 5000
+  },
+  {
+   "permission": "compute.networks.create",
+   "index": 5158
+  },
+  {
+   "permission": "compute.networks.get",
+   "index": 5162
+  },
+  {
+   "permission": "compute.networks.use",
+   "index": 5177
+  },
+  {
+   "permission": "compute.projects.get",
+   "index": 5232
+  },
+  {
+   "permission": "compute.regionOperations.get",
+   "index": 5358
+  },
+  {
+   "permission": "compute.resourcePolicies.use",
+   "index": 5470
+  },
+  {
+   "permission": "compute.snapshots.useReadOnly",
+   "index": 5552
+  },
+  {
+   "permission": "compute.storagePools.use",
+   "index": 5588
+  },
+  {
+   "permission": "compute.subnetworks.create",
+   "index": 5589
+  },
+  {
+   "permission": "compute.subnetworks.get",
+   "index": 5594
+  },
+  {
+   "permission": "compute.subnetworks.use",
+   "index": 5603
+  },
+  {
+   "permission": "compute.subnetworks.useExternalIp",
+   "index": 5604
+  },
+  {
+   "permission": "compute.zoneOperations.get",
+   "index": 5747
+  },
+  {
+   "permission": "iam.serviceAccounts.actAs",
+   "index": 9921
+  },
+  {
+   "permission": "iam.serviceAccounts.create",
+   "index": 9922
+  },
+  {
+   "permission": "iam.serviceAccounts.get",
+   "index": 9928
+  },
+  {
+   "permission": "pubsub.subscriptions.create",
+   "index": 11965
+  },
+  {
+   "permission": "pubsub.subscriptions.get",
+   "index": 11969
+  },
+  {
+   "permission": "pubsub.topics.create",
+   "index": 11977
+  },
+  {
+   "permission": "pubsub.topics.get",
+   "index": 11982
+  },
+  {
+   "permission": "pubsub.topics.getIamPolicy",
+   "index": 11983
+  },
+  {
+   "permission": "pubsub.topics.setIamPolicy",
+   "index": 11988
+  },
+  {
+   "permission": "resourcemanager.tagValueBindings.create",
+   "index": 12621
+  },
+  {
+   "permission": "run.operations.get",
+   "index": 12789
+  },
+  {
+   "permission": "run.services.create",
+   "index": 12798
+  },
+  {
+   "permission": "run.services.get",
+   "index": 12802
+  },
+  {
+   "permission": "secretmanager.secrets.create",
+   "index": 12970
+  },
+  {
+   "permission": "secretmanager.secrets.get",
+   "index": 12975
+  },
+  {
+   "permission": "storage.buckets.create",
+   "index": 13516
+  },
+  {
+   "permission": "vpcaccess.connectors.get",
+   "index": 14200
+  }
+ ],
+ "service_starts": {
+  "artifactregistry": 1341,
+  "compute": 4643,
+  "iam": 9791,
+  "pubsub": 11940,
+  "resourcemanager": 12568,
+  "run": 12753,
+  "secretmanager": 12958,
+  "storage": 13516,
+  "vpcaccess": 14198
+ },
+ "service_counts": {
+  "artifactregistry": 62,
+  "compute": 1110,
+  "iam": 149,
+  "pubsub": 51,
+  "resourcemanager": 62,
+  "run": 69,
+  "secretmanager": 33,
+  "storage": 29,
+  "vpcaccess": 8
+ }
+}

@@ -12,3 +12,6 @@ examples/**/tf.plan
 /upds-gen
 dist/
 .DS_Store
+
+# the built documentation site
+site/dist/

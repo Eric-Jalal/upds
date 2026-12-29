@@ -1,0 +1,141 @@
+{{define "content"}}
+<section class="hero">
+  <p class="label">At scale</p>
+  <h1>A thousand pipelines, each holding nothing.</h1>
+  <p class="lede">One over-privileged pipeline is a risk. A thousand of them are an organisation's largest
+  standing privilege, spread over every account and project it owns. This page shows where each part of
+  UPDS sits when there are many teams, and where approval breaks if it is done the obvious way.</p>
+</section>
+
+<h2>What large means</h2>
+<div class="noted">
+  <p>These are sizes that engineering teams have published themselves. They are the scale a design for
+  deploy permissions has to hold up at.</p>
+  <aside class="note"><b>Sources</b>Mercari Engineering, 21 January 2022. Slack Engineering, 25 October
+  2022. Both are the companies' own posts, read on 29 December 2026.</aside>
+</div>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Who</th><th>What they reported</th></tr></thead>
+  <tbody>
+  <tr><td>Mercari</td><td>More than {{n "mercari_states"}} Terraform states and more than {{n "mercari_applies_per_day"}} applies a day</td></tr>
+  <tr><td>Slack</td><td>Close to {{n "slack_states"}} Terraform state files, owned by different teams</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>An organisation over a month</h2>
+<p>Each row below is one target: an account or a project that one repository deploys to. On the left
+every deploy identity holds its role for the whole month. On the right each holds something only while
+one of its own runs is applying.</p>
+<figure class="fig wide">
+  <div class="scroll">{{figRaster}}</div>
+  <figcaption><b>FIG. 6</b>{{n "scale_targets"}} targets over 30 days. The right panel is drawn from a
+  model, not from data: {{n "scale_runs_per_target_per_working_day"}} runs per target and working day on
+  average, {{n "scale_runs_drawn"}} runs in all, each holding its grant for
+  {{n "default_grant_minutes"}} minutes. A tick is drawn one unit wide so that it can be seen. To scale
+  it would be thinner.</figcaption>
+</figure>
+<dl class="sum">
+  <div><dt>Today: {{n "scale_targets"}} identities × {{n "hours_in_month"}} hours</dt><dd class="held">{{n "scale_hours_today"}} hours with rights</dd></div>
+  <div><dt>With UPDS: {{n "scale_runs_drawn"}} runs × {{n "default_grant_minutes"}} minutes</dt><dd class="grant">{{n "scale_hours_upds"}} hours with rights</dd></div>
+  <div><dt>Share of the month in which a stolen deploy identity is worth anything</dt><dd>{{n "scale_share_percent"}} %</dd></div>
+</dl>
+
+<h2>Three planes instead of one service</h2>
+<div class="noted">
+  <p>The landing zones that large organisations use keep one identity that can become administrator in
+  every account. One service that can write grants everywhere would be a smaller copy of the same
+  mistake. So the work is split three ways, and no part can do another's job.</p>
+  <aside class="note"><b>State</b>Today the approval service and the grantor run as one process, which is
+  right for a small setup. The grantor as its own piece, beside each thing it guards, is designed and is
+  being built. The signed grant order between them is the interface.</aside>
+</div>
+<figure class="fig wide">
+  <div class="scroll">{{figPlanes}}</div>
+  <figcaption><b>FIG. 7</b>Who approves, who grants, and who sets the limit. The approval service knows
+  people and holds no cloud credentials. Each grantor accepts one thing only, a grant order signed by
+  that service, and writes it under a ceiling it cannot change.</figcaption>
+</figure>
+
+<h2>What goes where</h2>
+<p>UPDS does not bring a new unit of organisation. Each of its objects sits on a unit that landing zones
+already have, and is made by the step that already makes that unit.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="w17"><col class="w21"><col class="w21"><col class="w21"><col></colgroup>
+  <thead><tr><th>Object</th><th>AWS</th><th>Google Cloud</th><th>Kubernetes</th><th>Owned by</th></tr></thead>
+  <tbody>
+  <tr><td><strong>Target</strong></td><td>One role per account and repository</td><td>One service account per project and repository</td><td>One identity per namespace and repository</td><td>The team</td></tr>
+  <tr><td><strong>Ceiling</strong></td><td>A boundary stamped when the account is made, guarded from the organisational unit</td><td>An organisation policy at the folder</td><td>An admission policy per cluster</td><td>Platform and security</td></tr>
+  <tr><td><strong>Grantor</strong></td><td>One narrow role per account</td><td>One per project or folder</td><td>One agent per cluster</td><td>Platform</td></tr>
+  <tr><td><strong>Approvers</strong></td><td colspan="3">The team that owns the target, taken from the same groups that own the repository</td><td>The team</td></tr>
+  <tr><td><strong>Approval service</strong></td><td colspan="3">One per organisation or business unit</td><td>Platform</td></tr>
+  </tbody>
+</table>
+</div>
+<p>A target is an account or project per repository, not a stack. Organisations with more than a thousand
+states would otherwise have thousands of security objects to review. Per account and repository, the
+count stays near the number of teams.</p>
+
+<h2>Where approval breaks, and what keeps it from breaking</h2>
+<div class="noted">
+  <p>Take the published {{n "mercari_applies_per_day"}} applies a day and send every one to a central
+  team of {{n "central_approvers"}} approvers. Each of them gets {{n "central_prompts_per_week"}} prompts
+  a week. At Google the median developer reviews {{n "google_reviews_per_week"}} changes a week. The
+  central team would carry {{n "central_prompts_factor"}} times that. It becomes a queue, and then a
+  rubber stamp.</p>
+  <aside class="note"><b>Evidence</b>The DORA report of 2019 found that teams with a formal external
+  approval were {{n "dora_low_performer_factor"}} times more likely to be low performers, and found no
+  sign that such approval lowers failures. It recommends peer review. The review figure is from
+  Sadowski et al., ICSE-SEIP 2018.</aside>
+</div>
+<p>So approval in UPDS is peer review by the owning team, and it comes in levels. A person is asked only
+when there is something new to decide.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="w34"><col class="w36"><col></colgroup>
+  <thead><tr><th>The permission set</th><th>Who decides</th><th>State</th></tr></thead>
+  <tbody>
+  <tr><td>Only reads, nothing risky</td><td>Nobody. Granted at once and logged.</td><td>Built, for the reads a plan needs</td></tr>
+  <tr><td>Inside what the same target was approved for recently</td><td>Nobody. Granted and logged as a repeat.</td><td>Designed</td></tr>
+  <tr><td>Something new</td><td>One person from the owning team, not the one who started the run</td><td>Built</td></tr>
+  <tr><td>Something risky: writes IAM, acts as another identity, reads secrets</td><td>Two people</td><td>Built</td></tr>
+  </tbody>
+</table>
+</div>
+<p>How well this scales depends on one number that nobody has published: how often a target asks for a
+set it was already approved for. It can be measured from plan history alone, and measuring it is part of
+the plan for this work.</p>
+
+<h2>A ladder, not a leap</h2>
+<p>No team has to take all of this at once. Each step stands on its own and removes something.</p>
+<ol class="ladder">
+  <li><b>See it.</b> The permission list of every change, as a comment on the pull request. Nothing about
+  the deployment changes. <span>Removes: not knowing.</span></li>
+  <li><b>Trim it.</b> Replace Owner and Administrator with a role generated from the stack's own plan.
+  Still standing, far smaller. <span>Removes: the broad role.</span></li>
+  <li><b>Gate it.</b> The deploy identity holds nothing. The stack's role is granted for a run by the
+  platform's or the CI system's own approval. <span>Removes: standing rights.</span></li>
+  <li><b>Make it exact.</b> Each run is granted the permissions of its own change, approved by the owning
+  team. <span>Removes: everything the change does not need.</span></li>
+  <li><b>Let the provider say it.</b> The provider ships its declaration, and <code>terraform plan</code>
+  itself says what an apply needs. <span>Removes: guessing what a provider does.</span></li>
+</ol>
+
+<h2>Running it</h2>
+<dl class="terms">
+  <dt>When the approval service is down</dt>
+  <dd>Nothing is granted, so nothing deploys. It needs the care the CI system gets. An operator with
+  their own rights can still grant by hand, and that is recorded as such.</dd>
+  <dt>Who may approve</dt>
+  <dd>Members of named GitHub teams, read live. Someone who leaves a team can decide nothing within a
+  minute, and approvals they gave to pending requests stop counting.</dd>
+  <dt>Changing the rules</dt>
+  <dd>The policy is a file in a repository. A change to it is itself a proposal that admins approve on
+  their phones, with every loosening marked. No restart and no new image.</dd>
+  <dt>Many runs at once</dt>
+  <dd>A target has a few grant slots, so runs of one target can overlap. A grant can also be bound to
+  the identity of one run, where the platform allows it.</dd>
+</dl>
+{{end}}

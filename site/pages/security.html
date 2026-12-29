@@ -1,0 +1,93 @@
+{{define "content"}}
+<section class="hero">
+  <p class="label">Security</p>
+  <h1>What an attacker gets, and when.</h1>
+  <p class="lede">A pipeline is where an organisation's code, its secrets and its cloud rights meet.
+  Whoever gets code into it gets what it holds. UPDS does not try to keep every attacker out of the
+  pipeline. It changes what the pipeline holds: most of the time, nothing.</p>
+</section>
+
+<h2>Pipelines are where credentials are taken</h2>
+<p>Four incidents, each from the report of the party it happened to or of a government agency. In each
+of them the attacker's reach was whatever the pipeline held at that moment.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="w14"><col><col class="w26"></colgroup>
+  <thead><tr><th>When</th><th>What happened</th><th>Source</th></tr></thead>
+  <tbody>
+  <tr><td>January 2023</td><td>An attacker inside the CircleCI service took customers' environment variables, tokens and keys.</td><td><a href="https://circleci.com/blog/jan-4-2023-incident-report/">CircleCI incident report</a></td></tr>
+  <tr><td>March 2025</td><td>The GitHub Action <code>tj-actions/changed-files</code> was altered to print the secrets of every workflow that ran it, among them cloud access keys.</td><td><a href="https://www.cisa.gov/news-events/alerts/2025/03/18/supply-chain-compromise-third-party-github-action-cve-2025-30066">CISA alert, CVE-2025-30066</a></td></tr>
+  <tr><td>September 2025</td><td>A self-spreading npm package searched the machines it ran on for GitHub tokens and for API keys of AWS, Google Cloud and Azure.</td><td><a href="https://www.cisa.gov/news-events/alerts/2025/09/23/widespread-supply-chain-compromise-impacting-npm-ecosystem">CISA alert</a></td></tr>
+  <tr><td>March 2026</td><td>76 of 77 version tags of the Trivy scanner's GitHub Action were moved to code that swept runners for cloud credentials and Kubernetes tokens.</td><td><a href="https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23">Advisory GHSA-69fq-xp46-6x23</a></td></tr>
+  </tbody>
+</table>
+</div>
+<div class="noted">
+  <p>Short-lived tokens do not change this by themselves. A token that lasts an hour still opens
+  everything its role allows, and the role is usually broad because nobody can say what the next change
+  needs. The tools say so themselves.</p>
+  <aside class="note"><b>In the vendors' own words</b>The AWS CDK guide on its default: stacks are deployed
+  "with full administrator permissions using the AdministratorAccess policy". The Atlantis security page:
+  code can run during a plan, so approving the apply is "not enough".
+  <a href="https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-customizing.html">CDK guide</a>,
+  <a href="https://www.runatlantis.io/docs/security">Atlantis</a>.</aside>
+</div>
+
+<h2>What stops what</h2>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="w36"><col></colgroup>
+  <thead><tr><th>If someone</th><th>Then</th></tr></thead>
+  <tbody>
+  <tr><td>steals the pipeline's identity between runs</td><td>it holds nothing.</td></tr>
+  <tr><td>gets code into the pipeline</td><td>the code can ask, but it cannot grant. The approver sees exactly what is asked and why. A request from a repository or branch the target does not name is refused before anyone sees it.</td></tr>
+  <tr><td>sends a plan with a forged permission list</td><td>nothing changes. The approval service never takes a list from the pipeline. It derives the list from the plan with its own declarations.</td></tr>
+  <tr><td>changes the plan after the approval</td><td>the grant holds only what was approved. An apply that needs more fails. The approval page shows the SHA-256 of the saved plan.</td></tr>
+  <tr><td>runs another branch or workflow during a grant</td><td>the cloud lets only the deploy workflow on the deploy branch become the deploy identity.</td></tr>
+  <tr><td>phishes an approver</td><td>a passkey works only on the approval service's own domain.</td></tr>
+  <tr><td>replays an approval</td><td>each approval is used once. The passkey signs a digest of the request and the decision.</td></tr>
+  <tr><td>approves their own change</td><td>the target can refuse the person who started the run.</td></tr>
+  <tr><td>gets a change to the approval rules merged</td><td>it is only a proposal. The admins see every change with the loosening ones marked, and approve it on their phones.</td></tr>
+  <tr><td>leaves a grant behind because the run died</td><td>the grant carries its own expiry in the platform's condition, and a sweep removes it.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>What it does not solve</h2>
+<p>A design that claims to stop everything is not believed, and should not be.</p>
+<dl class="terms">
+  <dt>The approval service is the trust anchor</dt>
+  <dd>Whoever controls it can grant, up to the ceiling. That is why it runs no Terraform and no code from
+  a repository, why it is small, and why the ceiling above it is set by people. The ceilings are
+  designed and are being built. Until they are in place, the limit on the service is its own narrow
+  rights.</dd>
+  <dt>During the apply, the provider holds the grant</dt>
+  <dd>A malicious provider or module can use the granted permissions for those minutes. The grant limits
+  what can be done and for how long. It does not limit who inside the run does it.</dd>
+  <dt>The plan runs code from the pull request</dt>
+  <dd>It gets reads only, under its own identity. Reads can still show things, so reading the value of a
+  secret always waits for a person.</dd>
+  <dt>A declaration can be incomplete</dt>
+  <dd>Resource types with no declaration, or with gaps, are listed in every report, and a target can
+  refuse them outright.</dd>
+  <dt>People can approve without reading</dt>
+  <dd>Levels mean they are asked less often and about less. Nothing can make them read.</dd>
+  <dt>One Atlantis server is one trust domain</dt>
+  <dd>A plan in it runs pull request code next to every other project's files. UPDS can leave the server
+  holding nothing at rest. It cannot separate the projects inside it.</dd>
+</dl>
+
+<h2>What an auditor can be shown</h2>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>The question</th><th>The evidence</th></tr></thead>
+  <tbody>
+  <tr><td>Why did this change need these permissions?</td><td>The declaration, and the operation behind each permission</td></tr>
+  <tr><td>Was it least privilege?</td><td>The derived set, worked out outside the run</td></tr>
+  <tr><td>Who approved, and were they someone else than the author?</td><td>The approval, signed with a passkey over the request's digest</td></tr>
+  <tr><td>What does the deploy identity hold at rest?</td><td>A listing of its rights between runs: none</td></tr>
+  <tr><td>When did the access begin and end?</td><td>The grant in the platform's own audit log</td></tr>
+  </tbody>
+</table>
+</div>
+{{end}}
