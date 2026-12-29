@@ -169,7 +169,54 @@ A key is written as `ed25519:` and 32 bytes in base64: the public key, or for a 
 seed. A key id is the first 16 hex digits of the SHA-256 of the public key. A grantor may trust
 more than one key of the approval service, so that a key can be replaced without a gap.
 
+## How the broker uses it
+
+A target with a `grantor` in the policy is granted by its own grantor:
+
+```yaml
+targets:
+  - name: prod
+    platform: aws
+    aws: {role: terraform-apply}
+    grantor:
+      keys: ["ed25519:…"]     # the grantor's public key
+```
+
+For such a target the broker writes nothing on the platform and needs no credentials for it.
+After the approval it signs a grant order, keeps it for the grantor, and waits up to 45 seconds
+for the receipt. The run is told it holds its grant when the receipt says `granted`. When the run
+is done, the broker issues an order to end the grant and does not wait for it: the grant ends by
+itself. An order to end names the grant by its id alone. The grantor removes what it wrote for
+that id.
+
+On AWS the grantee of an order is the role's name, as in the example above. On Google Cloud it is
+the member.
+
+| | |
+|---|---|
+| `upds-broker order-key` | prints the public key the broker signs orders with. It follows from the broker key |
+| `POST /api/v1/grantor/orders` | body: a signed poll. Answer: `{"orders": [envelope, …]}`, the orders that wait for that target |
+| `POST /api/v1/grantor/receipts` | body: a signed receipt. Answer: 204 |
+
+Neither endpoint takes a token. The signature is the proof: a poll that is not signed by the
+grantor of the target it names gets nothing, and the answer does not say why. Orders to end come
+first in an answer, so that a slot is free before the next grant is written into it.
+
+| If | then |
+|---|---|
+| the grantor answers `failed` | the request fails with the grantor's reason |
+| the grantor does not answer in time | the request fails, and the run is told it holds nothing. In the same step the order is marked as given up, is no longer handed out, and an order to end goes out for the same id. So a grant that was written and not reported is removed, and a grantor that has not started yet finds the end first and does not start. A late receipt is still taken and written into the request's history |
+| a receipt lands in the moment the broker gives up | exactly one of the two sees the other: the waiting broker reads the receipt, or the receipt finds the mark. Either way a grant nobody waits for gets its order to end |
+| a receipt comes from another key, for no order, or with another content | it is refused, and the order keeps waiting |
+| the same receipt comes twice | it is taken again and finishes what the first try may have left undone |
+| the policy changes while an order waits | the order can still be fetched and answered with the grantor's keys as they were when it was signed. An order to end has to reach whoever wrote the grant |
+| a rule of the policy approved, not a person (reads for a plan) | the order's one approval says so: approver `policy`, method `rule` |
+| the policy gets a grantor, loses it, or gets a new grantor key | the change is marked as loosening on the approval page of the policy change, and waiting requests of that target lapse |
+
+A `grantor:` line with nothing under it is refused. YAML would read it as no grantor, and the
+broker would then write the grants itself, which is the opposite of what the line was for.
+
 ## State
 
-The format, its checks and its tests are in the repository. The broker that issues orders and the
-grantor that carries them out are being built.
+The format, its checks, the broker's side and their tests are in the repository. The broker's
+side is tested with a grantor made for the test. The grantor program is being built.

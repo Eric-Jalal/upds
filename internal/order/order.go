@@ -468,3 +468,35 @@ func exactNames(b []byte, t reflect.Type) error {
 	}
 	return nil
 }
+
+// PeekOrder reads the order in an envelope without checking its signature. Nothing in the
+// result is to be believed. It is for a party that reads its own stored envelopes, and for
+// finding out which order a message is about before checking the message.
+func PeekOrder(e *Envelope) (*Order, error) {
+	var o Order
+	if err := peek(e, OrderType, &o); err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
+// PeekReceipt reads the receipt in an envelope without checking its signature. Nothing in the
+// result is to be believed: it only says which order to hold the receipt against.
+func PeekReceipt(e *Envelope) (*Receipt, error) {
+	var r Receipt
+	if err := peek(e, ReceiptType, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func peek(e *Envelope, payloadType string, into any) error {
+	if e == nil || e.PayloadType != payloadType {
+		return fmt.Errorf("order: not %s", payloadType)
+	}
+	raw, err := decode(e.Payload)
+	if err != nil || len(raw) > maxEnvelope {
+		return errors.New("order: the payload cannot be read")
+	}
+	return strictJSON(raw, into)
+}

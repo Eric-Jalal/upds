@@ -121,7 +121,10 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 // nullCeiling reports whether a policy or configuration document has a target whose ceiling key
 // has no value. YAML reads that as no ceiling at all, which is the opposite of what someone who
 // wrote the key meant, so it is refused like an empty one.
-func nullCeiling(raw []byte) (target string, found bool) {
+func nullCeiling(raw []byte) (target string, found bool) { return nullKey(raw, "ceiling") }
+
+// nullKey reports whether a document has a target with the key written and no value under it.
+func nullKey(raw []byte, key string) (target string, found bool) {
 	var doc yaml.Node
 	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 {
 		return "", false
@@ -143,7 +146,7 @@ func nullCeiling(raw []byte) (target string, found bool) {
 				switch t.Content[j].Value {
 				case "name":
 					name = t.Content[j+1].Value
-				case "ceiling":
+				case key:
 					null = t.Content[j+1].Tag == "!!null"
 				}
 			}

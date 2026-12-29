@@ -105,6 +105,14 @@ enforces holds even if the broker is taken over: a permissions boundary on the A
 ([deploy/aws-target](../deploy/aws-target)), an organization policy on Google Cloud
 ([a ceiling above the broker](#threats-and-what-stops-them)). Use both where you can.
 
+### A grantor per target
+
+A target can have a grantor of its own: a small process beside the account, project or cluster,
+known to the broker by its public key (`grantor.keys`). The broker then holds no credentials for
+that target at all. It signs a [grant order](grant-order.md), and the grantor, which asks for its
+orders and lets nothing in from outside, writes the grant and answers with a signed receipt. One
+broker can serve many accounts this way without holding a right in any of them.
+
 ## Setting it up (Google Cloud)
 
 1. **Deploy the broker** once, as a project owner, with [deploy/gcp-cloud-run](../deploy/gcp-cloud-run):
