@@ -114,6 +114,15 @@ orders and lets nothing in from outside, writes the grant and answers with a sig
 broker can serve many accounts this way without holding a right in any of them.
 [The grantor](grantor.md) says how to set one up.
 
+A grantor can carry a ceiling of its own, in its own configuration. So there are up to three,
+each set by other people and each holding against a different failure:
+
+| Ceiling | Where it is | Who sets it | It still holds when |
+|---|---|---|---|
+| the target's | the approval service's policy | the policy's admins, with approvals | a pipeline asks for too much, or an approver would be talked into it |
+| the grantor's own | the grantor's configuration, beside the account, project or cluster | whoever runs the grantor there | the approval service or its signing key is taken over |
+| the platform's | a permissions boundary, an organization policy, admission policies | an administrator of the platform, once | the grantor is taken over too |
+
 ## Setting it up (Google Cloud)
 
 1. **Deploy the broker** once, as a project owner, with [deploy/gcp-cloud-run](../deploy/gcp-cloud-run):

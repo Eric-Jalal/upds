@@ -880,6 +880,32 @@ func TestKubernetesStoppedMidwayAndThenRefused(t *testing.T) {
 	}
 }
 
+// A ceiling of the grantor's own on Kubernetes, beside the namespaces it grants in: here it may
+// change Deployments in shop and nothing else, and never read a Secret.
+func TestKubernetesGrantorsOwnCeiling(t *testing.T) {
+	x := newKubeBench(t, "ceiling:\n  allow: [\"apps/deployments:*@shop\"]\n  deny: [\"core/secrets:get\"]\n")
+	x.b.queue(x.kubeOrder(kubePermissions, nil), nil)
+	if err := x.g.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r := x.b.last()
+	if r == nil || r.Status != order.StatusFailed ||
+		!strings.Contains(r.Detail, "3 permission(s) are outside this grantor's own ceiling and are never written here: core/secrets:create@shop, core/secrets:get@billing#key, core/secrets:get@shop#token") {
+		t.Fatalf("receipt: %+v", r)
+	}
+	if calls := x.cluster.called(writesAndRemovals); len(calls) != 0 || len(x.cluster.paths()) != 0 {
+		t.Errorf("the cluster was changed: %v", calls)
+	}
+	x.noOrders()
+	x.b.queue(x.kubeOrder([]string{"apps/deployments:get@shop#web", "apps/deployments:patch@shop#web"}, func(o *order.Order) { o.ID = "req-0002" }), nil)
+	if err := x.g.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r := x.b.last(); r == nil || r.Status != order.StatusGranted || len(x.cluster.paths()) != 2 {
+		t.Fatalf("an order under the ceiling: %+v, %v", r, x.cluster.paths())
+	}
+}
+
 func TestKubernetesConfig(t *testing.T) {
 	pub, _, _ := order.NewKey()
 	head := "broker: https://approve.example.com\nbroker_keys: [\"" + order.FormatPublic(pub) + "\"]\ntarget: prod\nplatform: kubernetes\n"

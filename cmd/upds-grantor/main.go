@@ -47,6 +47,7 @@ grantor.yaml:
   aws: {role: terraform-apply}                the one role it writes grants onto
   # gcp: {project: shop-prod, member: "serviceAccount:apply@shop-prod.iam.gserviceaccount.com", role_id: upds_prod}
   # kubernetes: {subject: "User:ci:{run_id}", namespaces: [shop]}   who it binds roles to, and where
+  # ceiling: {allow: ["s3:*"], deny: ["iam:*"]}   the most it ever writes, whoever signed the order (optional)
   key_file: /etc/upds/grantor.key             or UPDS_GRANTOR_KEY in the environment
   state: /var/lib/upds-grantor                where it remembers what it carried out
 
@@ -201,6 +202,11 @@ func describe(c *grantor.Config, key ed25519.PrivateKey, trusted []ed25519.Publi
 		} else {
 			fmt.Fprintf(&b, "also grants: %s\n", strings.Join(c.Kubernetes.Allow, ", "))
 		}
+	}
+	if c.Ceiling == nil {
+		fmt.Fprintf(&b, "has no ceiling of its own: it writes what an approved order says, under the platform's ceiling\n")
+	} else {
+		fmt.Fprintf(&b, "has a ceiling of its own, which no order can widen: %d pattern(s) allow, %d deny\n", len(c.Ceiling.Allow), len(c.Ceiling.Deny))
 	}
 	fmt.Fprintf(&b, "asks %s every %s\n", c.Broker, time.Duration(c.Poll))
 	var ids []string

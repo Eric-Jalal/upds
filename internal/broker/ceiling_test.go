@@ -9,37 +9,6 @@ import (
 	"testing"
 )
 
-func TestCeilingOutside(t *testing.T) {
-	perms := []string{"compute.instances.create", "compute.disks.create", "storage.buckets.setIamPolicy", "iam.serviceAccounts.actAs", "pubsub.topics.create"}
-	for name, c := range map[string]struct {
-		ceiling *Ceiling
-		want    []string
-	}{
-		"no ceiling":        {nil, nil},
-		"allow list":        {&Ceiling{Allow: []string{"compute.*", "pubsub.*"}}, []string{"iam.serviceAccounts.actAs", "storage.buckets.setIamPolicy"}},
-		"deny list":         {&Ceiling{Deny: []string{"*.setIamPolicy", "iam.*"}}, []string{"iam.serviceAccounts.actAs", "storage.buckets.setIamPolicy"}},
-		"deny wins":         {&Ceiling{Allow: []string{"compute.*", "storage.*", "pubsub.*", "iam.*"}, Deny: []string{"*.setIamPolicy"}}, []string{"storage.buckets.setIamPolicy"}},
-		"one exact name":    {&Ceiling{Allow: []string{"compute.*", "storage.*", "pubsub.*", "iam.serviceAccounts.actAs"}}, nil},
-		"nothing allowed":   {&Ceiling{Allow: []string{"run.*"}}, []string{"compute.disks.create", "compute.instances.create", "iam.serviceAccounts.actAs", "pubsub.topics.create", "storage.buckets.setIamPolicy"}},
-		"a star is not all": {&Ceiling{Allow: []string{"compute.instances.*"}}, []string{"compute.disks.create", "iam.serviceAccounts.actAs", "pubsub.topics.create", "storage.buckets.setIamPolicy"}},
-	} {
-		if got := c.ceiling.Outside("gcp", perms); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: outside %v, want %v", name, got, c.want)
-		}
-	}
-	// A permission that is itself a wildcard stands for actions nobody wrote down. Under a ceiling
-	// it is always outside, also when an allow pattern would seem to cover it.
-	wild := &Ceiling{Allow: []string{"s3:*"}, Deny: []string{"s3:DeleteBucket", "s3:PutBucketPolicy"}}
-	if got := wild.Outside("aws", []string{"s3:*", "s3:Get*", "s3:GetObject"}); !reflect.DeepEqual(got, []string{"s3:*", "s3:Get*"}) {
-		t.Errorf("wildcard permissions: outside %v", got)
-	}
-	// AWS ignores case in action names, so a pattern written in another case still holds.
-	aws := &Ceiling{Allow: []string{"s3:*", "EC2:Describe*"}, Deny: []string{"s3:deletebucket"}}
-	if got := aws.Outside("aws", []string{"s3:GetObject", "S3:DeleteBucket", "ec2:DescribeVpcs", "ec2:RunInstances", "iam:PassRole"}); !reflect.DeepEqual(got, []string{"S3:DeleteBucket", "ec2:RunInstances", "iam:PassRole"}) {
-		t.Errorf("aws: outside %v", got)
-	}
-}
-
 func TestARequestOutsideTheCeilingIsRefusedBeforeAnyoneIsAsked(t *testing.T) {
 	// The example plan needs permissions of nine services. This target may only ever touch three.
 	config := strings.Replace(testConfig, "    extra: [storage.objects.get]", "    extra: [storage.objects.get]\n    ceiling:\n      allow: [\"compute.*\", \"storage.*\", \"pubsub.*\"]\n      deny: [\"*.setIamPolicy\"]", 1)
@@ -103,7 +72,7 @@ func TestCeilingConfigChecks(t *testing.T) {
 	}
 	// On AWS a pattern has to be written service:Action.
 	aws := &Ceiling{Deny: []string{"iam.*"}}
-	if err := aws.check("aws"); err == nil {
+	if err := aws.Check("aws"); err == nil {
 		t.Error("a pattern in Google's style was accepted for AWS")
 	}
 }

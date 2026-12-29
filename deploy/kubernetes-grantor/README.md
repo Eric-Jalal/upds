@@ -32,8 +32,10 @@ grants, and no API server has read these expressions yet.
 
 The grantor's own configuration says the same things (`kubernetes.namespaces`, `kubernetes.subject`,
 no permission-management and no impersonation unless allowed), and it refuses an order that
-reaches further before it calls the API server. The ceiling is for the case where the grantor
-itself is no longer trusted.
+reaches further before it calls the API server. It can also carry a ceiling of its own
+(`ceiling:` in its configuration, as patterns over permissions), for the case where the approval
+service is no longer trusted. The admission policies here are for the case where the grantor
+itself is not.
 
 ## Where a grant can be written
 

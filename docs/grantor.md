@@ -107,6 +107,27 @@ kubernetes:
   namespaces: [shop]              # where it may grant
 ```
 
+**A ceiling of its own.** A grantor can carry the most it will ever write, in its own
+configuration:
+
+```yaml
+ceiling:
+  allow: ["s3:*", "ec2:*", "lambda:*"]
+  deny: ["iam:*", "s3:DeleteBucket"]
+```
+
+It is written like the [ceiling of a target](zero-standing.md#a-ceiling-per-target) in the
+approval service's policy, in the words of the platform. An order that holds a permission outside
+it is not carried out, whoever signed and approved it, and the receipt names the permissions. The
+approval service's ceiling is a rule of the service. This one is set by the people who run the
+grantor, on the grantor's own machine, so it holds when the service or its key is no longer to be
+trusted. A `ceiling:` key with nothing under it is refused: it must not pass for no ceiling.
+
+Prefer patterns that allow. The grantor carries no catalog of the platform's permissions, so it
+cannot tell a misspelled pattern, as the approval service does for its own ceilings. A misspelled
+allow pattern refuses what it was meant to let through, which is noticed at the first grant. A
+misspelled deny pattern lets through what it was meant to refuse, and nothing says so.
+
 `upds-grantor check --config /etc/upds/grantor.yaml` reads all of it and says what this grantor
 would do, without touching the platform.
 
@@ -126,10 +147,10 @@ error.
 
 | It trusts | For |
 |---|---|
-| its own configuration | where a grant goes: one role, one member of one project, or one kind of subject in named namespaces. No order can change that |
+| its own configuration | where a grant goes: one role, one member of one project, or one kind of subject in named namespaces. And, with a ceiling of its own, the most a grant may hold. No order can change either |
 | the broker's key | that an order was approved. It still holds the order to its own rules and to its configuration |
 | its state directory | what it carried out already. Keep it on storage that outlives a restart, readable by the grantor only |
-| the platform's ceiling | what a grant may hold at most. The grantor writes what an approved order says, and the permissions boundary or organization policy above it decides what of that can ever take effect |
+| the platform's ceiling | what a grant may hold at most, whatever the grantor writes: the permissions boundary, the organization policy or the admission policy above it decides what can ever take effect. It holds even when the grantor itself is taken over, which the grantor's own ceiling does not |
 
 It does not trust the network, the time on the broker, or an order's word about who the grantee
 is.
