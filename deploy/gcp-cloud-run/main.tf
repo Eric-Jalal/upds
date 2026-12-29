@@ -182,7 +182,7 @@ resource "google_storage_bucket" "state" {
   lifecycle_rule {
     condition {
       age            = 400
-      matches_prefix = ["requests/", "sessions/", "runs/", "open/", "enroll-used/"]
+      matches_prefix = ["requests/", "sessions/", "runs/", "open/", "enroll-used/", "orders/", "receipts/", "polls/"]
     }
     action { type = "Delete" }
   }

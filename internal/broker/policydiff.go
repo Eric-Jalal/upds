@@ -381,7 +381,15 @@ func plural(n int, one, many string) string {
 // grantorNotes describes a change to who writes a target's grants. A new key is someone new who
 // receives the target's orders and whose word that a grant was written is believed, so it
 // loosens the policy. So does taking the grantor away: the broker then writes the grants itself.
+// Whole keys are compared. Their ids are only how a person tells them apart.
 func grantorNotes(n *notes, name string, old, next *GrantorRef) {
+	labels := func(keys []string) string {
+		var out []string
+		for _, k := range keys {
+			out = append(out, keyLabel(k))
+		}
+		return strings.Join(out, ", ")
+	}
 	switch {
 	case old == nil && next == nil:
 		return
@@ -389,13 +397,13 @@ func grantorNotes(n *notes, name string, old, next *GrantorRef) {
 		n.add(true, "%s: the target's own grantor is removed: the broker writes the grants itself, with its own credentials", name)
 		return
 	case old == nil:
-		n.add(true, "%s: grants are written by the target's own grantor from now on (keys %s)", name, strings.Join(next.ids(), ", "))
+		n.add(true, "%s: grants are written by the target's own grantor from now on (keys %s)", name, labels(next.texts()))
 		return
 	}
-	if added := minus(next.ids(), old.ids()); len(added) > 0 {
-		n.add(true, "%s: the grantor has a new key (%s): its holder receives the target's orders, and its receipts are believed", name, strings.Join(added, ", "))
+	if added := minus(next.texts(), old.texts()); len(added) > 0 {
+		n.add(true, "%s: the grantor has a new key (%s): its holder receives the target's orders, and its receipts are believed", name, labels(added))
 	}
-	if removed := minus(old.ids(), next.ids()); len(removed) > 0 {
-		n.add(false, "%s: a key of the grantor is no longer trusted (%s)", name, strings.Join(removed, ", "))
+	if removed := minus(old.texts(), next.texts()); len(removed) > 0 {
+		n.add(false, "%s: a key of the grantor is no longer trusted (%s)", name, labels(removed))
 	}
 }

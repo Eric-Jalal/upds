@@ -53,6 +53,10 @@ type Service struct {
 	// Every permission the registry knows, per platform, for checking ceiling patterns.
 	knownOnce sync.Once
 	known     map[string][]string
+
+	// The keys that may fetch and answer each target's orders, as read a moment ago.
+	orderMu   sync.Mutex
+	orderKeys map[string]cachedKeys
 }
 
 // knownPermissions returns every permission the registry's declarations name for a platform.
@@ -740,6 +744,8 @@ func (s *Service) fail(ctx context.Context, id string, cause error) (*Request, e
 	if err := s.endPrevious(ctx, r, "the job's later request failed"); err != nil {
 		s.Log.Error("revoking the job's earlier grant", "event", "request.revoke_failed", "request", id, "error", err.Error())
 	}
+	// A grant that was ordered from a grantor may still be written, or was written just now.
+	s.giveUp(ctx, r)
 	return r, nil
 }
 

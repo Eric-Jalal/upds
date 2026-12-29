@@ -245,7 +245,14 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 	// Targets with a grantor of their own get a signed grant order. The others are granted with
 	// the broker's own credentials, which are asked for only when such a target is used.
 	orders := &broker.OrderGranter{Cloud: c, Store: store, Issuer: cfg.PublicURL}
-	if k, err := keys(); err == nil {
+	// A broker key that is set and cannot be read is an error here, not later, when the first
+	// approved request finds no key to sign its order with. One that is not set at all leaves
+	// the commands that need none working.
+	if os.Getenv("UPDS_BROKER_KEY") != "" {
+		k, err := keys()
+		if err != nil {
+			return nil, fmt.Errorf("UPDS_BROKER_KEY: %w", err)
+		}
 		orders.Key = k.OrderKey()
 	}
 	svc := &broker.Service{Config: cfg, Store: store, Registry: reg, Granter: orders, Verifiers: verifiers, Log: log}
