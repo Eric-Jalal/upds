@@ -32,35 +32,122 @@ type requestRecord struct {
 	PollToken string `json:"poll_token"`
 }
 
+// requestFlags are what `upds request` and `upds run` take to ask the broker.
+type requestFlags struct {
+	brokerURL, target, phase, planFile, typesFrom, types, ttl, audience, tokenEnv, tokenFile, out *string
+	wait, waitIAM                                                                                 *time.Duration
+	pr                                                                                            *int
+	atlantis                                                                                      *bool
+	reported                                                                                      keyValues
+}
+
+func (f *requestFlags) register(fs *flag.FlagSet, record string) {
+	f.brokerURL = fs.String("broker", os.Getenv("UPDS_BROKER"), "broker URL (or UPDS_BROKER)")
+	f.target = fs.String("target", os.Getenv("UPDS_TARGET"), "broker target (or UPDS_TARGET)")
+	f.phase = fs.String("phase", "apply", "apply: grant what the plan needs; plan: grant the reads a plan needs, before planning")
+	f.planFile = fs.String("plan-file", "", "the saved plan the apply will use (tf.plan); its SHA-256 is shown to the approver")
+	f.typesFrom = fs.String("types-from", ".", "plan phase: configuration directory to read resource types from")
+	f.types = fs.String("types", "", "plan phase: comma-separated resource types instead of --types-from")
+	f.ttl = fs.String("ttl", "", "grant length (default: the target's)")
+	f.wait = fs.Duration("wait", 30*time.Minute, "how long to wait for approval")
+	f.audience = fs.String("audience", "", "OIDC token audience (default: the broker URL)")
+	f.tokenEnv = fs.String("token-env", "", "read the CI's OIDC token from this variable (GitLab id_tokens); default: GitHub Actions")
+	f.tokenFile = fs.String("token-file", "", "read the runner's OIDC token from this file (a projected Kubernetes service account token)")
+	f.waitIAM = fs.Duration("wait-iam", envDuration("UPDS_WAIT_IAM", 5*time.Minute), "Google Cloud: after the grant, wait until it is in effect for this identity (0 to skip; or UPDS_WAIT_IAM)")
+	f.out = fs.String("o", record, "where to keep the request for upds done")
+	f.pr = fs.Int("pr", 0, "the pull request of the /upds comment flow (a target with require_lock)")
+	f.atlantis = fs.Bool("atlantis", false, "report the pull request, commit and commenter from Atlantis's variables")
+	fs.Var(&f.reported, "reported", "name=value the runner reports about the run and its token does not prove (repeatable): pull_request, commit, commenter, ...")
+}
+
+// envDuration is a duration from the environment, or the default when the variable is not set
+// or cannot be read as one.
+func envDuration(name string, otherwise time.Duration) time.Duration {
+	if d, err := time.ParseDuration(os.Getenv(name)); err == nil {
+		return d
+	}
+	return otherwise
+}
+
+// keyValues is a repeatable name=value flag.
+type keyValues map[string]string
+
+func (k *keyValues) String() string { return "" }
+
+func (k *keyValues) Set(v string) error {
+	name, value, ok := strings.Cut(v, "=")
+	if !ok || name == "" {
+		return fmt.Errorf("%q: want name=value", v)
+	}
+	if *k == nil {
+		*k = keyValues{}
+	}
+	(*k)[name] = value
+	return nil
+}
+
+// fromAtlantis is what Atlantis tells a custom step about the run it belongs to.
+func fromAtlantis() map[string]string {
+	out := map[string]string{"runner": "atlantis"}
+	for name, env := range map[string]string{
+		"pull_request": "PULL_NUM", "pull_request_url": "PULL_URL", "commit": "HEAD_COMMIT", "branch": "HEAD_BRANCH_NAME",
+		"commenter": "USER_NAME", "author": "PULL_AUTHOR", "project": "PROJECT_NAME", "workspace": "WORKSPACE",
+	} {
+		if v := os.Getenv(env); v != "" {
+			out[name] = v
+		}
+	}
+	// The approval page links only to https. A pull request at another kind of address is
+	// still named by its number.
+	if !strings.HasPrefix(out["pull_request_url"], "https://") {
+		delete(out, "pull_request_url")
+	}
+	if owner, name := os.Getenv("BASE_REPO_OWNER"), os.Getenv("BASE_REPO_NAME"); owner != "" && name != "" {
+		out["repository"] = owner + "/" + name
+	}
+	return out
+}
+
 func cmdRequest(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("request", flag.ContinueOnError)
-	brokerURL := fs.String("broker", os.Getenv("UPDS_BROKER"), "broker URL (or UPDS_BROKER)")
-	target := fs.String("target", os.Getenv("UPDS_TARGET"), "broker target (or UPDS_TARGET)")
-	phase := fs.String("phase", "apply", "apply: grant what the plan needs; plan: grant the reads a plan needs, before planning")
-	planFile := fs.String("plan-file", "", "the saved plan the apply will use (tf.plan); its SHA-256 is shown to the approver")
-	typesFrom := fs.String("types-from", ".", "plan phase: configuration directory to read resource types from")
-	types := fs.String("types", "", "plan phase: comma-separated resource types instead of --types-from")
-	ttl := fs.String("ttl", "", "grant length (default: the target's)")
-	wait := fs.Duration("wait", 30*time.Minute, "how long to wait for approval")
-	audience := fs.String("audience", "", "OIDC token audience (default: the broker URL)")
-	tokenEnv := fs.String("token-env", "", "read the CI's OIDC token from this variable (GitLab id_tokens); default: GitHub Actions")
-	waitIAM := fs.Duration("wait-iam", 5*time.Minute, "Google Cloud: after the grant, wait until it is in effect for this identity (0 to skip)")
-	out := fs.String("o", ".upds-request.json", "where to keep the request for upds done")
-	pr := fs.Int("pr", 0, "the pull request of the /upds comment flow (a target with require_lock)")
+	var f requestFlags
+	f.register(fs, ".upds-request.json")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitCode{exitUsage, ""}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	_, err = f.ask(ctx, pos, stdout)
+	return err
+}
+
+// ask sends the request to the broker and waits until the grant is in effect. It returns the
+// request's record as soon as there is one, also with an error: a caller that goes on to run
+// something has to end the request whatever came after.
+func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) (rec requestRecord, err error) {
+	brokerURL, target, phase, planFile, typesFrom, types, ttl := f.brokerURL, f.target, f.phase, f.planFile, f.typesFrom, f.types, f.ttl
+	wait, audience, tokenEnv, waitIAM, out, pr := f.wait, f.audience, f.tokenEnv, f.waitIAM, f.out, f.pr
 	if *brokerURL == "" || *target == "" {
-		return exitCode{exitUsage, "request: --broker and --target are required"}
+		return rec, exitCode{exitUsage, "request: --broker and --target are required"}
 	}
 	base := strings.TrimSuffix(*brokerURL, "/")
 	if u, err := url.Parse(base); err != nil || (u.Scheme != "https" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
-		return exitCode{exitUsage, "request: --broker must be an https URL"}
+		return rec, exitCode{exitUsage, "request: --broker must be an https URL"}
 	}
 	body := map[string]any{"target": *target, "phase": *phase}
 	if *pr > 0 {
 		body["pr"] = *pr
+	}
+	said := map[string]string{}
+	if *f.atlantis {
+		said = fromAtlantis()
+	}
+	for k, v := range f.reported {
+		said[k] = v
+	}
+	if len(said) > 0 {
+		body["reported"] = said
 	}
 	if *ttl != "" {
 		body["ttl"] = *ttl
@@ -68,20 +155,20 @@ func cmdRequest(args []string, stdout io.Writer) error {
 	switch *phase {
 	case "apply":
 		if len(pos) != 1 {
-			return exitCode{exitUsage, "request: give the plan JSON (terraform show -json tf.plan > plan.json)"}
+			return rec, exitCode{exitUsage, "request: give the plan JSON (terraform show -json tf.plan > plan.json)"}
 		}
 		raw, err := os.ReadFile(pos[0])
 		if err != nil {
-			return err
+			return rec, err
 		}
 		reduced, err := redact.Plan(raw)
 		if err != nil {
-			return err
+			return rec, err
 		}
 		hashed := raw
 		if *planFile != "" {
 			if hashed, err = os.ReadFile(*planFile); err != nil {
-				return err
+				return rec, err
 			}
 		} else {
 			fmt.Fprintln(os.Stderr, "upds: no --plan-file: the approver sees the hash of the plan JSON, not of the saved plan")
@@ -94,15 +181,15 @@ func cmdRequest(args []string, stdout io.Writer) error {
 		if *types != "" {
 			found.Resources = strings.Split(*types, ",")
 		} else if found, err = tftypes.Scan(*typesFrom); err != nil {
-			return err
+			return rec, err
 		}
 		if len(found.Resources)+len(found.Data) == 0 {
-			return fmt.Errorf("no resource or data source types found in %s", *typesFrom)
+			return rec, fmt.Errorf("no resource or data source types found in %s", *typesFrom)
 		}
 		body["types"] = found.Resources
 		body["data_types"] = found.Data
 	default:
-		return exitCode{exitUsage, "request: --phase is plan or apply"}
+		return rec, exitCode{exitUsage, "request: --phase is plan or apply"}
 	}
 
 	// The job's earlier request (the plan phase) is chained to this one, proved by its poll token;
@@ -117,22 +204,26 @@ func cmdRequest(args []string, stdout io.Writer) error {
 	if aud == "" {
 		aud = base
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	token, err := ciToken(ctx, aud, *tokenEnv)
+	token, err := ciToken(ctx, aud, *tokenEnv, *f.tokenFile)
 	if err != nil {
-		return err
+		return rec, err
 	}
 	var created map[string]any
 	if err := call(ctx, http.MethodPost, base+"/api/v1/requests", token, body, &created); err != nil {
-		return err
+		return rec, err
 	}
-	rec := requestRecord{Broker: base, ID: str(created["id"]), PollToken: str(created["poll_token"])}
+	rec = requestRecord{Broker: base, ID: str(created["id"]), PollToken: str(created["poll_token"])}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
 	}
-	if err := writeRequestRecord(*out, rec); err != nil {
-		return err
+	if *out != "" {
+		if err := writeRequestRecord(*out, rec); err != nil {
+			return rec, err
+		}
+	}
+	if list, _ := created["reported_dropped"].([]any); len(list) > 0 {
+		dropped := toStrings(list)
+		fmt.Fprintf(stdout, "upds: not shown to the approver, because the value has not the shape the approval service takes: %s\n", strings.Join(dropped, ", "))
 	}
 	link := str(created["approve_url"])
 	perms, _ := created["permissions"].([]any)
@@ -144,19 +235,19 @@ func cmdRequest(args []string, stdout io.Writer) error {
 	doc, err := poll(ctx, rec, *wait, stdout)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		withdraw(rec)
-		return exitCode{exitDenied, "stopped waiting; the request was withdrawn"}
+		return rec, exitCode{exitDenied, "stopped waiting; the request was withdrawn"}
 	}
 	if err != nil {
-		return err
+		return rec, err
 	}
 	switch str(doc["status"]) {
 	case "granted":
 	case "denied":
-		return exitCode{exitDenied, "denied by " + str(doc["denied_by"])}
+		return rec, exitCode{exitDenied, "denied by " + str(doc["denied_by"])}
 	case "failed":
-		return exitCode{1, "approved, but the broker could not grant: " + str(doc["error"])}
+		return rec, exitCode{1, "approved, but the broker could not grant: " + str(doc["error"])}
 	default:
-		return exitCode{exitDenied, "request " + str(doc["status"])}
+		return rec, exitCode{exitDenied, "request " + str(doc["status"])}
 	}
 	granted, _ := doc["granted"].([]any)
 	fmt.Fprintf(stdout, "upds: granted %d permissions until %s\n", len(granted), str(doc["expires"]))
@@ -164,13 +255,13 @@ func cmdRequest(args []string, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "upds: %d permissions apply above the project and were not granted\n", len(ng))
 	}
 	if str(doc["platform"]) == "gcp" && *waitIAM > 0 && str(doc["project"]) != "" {
-		return waitInEffect(ctx, str(doc["project"]), toStrings(granted), *waitIAM, stdout)
+		return rec, waitInEffect(ctx, str(doc["project"]), toStrings(granted), *waitIAM, stdout)
 	}
 	if str(doc["platform"]) == "aws" {
 		// IAM changes reach every region within seconds; give them a moment.
 		time.Sleep(10 * time.Second)
 	}
-	return nil
+	return rec, nil
 }
 
 // announce makes the link easy to find in CI.
@@ -262,13 +353,11 @@ func cmdDone(args []string, stdout io.Writer) error {
 	if err := json.Unmarshal(raw, &rec); err != nil || rec.ID == "" {
 		return fmt.Errorf("%s is not an upds request record", *in)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	var doc map[string]any
-	if err := call(ctx, http.MethodPost, rec.Broker+"/api/v1/requests/"+rec.ID+"/done", rec.PollToken, nil, &doc); err != nil {
+	status, err := endRequest(rec)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "upds: request %s is %s\n", rec.ID, str(doc["status"]))
+	fmt.Fprintf(stdout, "upds: request %s is %s\n", rec.ID, status)
 	return nil
 }
 
@@ -278,7 +367,18 @@ func writeRequestRecord(path string, rec requestRecord) error {
 }
 
 // ciToken gets an OIDC ID token for the audience from the CI system.
-func ciToken(ctx context.Context, audience, env string) (string, error) {
+func ciToken(ctx context.Context, audience, env, file string) (string, error) {
+	if file != "" {
+		// A projected token is replaced from time to time, so it is read when it is needed.
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return "", fmt.Errorf("the runner's token: %w", err)
+		}
+		if v := strings.TrimSpace(string(b)); v != "" {
+			return v, nil
+		}
+		return "", fmt.Errorf("%s is empty: project a service account token with audience %s", file, audience)
+	}
 	if env != "" {
 		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
 			return v, nil
@@ -287,7 +387,7 @@ func ciToken(ctx context.Context, audience, env string) (string, error) {
 	}
 	reqURL, reqTok := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL"), os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 	if reqURL == "" || reqTok == "" {
-		return "", errors.New("no CI identity token: in GitHub Actions grant `permissions: id-token: write`; elsewhere pass --token-env")
+		return "", errors.New("no CI identity token: in GitHub Actions grant `permissions: id-token: write`; elsewhere pass --token-env or --token-file")
 	}
 	u, err := url.Parse(reqURL)
 	if err != nil {

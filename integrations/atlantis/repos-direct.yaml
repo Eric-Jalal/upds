@@ -1,0 +1,32 @@
+# Atlantis server-side repo config with upds, without the approval service.
+#
+# The Atlantis server grants to its apply identity itself. Between applies the apply identity
+# holds nothing, and during one it holds exactly the permissions of the plan. Nobody approves,
+# and the server holds the right to grant all the time. With the approval service (repos.yaml)
+# it holds nothing.
+#
+# plan:  the permission report is printed under the plan in the same pull request comment.
+# apply: the apply identity receives exactly the permissions of the plan for one hour, and loses
+#        them after the apply, whether it worked or not.
+#
+# Environment on the Atlantis server:
+#   GCP_PROJECT      project the stack deploys to
+#   APPLY_SA         e.g. apply@my-project.iam.gserviceaccount.com, holds no write access at rest
+#   GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=$APPLY_SA   so Terraform runs as the apply identity
+repos:
+  - id: /.*/
+    workflow: upds
+workflows:
+  upds:
+    plan:
+      steps:
+        - init
+        - plan
+        - run: terraform show -json $PLANFILE > $SHOWFILE
+        - run: upds permissions $SHOWFILE --title "Permissions for $PROJECT_NAME" --fail-closed
+    apply:
+      steps:
+        - run: upds grant $SHOWFILE --gcp-project $GCP_PROJECT --gcp-member serviceAccount:$APPLY_SA --ttl 1h --reason "$BASE_REPO_OWNER/$BASE_REPO_NAME#$PULL_NUM" -o $DIR/upds-grant.json
+        # Wait until the grant is in effect, apply, and remove the grant whatever the apply did.
+        # Atlantis runs no step after one that failed, so the three are one step.
+        - run: (upds wait $SHOWFILE --gcp-project $GCP_PROJECT --timeout 5m && terraform apply -input=false $PLANFILE); status=$?; upds revoke --record $DIR/upds-grant.json; exit $status
