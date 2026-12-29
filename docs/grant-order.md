@@ -102,7 +102,8 @@ A grantor carries an order out only when all of this holds. The reference code i
    not know, every name spelled exactly as in this document, and no name twice in one object in
    any spelling. A grantor must not carry out an order it only half understands, and two readers
    of the same signed bytes must not read two orders.
-3. `target` and `platform` are the grantor's own.
+3. `target` and `platform` are the grantor's own, and `issuer` is the approval service the
+   grantor asks. Two services that share a key must not reach each other's grantors.
 4. `issued` is not in the future, and now is not after `not_after`. Two clocks may differ by two
    minutes, at both ends. An order may wait for at most one hour.
 5. A grant has permissions, sorted, each once, at most 3,000. It names at least one approval,
@@ -218,5 +219,6 @@ broker would then write the grants itself, which is the opposite of what the lin
 
 ## State
 
-The format, its checks, the broker's side and their tests are in the repository. The broker's
-side is tested with a grantor made for the test. The grantor program is being built.
+The format, its checks, the broker's side and [the grantor](grantor.md) are in the repository,
+for AWS and Google Cloud. They are tested together, the real broker with the real grantor over
+HTTPS, against a stand-in for IAM. None of it has run against a real account yet.

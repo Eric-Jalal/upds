@@ -314,3 +314,32 @@ func TestCustomRoles(t *testing.T) {
 		t.Fatalf("%v %v", names, err)
 	}
 }
+
+// A grant whose id is given by the caller can be bound twice: the second try finds the binding
+// the first one made.
+func TestGrantWithAGivenIDIsSafeToRepeat(t *testing.T) {
+	f := newFake()
+	g := newClient(t, f)
+	req := request
+	req.ID = "o-0123456789abcdef01234567"
+	first, err := g.Grant(context.Background(), req)
+	if err != nil || first.ID != req.ID {
+		t.Fatalf("grant: %v %+v", err, first)
+	}
+	before := len(f.policy["bindings"].([]any))
+	again, err := g.Grant(context.Background(), req)
+	if err != nil {
+		t.Fatalf("the same grant again: %v", err)
+	}
+	if got := len(f.policy["bindings"].([]any)); got != before || !again.Expires.Equal(first.Expires) {
+		t.Errorf("the second try bound again: %d binding(s), was %d", got, before)
+	}
+	other := req
+	other.ID = "o-fedcba9876543210fedcba98"
+	if _, err := g.Grant(context.Background(), other); err == nil || !strings.Contains(err.Error(), "live grant") {
+		t.Errorf("another grant on the same role: %v", err)
+	}
+	if n, err := g.Revoke(context.Background(), again); err != nil || n != 1 {
+		t.Errorf("revoke by the second try's record: %d %v", n, err)
+	}
+}

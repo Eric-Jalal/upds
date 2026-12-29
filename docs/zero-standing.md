@@ -112,6 +112,7 @@ known to the broker by its public key (`grantor.keys`). The broker then holds no
 that target at all. It signs a [grant order](grant-order.md), and the grantor, which asks for its
 orders and lets nothing in from outside, writes the grant and answers with a signed receipt. One
 broker can serve many accounts this way without holding a right in any of them.
+[The grantor](grantor.md) says how to set one up.
 
 ## Setting it up (Google Cloud)
 

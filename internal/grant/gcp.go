@@ -73,12 +73,38 @@ func NewGCP(client *http.Client) *GCP {
 
 // GCPRequest is what to grant.
 type GCPRequest struct {
+	// ID names the grant. Empty: a new one is made. With an ID, granting twice is safe: a live
+	// binding that bears the ID is taken as this grant, already written.
+	ID          string
 	Project     string
 	Member      string
 	RoleID      string
 	Permissions []string
-	TTL         time.Duration
-	Reason      string
+	// TTL is how long the grant lasts from now. Expires, when set, takes its place: the moment
+	// the grant ends, as someone else fixed it.
+	TTL     time.Duration
+	Expires time.Time
+	Reason  string
+}
+
+// EndSkew is how far the clock of whoever fixed a grant's end may differ from this one.
+const EndSkew = 2 * time.Minute
+
+// endOf returns when a grant ends: now plus its length, or the moment that was fixed for it,
+// which is never moved later. A fixed end has to lie ahead, and no further than the longest
+// grant plus the difference two clocks may have.
+func endOf(now time.Time, ttl time.Duration, expires time.Time) (time.Time, error) {
+	if expires.IsZero() {
+		return now.Add(ttl), nil
+	}
+	end := expires.UTC().Truncate(time.Second)
+	switch {
+	case !end.After(now):
+		return time.Time{}, fmt.Errorf("the grant would end at %s, which has passed", end.Format(time.RFC3339))
+	case end.Sub(now) > MaxTTL+EndSkew:
+		return time.Time{}, fmt.Errorf("the grant would end at %s, more than %s from now", end.Format(time.RFC3339), MaxTTL)
+	}
+	return end, nil
 }
 
 // Validate checks the request without contacting Google.
@@ -90,7 +116,7 @@ func (r GCPRequest) Validate() error {
 		return fmt.Errorf("member %q: grants go to a service account or a workload identity principal only", r.Member)
 	case !roleIDPattern.MatchString(r.RoleID):
 		return fmt.Errorf("role id %q: 3-64 letters, digits, _ or .", r.RoleID)
-	case r.TTL <= 0 || r.TTL > MaxTTL:
+	case r.Expires.IsZero() && (r.TTL <= 0 || r.TTL > MaxTTL):
 		return fmt.Errorf("ttl %s: between 1s and %s", r.TTL, MaxTTL)
 	case len(r.Permissions) == 0:
 		return errors.New("no permissions to grant")
@@ -98,6 +124,8 @@ func (r GCPRequest) Validate() error {
 		return fmt.Errorf("%d permissions exceed the custom role limit of 3000", len(r.Permissions))
 	case len(r.Reason) > 200:
 		return errors.New("reason longer than 200 characters")
+	case r.ID != "" && !idPattern.MatchString(r.ID):
+		return fmt.Errorf("grant id %q: letters and digits, a dash, then hex digits", r.ID)
 	}
 	for _, p := range r.Permissions {
 		if !permPattern.MatchString(p) {
@@ -114,23 +142,37 @@ func (g *GCP) Grant(ctx context.Context, req GCPRequest) (*Record, error) {
 		return nil, err
 	}
 	now := g.Now().UTC().Truncate(time.Second)
+	end, err := endOf(now, req.TTL, req.Expires)
+	if err != nil {
+		return nil, err
+	}
 	projectLevel, notGranted := SplitProjectLevel(req.Permissions)
 	if len(projectLevel) == 0 {
 		return nil, errors.New("every permission applies at organization, folder or billing level: a project grant cannot hold them")
 	}
-	rec := &Record{ID: newID(), Platform: "gcp", Project: req.Project, Member: req.Member,
+	id := req.ID
+	if id == "" {
+		id = newID()
+	}
+	rec := &Record{ID: id, Platform: "gcp", Project: req.Project, Member: req.Member,
 		Role: "projects/" + req.Project + "/roles/" + req.RoleID, Permissions: sorted(projectLevel), NotGranted: sorted(notGranted),
-		Created: now, Expires: now.Add(req.TTL), Reason: req.Reason}
+		Created: now, Expires: end, Reason: req.Reason}
 	// The role holds one grant's permissions at a time: refuse while another grant is live.
-	if live, err := g.liveGrant(ctx, req.Project, rec.Role, now); err != nil {
+	live, until, err := g.liveGrant(ctx, req.Project, rec.Role, now)
+	switch {
+	case err != nil:
 		return nil, err
-	} else if live != "" {
-		return nil, fmt.Errorf("role %s is in use by a live grant (%s); revoke it or wait for it to expire", rec.Role, live)
+	case live != "" && req.ID != "" && live == id:
+		// The same grant, written before: a second try after a lost answer finds its work done.
+		rec.Expires = until
+		return rec, nil
+	case live != "":
+		return nil, fmt.Errorf("role %s is in use by a live grant (%s until %s); revoke it or wait for it to expire", rec.Role, live, until.Format(time.RFC3339))
 	}
 	if err := g.putRole(ctx, req.Project, req.RoleID, rec.Permissions); err != nil {
 		return nil, err
 	}
-	err := g.editPolicy(ctx, req.Project, func(p map[string]any) bool {
+	err = g.editPolicy(ctx, req.Project, func(p map[string]any) bool {
 		bindings := dropExpired(p["bindings"], rec.Role, now)
 		p["bindings"] = append(bindings, map[string]any{
 			"role":    rec.Role,
@@ -149,12 +191,12 @@ func (g *GCP) Grant(ctx context.Context, req GCPRequest) (*Record, error) {
 	return rec, nil
 }
 
-// liveGrant returns the title of an unexpired upds binding of the role, or "".
-func (g *GCP) liveGrant(ctx context.Context, project, role string, now time.Time) (string, error) {
+// liveGrant returns the id and the end of an unexpired upds binding of the role, or "".
+func (g *GCP) liveGrant(ctx context.Context, project, role string, now time.Time) (string, time.Time, error) {
 	var policy map[string]any
 	if _, err := g.call(ctx, http.MethodPost, g.CRMBase+"projects/"+project+":getIamPolicy",
 		map[string]any{"options": map[string]any{"requestedPolicyVersion": 3}}, &policy); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	bindings, _ := policy["bindings"].([]any)
 	for _, b := range bindings {
@@ -166,10 +208,10 @@ func (g *GCP) liveGrant(ctx context.Context, project, role string, now time.Time
 		title, _ := cond["title"].(string)
 		expr, _ := cond["expression"].(string)
 		if expires, ok := expiryOf(expr); ok && strings.HasPrefix(title, titlePrefix) && expires.After(now) {
-			return strings.TrimPrefix(title, titlePrefix) + " until " + expires.Format(time.RFC3339), nil
+			return strings.TrimPrefix(title, titlePrefix), expires, nil
 		}
 	}
-	return "", nil
+	return "", time.Time{}, nil
 }
 
 // dropExpired removes upds bindings of the role whose expiry has passed, so grants from runs
