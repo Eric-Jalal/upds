@@ -97,6 +97,16 @@ gcp:
   role_id: upds_prod
 ```
 
+On Kubernetes, where the grantor runs as a pod in the cluster it grants in
+([Kubernetes](kubernetes.md), [the manifests](../deploy/kubernetes-grantor)):
+
+```yaml
+platform: kubernetes
+kubernetes:
+  subject: "User:ci:{run_id}"     # who a grant goes to
+  namespaces: [shop]              # where it may grant
+```
+
 `upds-grantor check --config /etc/upds/grantor.yaml` reads all of it and says what this grantor
 would do, without touching the platform.
 
@@ -106,6 +116,7 @@ would do, without touching the platform.
 |---|---|
 | AWS | `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the one deploy role. [deploy/aws-target](../deploy/aws-target) gives exactly that to the role named in `grantor_role_arn`, and puts the deploy role under a permissions boundary the grantor cannot change |
 | Google Cloud | Role Administrator, and Project IAM Admin limited by a condition to the grant roles, as [deploy/gcp-cloud-run](../deploy/gcp-cloud-run) gives the broker today |
+| Kubernetes | create, get, list and delete on roles and rolebindings in the namespaces it grants in, with `escalate` and `bind` on roles. [deploy/kubernetes-grantor](../deploy/kubernetes-grantor) gives exactly that, under admission policies that limit what it may write |
 
 **6. Run it**: `upds-grantor run --config /etc/upds/grantor.yaml`. It needs to reach the broker
 over HTTPS, and nothing needs to reach it. It writes one line of JSON per event to standard
@@ -115,7 +126,7 @@ error.
 
 | It trusts | For |
 |---|---|
-| its own configuration | where a grant goes: one role, or one member of one project. No order can change that |
+| its own configuration | where a grant goes: one role, one member of one project, or one kind of subject in named namespaces. No order can change that |
 | the broker's key | that an order was approved. It still holds the order to its own rules and to its configuration |
 | its state directory | what it carried out already. Keep it on storage that outlives a restart, readable by the grantor only |
 | the platform's ceiling | what a grant may hold at most. The grantor writes what an approved order says, and the permissions boundary or organization policy above it decides what of that can ever take effect |
@@ -128,7 +139,18 @@ is.
 * One grantor serves one target. Several targets in one account run several grantors, or one
   process each.
 * A grantor that is down delays grants, and the broker fails a request after 45 seconds without
-  an answer. It does not make anything less safe: grants end by themselves.
-* Kubernetes is not a platform of the grantor yet.
-* It has been tested against stand-ins for IAM and, end to end, against the real broker over
-  HTTPS. It has not run against a real account.
+  an answer. On AWS and Google Cloud it does not make anything less safe: grants end by
+  themselves there.
+* On Kubernetes a grant's end depends on the grantor running, because a binding has no end of
+  its own there. The grantor removes a grant at its end, tries a removal that failed again in
+  every round, never gives up a grant that may still be in the cluster, and finds its grants by
+  their name and label in the cluster when its own record is lost, at their end and when their
+  end is ordered. A grantor that stays down leaves an ended grant in place until it is back.
+* A grant is written whole or not at all. Where a platform refuses part of it, what was written
+  before is taken back.
+* A slot is a place for a grant on AWS and Google Cloud, where the grants of a target share one
+  role or one project. On Kubernetes every grant has objects of its own, so the grantor does not
+  hold an order to its slot. The target's `slots` in the approval service still limits how many
+  grants the target holds at once, on every platform.
+* It has been tested against stand-ins for the three platforms and, end to end on each of them,
+  with the real broker over HTTPS. It has not run against a real account or cluster.

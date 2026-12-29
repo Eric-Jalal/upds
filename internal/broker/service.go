@@ -15,6 +15,7 @@ import (
 
 	"github.com/Eric-Jalal/upds/internal/derive"
 	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/oidc"
 	"github.com/Eric-Jalal/upds/internal/plan"
@@ -390,6 +391,16 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 		r.Grantee = "role/" + t.AWS.Role
 		if err := (grant.AWSRequest{Role: t.AWS.Role, PolicyName: t.AWS.PolicyName, Actions: r.Permissions,
 			TTL: time.Duration(r.TTL) * time.Second}).Validate(); err != nil {
+			return refuse(422, "%v", err)
+		}
+	case "kubernetes":
+		subject, err := t.Kubernetes.SubjectFor(r.Run)
+		if err != nil {
+			return refuse(422, "%v", err)
+		}
+		r.Grantee = subject
+		// Every permission has to be one that roles can be written for.
+		if _, err := kube.Roles(r.Permissions); err != nil {
 			return refuse(422, "%v", err)
 		}
 	}

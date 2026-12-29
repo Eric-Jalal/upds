@@ -93,18 +93,105 @@ namespace. The report says so: `core/secrets:get@shop` is listed as reading secr
 | reading Secrets | secret material |
 | creating or patching workloads | marked in the manifests: a pod can mount any Secret of its namespace and run as any of its service accounts |
 
+## A target in a cluster
+
+A target on Kubernetes names who a grant goes to, and the grantor of its cluster:
+
+```yaml
+# the approval service's policy
+targets:
+  - name: prod
+    platform: kubernetes
+    kubernetes:
+      subject: "User:ci:{run_id}"        # User:<name>, Group:<name> or ServiceAccount:<namespace>:<name>
+    claims: {repository: acme/infra, run_id: "*"}
+    ceiling:
+      allow: ["*/*:*@shop"]              # everything in the namespace shop, and in no other
+      deny: ["core/secrets:get", "core/secrets:list", "core/secrets:watch"]   # in every place
+    grantor:
+      keys: ["ed25519:…"]
+```
+
+The approval service writes nothing into a cluster itself, so such a target needs a grantor. A
+claim in the subject, such as the run's id, makes the grant go to one run.
+
+### A ceiling's patterns
+
+A ceiling is written in the words of a permission, and each part of a pattern is held against the
+same part of the permission. A `*` stands for any run of characters inside its own part and never
+reaches into the next one.
+
+| Pattern | What it speaks of |
+|---|---|
+| `*/*:*@shop` | everything in the namespace `shop`. Not `shop-admin` |
+| `*/*:*@shop-*` | everything in the namespaces whose names start with `shop-` |
+| `apps/deployments:*@shop` | every verb on Deployments in `shop`, whatever the name |
+| `core/secrets:get` | reading a Secret, in every namespace and across the cluster |
+| `core/secrets:get@shop#token` | reading the Secret `token` in `shop` |
+| `core/pods/*:*` | every subresource of Pods, such as `pods/exec` |
+
+A pattern with no namespace speaks of every place. One with no name speaks of every name. The
+resource follows RBAC's own rules: `pods` is not `pods/exec`, `pods/*` is every subresource of
+pods, `*/scale` is that subresource of every resource, and `*` alone is every resource with every
+subresource.
+
+The two lists are read differently, each in the safe direction:
+
+* An **allow** pattern has to hold all that the permission gives. A permission for every Secret
+  of a namespace is not inside a pattern that names one Secret, and a permission across the
+  cluster is not inside a pattern for one namespace.
+* A **deny** pattern refuses a permission that gives any of what the pattern names. A permission
+  for every Secret of `shop` is refused by `deny: ["core/secrets:get@shop#token"]`, because it
+  gives that one too.
+
+[The grantor](grantor.md) runs in the cluster, as a pod. For an approved order it writes a Role
+and a RoleBinding in each namespace the order names, all under one name for the grant, labelled
+as its own and with the grant's end in an annotation. The role is written before its binding, and
+removed after it. If the cluster refuses one of the objects, what was written before is taken
+back at once, so that a grant is never half given. Where that cannot be done either, the receipt
+says so and every round tries again until it is gone.
+
+```yaml
+# the grantor's configuration, in the cluster
+platform: kubernetes
+kubernetes:
+  subject: "User:ci:{run_id}"            # the only kind of subject it binds to
+  namespaces: [shop]                     # the only namespaces it grants in
+```
+
+The grantor refuses an order for another subject, for another namespace, for the whole cluster
+(unless `cluster: true`), and for a write on roles and bindings or for acting as someone else
+(unless `allow` names the kind). It reads no kubeconfig: it reaches the API server as the service
+account of its pod.
+
 ## The four parts on Kubernetes
 
 | Part | On Kubernetes | State |
 |---|---|---|
-| Empty deploy identity | the run's own identity where the cluster can see it, or a service account made for the run | designed |
-| Ceiling | an admission policy on what the grantor may write: which namespaces, never roles or bindings, never wildcards | designed |
-| Grantor | `upds-grantor` in the cluster: it fetches signed orders and needs no way in from outside | the grantor is built for AWS and Google Cloud. Kubernetes as its third platform is designed |
-| Grant | the roles above, bound to the run. Kubernetes has no expiry on a binding, so the grantor removes it at the grant's end | the roles are built. Writing them into a cluster is designed |
+| Empty deploy identity | the run's own identity where the cluster can see it, or a service account made for the run | the cluster's own setup |
+| Ceiling | admission policies on what the grantor may write: only the roles of a grant, no wildcard, no rule for roles and bindings, bindings only to the pipeline's identities | written ([deploy/kubernetes-grantor](../deploy/kubernetes-grantor)). Not applied to a cluster |
+| Grantor | `upds-grantor` in the cluster: it fetches signed orders and needs no way in from outside | built |
+| Grant | a Role and a RoleBinding per namespace, bound to the run. Kubernetes has no expiry on a binding, so the grantor removes them at the grant's end | built |
+
+On Kubernetes a grant's end depends on the grantor running. A grantor that is down at that moment
+removes the grant when it is back. It finds the grants in two ways: in its own record, and in the
+cluster itself, where every object it wrote is named after its grant and carries its label and
+the grant's end. So a grant ends also after the grantor's state was lost, at its end and when its
+end is ordered. A removal that fails is tried again in every round,
+and a grant is never given up while it may still be in the cluster. An order to end a grant early
+waits an hour for the grantor. A grantor that was away for longer removes the grant at its own
+end.
+
+Where the cluster knows a pipeline run by its own token, a binding to a run that is over gives
+nothing to anyone, because nothing can be that run again.
 
 ## State
 
-Built and tested: the placed permissions, the roles, the classes above, for the resource types
-that have a manifest: `kubernetes_secret_v1` with its unversioned name `kubernetes_secret`, and
-`kubernetes_deployment_v1`. Nothing has been sent to a cluster. The plan the tests use was written by
-hand in the shape `terraform show -json` prints.
+Built and tested: the placed permissions, the roles, the classes above, the target in the
+approval service, and the grantor's Kubernetes platform. The approval service and the grantor are
+tested together over HTTPS, against a stand-in for the API server that keeps roles and bindings.
+Resource types with a manifest: `kubernetes_secret_v1` with its unversioned name
+`kubernetes_secret`, and `kubernetes_deployment_v1`.
+
+Nothing has been sent to a real cluster. The plan the tests use was written by hand in the shape
+`terraform show -json` prints. The admission policies have not been read by an API server.

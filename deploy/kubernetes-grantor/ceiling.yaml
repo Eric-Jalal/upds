@@ -1,0 +1,104 @@
+# The ceiling above the grantor: admission policies on what the grantor's service account may
+# write. The grantor holds escalate and bind, so without this it could write any role in its
+# namespaces and bind it to anyone. With it, a grantor that was taken over can still write only
+# the roles of a grant, with no wildcard and no right to change who may do what, and bind them
+# only to the pipeline's identities.
+#
+# The API server enforces it, and the grantor has no right to change it. Apply it before
+# grantor.yaml, as a cluster administrator. It makes the namespace the grantor lives in, so that
+# nothing in grantor.yaml can come before its ceiling.
+#
+# Needs Kubernetes 1.30 or later (ValidatingAdmissionPolicy is stable there).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: upds-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: upds-grantor-ceiling
+  namespace: upds-system
+data:
+  # A grant may be bound only to subjects whose name starts with this: the kind, a colon, and
+  # the start of the name. For a service account: ServiceAccount:<namespace>:<name>.
+  subjectPrefix: "User:ci:"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: upds-grantor-roles
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["roles"]
+  matchConditions:
+    - name: written-by-the-grantor
+      expression: 'request.userInfo.username == "system:serviceaccount:upds-system:upds-grantor"'
+  validations:
+    - expression: "object.metadata.name.startsWith('upds-o-')"
+      message: "the grantor writes only the roles of a grant, named upds-o-..."
+    - expression: "has(object.metadata.labels) && 'app.kubernetes.io/managed-by' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/managed-by'] == 'upds-grantor'"
+      message: "a grant's role says whose it is"
+    # No * anywhere, also not inside a name: RBAC reads "*/token" as that subresource of every
+    # resource.
+    - expression: "!has(object.rules) || object.rules.all(r, !r.verbs.exists(v, v.contains('*')) && (!has(r.apiGroups) || !r.apiGroups.exists(g, g.contains('*'))) && (!has(r.resources) || !r.resources.exists(x, x.contains('*'))))"
+      message: "a grant holds no wildcard: its verbs, groups and resources are named in full"
+    - expression: "!has(object.rules) || object.rules.all(r, !has(r.apiGroups) || !('rbac.authorization.k8s.io' in r.apiGroups))"
+      message: "a grant does not reach roles and bindings: they decide who may do what"
+    - expression: "!has(object.rules) || object.rules.all(r, !('impersonate' in r.verbs) && (!has(r.resources) || !('serviceaccounts/token' in r.resources)))"
+      message: "a grant does not let its holder act as someone else"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: upds-grantor-roles
+spec:
+  policyName: upds-grantor-roles
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: upds-grantor-bindings
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["rolebindings"]
+  matchConditions:
+    - name: written-by-the-grantor
+      expression: 'request.userInfo.username == "system:serviceaccount:upds-system:upds-grantor"'
+  validations:
+    - expression: "object.metadata.name.startsWith('upds-o-')"
+      message: "the grantor writes only the bindings of a grant, named upds-o-..."
+    - expression: "has(object.metadata.labels) && 'app.kubernetes.io/managed-by' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/managed-by'] == 'upds-grantor'"
+      message: "a grant's binding says whose it is"
+    # A binding gives the role of its own grant and nothing else: never a role that was there
+    # before, and never a ClusterRole.
+    - expression: "object.roleRef.kind == 'Role' && object.roleRef.name == object.metadata.name"
+      message: "a grant's binding gives the role of the same grant, and no other role"
+    - expression: "has(object.subjects) && size(object.subjects) > 0 && object.subjects.all(s, (s.kind == 'ServiceAccount' ? 'ServiceAccount:' + s.namespace + ':' + s.name : s.kind + ':' + s.name).startsWith(params.data.subjectPrefix))"
+      message: "a grant goes to the pipeline's identities only"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: upds-grantor-bindings
+spec:
+  policyName: upds-grantor-bindings
+  validationActions: [Deny]
+  paramRef:
+    name: upds-grantor-ceiling
+    namespace: upds-system
+    parameterNotFoundAction: Deny

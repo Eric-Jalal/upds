@@ -231,6 +231,8 @@ func OrderFor(issuer string, t *Target, r *Request, issued time.Time, wait time.
 		rec.Project, rec.Member, rec.Role = t.GCP.Project, r.Grantee, t.GCP.SlotRole(r.Slot)
 	case "aws":
 		rec.Role, rec.PolicyName = t.AWS.Role, t.AWS.SlotPolicy(r.Slot)
+	case "kubernetes":
+		rec.Member = r.Grantee
 	}
 	o.Grantee = orderGrantee(t.Platform, rec.Role, rec.Member)
 	for _, a := range r.Approvals {
@@ -244,9 +246,10 @@ func OrderFor(issuer string, t *Target, r *Request, issued time.Time, wait time.
 }
 
 // Revoke implements Granter. A grant written by a grantor is ended by an order to end. The
-// broker does not wait for it: the grant ends by itself, and the grantor's receipt is recorded
-// when it comes. The order names the grant by its id alone: the grantor removes what it wrote
-// for that id, wherever that was.
+// broker does not wait for it, and the grantor's receipt is recorded when it comes. A grant
+// whose order to end never arrives still ends: by itself on AWS and Google Cloud, and on
+// Kubernetes because the grantor removes it when its time is up. The order names the grant by
+// its id alone: the grantor removes what it wrote for that id, wherever that was.
 func (g *OrderGranter) Revoke(ctx context.Context, rec *grant.Record) error {
 	if rec.Grantor == "" {
 		if g.Cloud == nil {

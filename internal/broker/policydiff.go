@@ -221,11 +221,15 @@ func orAnything(patterns []string) string {
 
 // where says where a target's grants go.
 func where(t *Target) string {
+	// By the target's platform, and not by which block is there: a block left over from another
+	// platform must not hide a change of where grants go.
 	switch {
-	case t.GCP != nil:
+	case t.Platform == "gcp" && t.GCP != nil:
 		return fmt.Sprintf("%s in project %s (role %s)", t.GCP.Member, t.GCP.Project, t.GCP.RoleID)
-	case t.AWS != nil:
+	case t.Platform == "aws" && t.AWS != nil:
 		return fmt.Sprintf("AWS role %s (policy %s)", t.AWS.Role, t.AWS.PolicyName)
+	case t.Platform == "kubernetes" && t.Kubernetes != nil:
+		return fmt.Sprintf("Kubernetes subject %s", t.Kubernetes.Subject)
 	}
 	return t.Platform
 }

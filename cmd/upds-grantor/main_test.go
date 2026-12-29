@@ -68,6 +68,29 @@ func TestKeyAndCheck(t *testing.T) {
 		t.Error("check printed the private key")
 	}
 
+	// On Kubernetes it says where it grants: in which namespaces, and whether across the cluster.
+	for places, want := range map[string]string{
+		"  namespaces: [shop, billing]\n":         "grants to User:ci:{run_id} and to nothing else, in the namespaces shop, billing\n",
+		"  namespaces: [shop]\n  cluster: true\n": "grants to User:ci:{run_id} and to nothing else, in the namespaces shop, and across the cluster\n",
+		"  cluster: true\n":                       "grants to User:ci:{run_id} and to nothing else, across the cluster\n",
+	} {
+		kube := "broker: https://approve.example.com\nbroker_keys: [\"" + order.FormatPublic(brokerPub) + "\"]\n" +
+			"target: prod\nplatform: kubernetes\nkubernetes:\n  subject: \"User:ci:{run_id}\"\n" + places + "key_file: " + keyFile + "\nstate: " + filepath.Join(dir, "state") + "\n"
+		if err := os.WriteFile(config, []byte(kube), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := check([]string{"--config", config}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "never grants a write on roles or bindings") {
+			t.Errorf("check does not say %q:\n%s", want, out.String())
+		}
+	}
+	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// A key file that others can read is refused, and so is a key that cannot be read. Neither
 	// error repeats the key.
 	if err := os.Chmod(keyFile, 0o644); err != nil {
