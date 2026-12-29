@@ -122,6 +122,11 @@ func (f *figures) derive() {
 	set("scale_hours_today", float64(targets)*hours, "targets × hours in a month")
 	set("scale_hours_upds", float64(drawn)*grant/60, "runs in the model × grant length")
 	set("scale_share_percent", math.Round(float64(drawn)*grant/60/(float64(targets)*hours)*10000)/100, "the two sums divided")
+
+	// What a central approver team would see, from a published figure.
+	perWeek := f.facts["mercari_applies_per_day"].Value * 5 / f.facts["central_approvers"].Value
+	set("central_prompts_per_week", perWeek, "applies a day × 5 working days ÷ approvers")
+	set("central_prompts_factor", math.Floor(perWeek/f.facts["google_reviews_per_week"].Value), "prompts a week ÷ the median number of reviews a week, rounded down")
 }
 
 func readJSON(file string, into any) error {

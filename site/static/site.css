@@ -165,6 +165,14 @@ svg .s-grant { stroke: var(--grant); }
 .path li span { display: block; margin-top: 0.35rem; color: var(--ink-2); font-size: 0.8125rem; }
 .path li.is-grant b { color: var(--grant); }
 
+/* Steps that build on each other: each one starts further in. */
+.ladder { list-style: none; margin: 2rem 0 0; padding: 0; counter-reset: rung; border-top: 1.5px solid var(--ink); }
+.ladder li { counter-increment: rung; position: relative; padding: 0.9rem 0 0.9rem 2.2rem; border-bottom: 1px solid var(--rule); margin-left: calc((var(--rung, 0)) * 1.6rem); }
+.ladder li:nth-child(1) { --rung: 0; } .ladder li:nth-child(2) { --rung: 1; } .ladder li:nth-child(3) { --rung: 2; } .ladder li:nth-child(4) { --rung: 3; } .ladder li:nth-child(5) { --rung: 4; }
+.ladder li::before { content: counter(rung); position: absolute; left: 0; top: 1rem; font: 600 0.75rem/1.6 var(--mono); color: var(--ink-2); }
+.ladder li span { display: block; margin-top: 0.3rem; font-size: 0.8125rem; color: var(--grant); }
+.ladder li:last-child { border-bottom: 1.5px solid var(--ink); }
+
 /* Terms and what they mean, set as a ruled list. */
 .terms { margin: 2rem 0 0; border-top: 1.5px solid var(--ink); }
 .terms dt { font-weight: 700; padding-top: 0.9rem; }
@@ -227,6 +235,7 @@ col.c-action { width: 7%; } col.c-call { width: 29%; } col.c-perm { width: 26%; 
   .sheet > .wide, .sheet > .hero, .sheet > .noted { grid-column: text; }
   .sheet > .noted { display: block; }
   .anatomy { display: block; }
+  .ladder li { margin-left: 0; }
   .anatomy > pre { border-bottom: 0; padding-bottom: 0.4rem; }
   .anatomy > p { padding-top: 0.4rem; }
   .anatomy > :nth-last-child(2) { border-bottom: 0; }

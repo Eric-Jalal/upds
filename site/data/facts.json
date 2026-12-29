@@ -169,5 +169,34 @@
     "value": 12,
     "source": "permissions of the generated Google catalog that Google's table marks as not supported in custom roles",
     "read": "2026-12-22"
+  },
+  "mercari_applies_per_day": {
+    "value": 300,
+    "source": "Mercari Engineering, 'Introducing Platform Infra Team at Mercari', 21 January 2022: 'executes 300+ terraform-apply jobs a day'",
+    "read": "2026-12-29"
+  },
+  "mercari_states": {
+    "value": 1000,
+    "source": "Mercari Engineering, 'Introducing Platform Infra Team at Mercari', 21 January 2022: 'manages 1000+ terraform states'",
+    "read": "2026-12-29"
+  },
+  "slack_states": {
+    "value": 1400,
+    "source": "Slack Engineering, 'How We Use Terraform At Slack', 25 October 2022: 'close to 1,400 Terraform state files'",
+    "read": "2026-12-29"
+  },
+  "google_reviews_per_week": {
+    "value": 4,
+    "source": "Sadowski et al., 'Modern Code Review: A Case Study at Google', ICSE-SEIP 2018: 'the median for changes reviewed by developers per week is 4'",
+    "read": "2026-12-29"
+  },
+  "dora_low_performer_factor": {
+    "value": 2.6,
+    "source": "Accelerate State of DevOps 2019 (DORA): with a formal external approval, respondents 'were 2.6 times more likely to be low performers'",
+    "read": "2026-12-29"
+  },
+  "central_approvers": {
+    "value": 10,
+    "source": "an assumption made for the arithmetic, not a measurement"
   }
 }
