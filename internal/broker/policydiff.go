@@ -143,6 +143,7 @@ func targetNotes(n *notes, o, t *Target) {
 	if removed := minus(o.Extra, t.Extra); len(removed) > 0 {
 		n.add(false, "%s: grants no longer carry %s", name, strings.Join(removed, ", "))
 	}
+	ceilingNotes(n, name, o.Ceiling, t.Ceiling)
 	listNotes(n, name+": approvers", o.Approvers, t.Approvers)
 	if t.Approvals != o.Approvals {
 		n.add(t.Approvals < o.Approvals, "%s: approvals %d → %d", name, o.Approvals, t.Approvals)
@@ -173,6 +174,48 @@ func targetNotes(n *notes, o, t *Target) {
 	if t.Slots != o.Slots {
 		n.add(false, "%s: slots %d → %d", name, o.Slots, t.Slots)
 	}
+}
+
+// ceilingNotes describes a change to a target's ceiling. Whatever lets more through loosens the
+// policy: taking the ceiling away, a new allow pattern, a deny pattern gone, and the first allow
+// list being dropped. Whatever lets less through does not.
+func ceilingNotes(n *notes, name string, old, next *Ceiling) {
+	switch {
+	case old == nil && next == nil:
+		return
+	case next == nil:
+		n.add(true, "%s: the ceiling is removed: anything a plan needs can be asked for", name)
+		return
+	case old == nil:
+		n.add(false, "%s: a ceiling is set (allow: %s, deny: %s)", name, orAnything(next.Allow), orNone(strings.Join(next.Deny, ", ")))
+		return
+	}
+	switch {
+	case len(old.Allow) > 0 && len(next.Allow) == 0:
+		n.add(true, "%s: the ceiling no longer has an allow list: everything not denied can be asked for", name)
+	case len(old.Allow) == 0 && len(next.Allow) > 0:
+		n.add(false, "%s: the ceiling allows only %s now", name, strings.Join(next.Allow, ", "))
+	default:
+		if added := minus(next.Allow, old.Allow); len(added) > 0 {
+			n.add(true, "%s: the ceiling also allows %s", name, strings.Join(added, ", "))
+		}
+		if removed := minus(old.Allow, next.Allow); len(removed) > 0 {
+			n.add(false, "%s: the ceiling no longer allows %s", name, strings.Join(removed, ", "))
+		}
+	}
+	if removed := minus(old.Deny, next.Deny); len(removed) > 0 {
+		n.add(true, "%s: the ceiling no longer denies %s", name, strings.Join(removed, ", "))
+	}
+	if added := minus(next.Deny, old.Deny); len(added) > 0 {
+		n.add(false, "%s: the ceiling also denies %s", name, strings.Join(added, ", "))
+	}
+}
+
+func orAnything(patterns []string) string {
+	if len(patterns) == 0 {
+		return "anything"
+	}
+	return strings.Join(patterns, ", ")
 }
 
 // where says where a target's grants go.

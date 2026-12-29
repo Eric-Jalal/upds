@@ -167,6 +167,9 @@ type Target struct {
 	MaxTTL Duration `yaml:"max_ttl"`
 	// Extra permissions every grant of this target carries, such as state backend access.
 	Extra []string `yaml:"extra"`
+	// Ceiling is the most this target may ever be granted. A request that reaches beyond it is
+	// refused before anyone is asked. Without one, anything a plan needs can be asked for.
+	Ceiling *Ceiling `yaml:"ceiling"`
 	// Approvers who may approve this target; empty means everyone configured.
 	Approvers []string `yaml:"approvers"`
 	// Approvals needed, and needed when the plan asks for a permission that can widen access or
@@ -237,6 +240,9 @@ func ParseConfig(raw []byte) (*Config, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
+	}
+	if name, found := nullCeiling(raw); found {
+		return nil, fmt.Errorf("config: target %s: %w", name, errEmptyCeiling)
 	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
@@ -313,6 +319,9 @@ func ParsePolicy(raw []byte) (*Policy, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&p); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
+	}
+	if name, found := nullCeiling(raw); found {
+		return nil, fmt.Errorf("policy: target %s: %w", name, errEmptyCeiling)
 	}
 	if err := p.check(true); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
@@ -509,6 +518,12 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 	if err := checkClaims(t.Claims); err != nil {
 		return fmt.Errorf("claims: %w", err)
 	}
+	if err := t.Ceiling.check(t.Platform); err != nil {
+		return err
+	}
+	if out := t.Ceiling.Outside(t.Platform, t.Extra); len(out) > 0 {
+		return fmt.Errorf("extra: %s is outside the target's own ceiling", listSome(out, 3))
+	}
 	if t.TTL == 0 {
 		t.TTL = Duration(DefaultTTL)
 	}
@@ -612,7 +627,8 @@ func (t *Target) Digest() string {
 		DenyRisky, FailClosed bool
 		Tool                  string
 		RequireLock           bool
-	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock})
+		Ceiling               *Ceiling `json:",omitempty"`
+	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling.sorted()})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

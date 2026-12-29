@@ -34,6 +34,11 @@ targets:
     max_ttl: 1h
     # The state bucket is read and written by every apply.
     extra: [storage.objects.get, storage.objects.create, storage.objects.delete, storage.objects.list]
+    # The most this target may ever be granted. A plan that needs more is refused before anyone
+    # is asked. A * stands for any run of characters.
+    # ceiling:
+    #   allow: ["compute.*", "storage.*", "pubsub.*", "run.*", "iam.serviceAccounts.actAs"]
+    #   deny: ["*.setIamPolicy", "iam.roles.*"]
     approvals: 1
     approvals_risky: 2       # a plan that edits IAM or acts as another identity needs two people
     distinct_approver: true  # whoever started the run cannot approve it
