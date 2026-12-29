@@ -1,0 +1,160 @@
+{{define "content"}}
+<section class="hero">
+  <p class="label">One run, minute by minute</p>
+  <h1>From the plan to the end of the grant.</h1>
+  <p class="lede">This page follows one deployment. The change is the example in the repository:
+  {{n "example_resources"}} resources on Google Cloud. Every table and every API call below is produced
+  by the tool itself when this site is built.</p>
+</section>
+
+<figure class="fig wide">
+  <div class="scroll">{{figRun}}</div>
+  <figcaption><b>FIG. 3</b>Who does what, and what the deploy identity holds while they do it. The minutes
+  are an example. The order is fixed, the grant is {{n "example_needed"}} permissions, and a grant that is
+  never ended stops by itself after {{n "default_grant_minutes"}} minutes.</figcaption>
+</figure>
+
+<p class="at">Before the run</p>
+<h2>The provider has declared what it does</h2>
+<div class="noted">
+  <p>The plan says a Cloud Run service will be created. It does not say that Google will check, inside
+  that one call, whether the deployer may act as the service's identity and may pull its image. The
+  declaration does. These are the operations it lists for the service in this plan.</p>
+  <aside class="note"><b>Where it comes from</b>This declaration was generated from the source of
+  <code>hashicorp/google</code> v8.12.0 and refined by hand. A declaration that a provider ships with its
+  own release takes its place.</aside>
+</div>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="c-action"><col class="c-call"><col class="c-perm"><col></colgroup>
+  <thead><tr><th>Action</th><th>API call</th><th>Permission</th><th>Why</th></tr></thead>
+  <tbody>
+  {{- range chain "google_cloud_run_v2_service.api"}}
+  <tr><td>{{.Action}}</td><td><code>{{id .Call}}</code></td><td>{{range .Permissions}}<code>{{id .}}</code>{{end}}{{if eq .Condition "met"}}<br><span class="is-cond">only for this configuration</span>{{end}}</td><td>{{.Purpose}}</td></tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+
+<p class="at">Minute 0</p>
+<h2>The plan gets its reads, and only reads</h2>
+<div class="noted">
+  <p><code>terraform plan</code> reads every resource it manages, so it needs read access first. The run
+  asks for the reads of the resource types in the configuration: {{n "example_plan_reads"}} permissions
+  here. None of them changes anything and none reads a secret's value, so the target's policy lets
+  them through without a person. Reading a secret's value would wait for one.</p>
+  <aside class="note"><b>Why the plan is the less trusted step</b>A plan runs code from the pull request:
+  providers, modules, external data sources. So the plan never gets a permission that writes, and it runs
+  under a different identity than the apply.</aside>
+</div>
+<pre class="tape">terraform init -backend=false
+<b># reads only, granted at once</b>
+upds request --phase plan
+terraform plan -out tf.plan
+terraform show -json tf.plan > plan.json</pre>
+
+<p class="at">Minute 2</p>
+<h2>The run asks for what the plan needs</h2>
+<div class="noted">
+  <p>The pipeline sends two things: the plan, and the identity token its CI system signed for this run.
+  The approval service checks the token against the target's rules, such as the repository, the branch
+  and the workflow file. Then it derives the permission list itself from the plan, with its own copy of
+  the declarations.</p>
+  <aside class="note"><b>The pipeline cannot choose</b>The service never takes a permission list from the
+  pipeline. Code that got into the pipeline can ask. It cannot decide what is asked for.</aside>
+</div>
+<pre class="tape"><b># prints the approval link and waits for the decision</b>
+upds request plan.json --plan-file tf.plan</pre>
+<p>This is the list it derives for the example: {{n "example_needed"}} permissions in
+{{len groups}} services.</p>
+<dl class="perms wide">
+  {{- range groups}}
+  <dt>{{.Service}}<b>{{len .Perms}}</b></dt>
+  <dd>{{range $i, $p := .Perms}}{{if $i}}, {{end}}{{rest $p "."}}{{end}}</dd>
+  {{- end}}
+</dl>
+
+<p class="at">Minute 2 to 5</p>
+<h2>A person sees the risky ones first</h2>
+<div class="noted">
+  <p>The approver gets a link on their phone. The page shows the repository, the branch, the commit and
+  who started the run, what will be created, changed and destroyed, and every permission with the call
+  that needs it. The permissions that can widen access, act as another identity or read secrets come
+  first. In this change there are {{n "example_needed_risky"}}.</p>
+  <aside class="note"><b>What the passkey signs</b>A digest of the request: every permission, the identity
+  that receives them, the SHA-256 of the saved plan, the grant length and the decision. An approval can
+  later be shown to cover exactly what was granted.</aside>
+</div>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="c-call"><col class="c-risk"><col></colgroup>
+  <thead><tr><th>Permission</th><th>Risk</th><th>Needed by</th></tr></thead>
+  <tbody>
+  {{- range risky}}
+  <tr><td><code class="is-risk">{{id .Permission}}</code></td><td>{{.Risk}}</td><td>{{index .NeededBy 0}}</td></tr>
+  {{- end}}
+  </tbody>
+</table>
+</div>
+<p>A target can ask for more than one person. Two approvers when a change holds a risky permission. No
+approval by the person who started the run. No grant at all for a resource type that has no
+declaration.</p>
+
+<p class="at">Minute 5</p>
+<h2>The grant is written with the platform's own IAM</h2>
+<div class="noted">
+  <p>There is no new permission system. On Google Cloud the grant is a custom role that holds exactly the
+  approved permissions, bound to the deploy identity with a condition that ends it. These are the
+  requests the grant code sends, in order.</p>
+  <aside class="note"><b>How this list is made</b>The build of this site runs the grant code against a
+  stand-in for Google's API and writes down every request. The time is fixed at 10:05 UTC so the page is
+  the same on every build.</aside>
+</div>
+<ol class="ledger wide">
+  {{- range calls "gcp" "grant"}}
+  <li><div class="req"><b>{{.Method}}</b>{{.URL}}</div><div class="why">{{.Note}}</div>{{if and .Body (or (eq .Method "PATCH") (and (eq .Method "POST") (not (eq .Body "{\n  \"options\": {\n    \"requestedPolicyVersion\": 3\n  }\n}"))))}}<pre class="tape">{{.Body}}</pre>{{end}}</li>
+  {{- end}}
+</ol>
+
+<p class="at">Minute 6 to 11</p>
+<h2>The apply runs with exactly that</h2>
+<div class="noted">
+  <p>Before Terraform starts, <code>upds request</code> asks Google, as the deploy identity, whether the
+  permissions are in effect yet. Then the apply runs the saved plan. If the plan was changed after the
+  approval, the apply needs something that was not granted and fails.</p>
+  <aside class="note"><b>Why it waits</b>Google says a policy change takes effect in typically
+  {{n "gcp_propagation_typical_minutes"}} minutes. The wait asks instead of sleeping, with
+  <code>projects.testIamPermissions</code>.</aside>
+</div>
+<pre class="tape">terraform apply tf.plan
+<b># ends the grant now</b>
+upds done</pre>
+
+<p class="at">Minute 11</p>
+<h2>The grant ends</h2>
+<p>When the apply finishes, the binding is removed. If the run died and nobody removed it, the condition
+in the binding does: after 10:35 UTC the binding grants nothing, and the next sweep deletes it.</p>
+<ol class="ledger wide">
+  {{- range calls "gcp" "end"}}
+  <li><div class="req"><b>{{.Method}}</b>{{.URL}}</div><div class="why">{{.Note}}</div></li>
+  {{- end}}
+</ol>
+
+<h2>The same grant on AWS</h2>
+<div class="noted">
+  <p>On AWS the grant is an inline policy on the role the pipeline assumes. Every statement carries a
+  condition on the current time, so the policy stops working at the expiry even if nobody deletes it.
+  The example here is the seven-resource AWS stack of the repository.</p>
+  <aside class="note"><b>Three calls</b>The grantor needs <code>iam:GetRolePolicy</code>,
+  <code>iam:PutRolePolicy</code> and <code>iam:DeleteRolePolicy</code> on that one role, and nothing
+  else.</aside>
+</div>
+<ol class="ledger wide">
+  {{- range calls "aws" "grant"}}
+  <li><div class="req"><b>call</b>{{.URL}}</div><div class="why">{{.Note}}</div>{{if eq .URL "iam:PutRolePolicy"}}<pre class="tape">{{.Body}}</pre>{{end}}</li>
+  {{- end}}
+  {{- range calls "aws" "end"}}
+  <li><div class="req"><b>call</b>{{.URL}}</div><div class="why">{{.Note}}</div></li>
+  {{- end}}
+</ol>
+{{end}}

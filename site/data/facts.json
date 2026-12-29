@@ -67,5 +67,14 @@
   "aws_types_complete": {
     "value": 1646,
     "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0, release v1.0.0"
+  },
+  "example_plan_reads": {
+    "value": 14,
+    "source": "upds permissions examples/gcp-app/plan-create.json, the read_permissions of the report, release v1.0.0"
+  },
+  "gcp_propagation_typical_minutes": {
+    "value": 2,
+    "source": "Google Cloud, Access change propagation: a policy change takes effect in 'typically 2 minutes, potentially 7 minutes or longer'",
+    "read": "2026-12-22"
   }
 }

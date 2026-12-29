@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Eric-Jalal/upds/internal/derive"
 )
 
 // fact is one number or statement the site quotes, with where it comes from. Pages print facts
@@ -39,6 +41,7 @@ type field struct {
 type figures struct {
 	facts map[string]fact
 	field field
+	ex    *example
 }
 
 func newFigures(dataDir string) (*figures, error) {
@@ -58,7 +61,31 @@ func newFigures(dataDir string) (*figures, error) {
 		return nil, fmt.Errorf("facts.json says the role holds %v permissions, field.json says %d", got, f.field.RolePermissions)
 	}
 	f.derive()
-	return f, nil
+	var err error
+	if f.ex, err = loadExample(filepath.Join(dataDir, "..", "..")); err != nil {
+		return nil, err
+	}
+	return f, f.agree()
+}
+
+// agree compares the facts the pages quote about the example with what the tool computes for
+// it now. A page can then not go on quoting a number the tool no longer produces.
+func (f *figures) agree() error {
+	sum := f.ex.GCP.Summary
+	created := sum.Changes["create"]
+	for key, got := range map[string]int{
+		"example_needed":       sum.Permissions,
+		"example_needed_write": sum.Write,
+		"example_needed_read":  sum.Permissions - sum.Write,
+		"example_needed_risky": sum.Risky,
+		"example_resources":    created,
+		"example_plan_reads":   len(f.ex.GCP.ReadOnly["gcp"]),
+	} {
+		if want := int(f.facts[key].Value); want != got {
+			return fmt.Errorf("facts.json says %s is %d, the tool says %d for examples/gcp-app/plan-create.json", key, want, got)
+		}
+	}
+	return nil
 }
 
 // derive adds the numbers that follow from the facts by arithmetic, so that no page states a
@@ -119,6 +146,66 @@ func (f *figures) funcs() template.FuncMap {
 		},
 		"figMonth": f.month,
 		"figField": f.fieldFigure,
+		"figRun":   f.run,
+		// The example, as the tool sees it.
+		"example": func() *example { return f.ex },
+		"risky": func() []derive.Usage {
+			var out []derive.Usage
+			for _, u := range f.ex.GCP.Usages {
+				if u.Risk != "" {
+					out = append(out, u)
+				}
+			}
+			return out
+		},
+		"groups": func() []serviceGroup { return byService(f.ex.GCP.Permissions["gcp"], ".") },
+		"chain": func(address string) []derive.Record {
+			var out []derive.Record
+			for _, o := range f.ex.GCP.Operations {
+				if o.Address == address {
+					out = append(out, o)
+				}
+			}
+			return out
+		},
+		"calls": func(platform, step string) []call {
+			all := f.ex.GCPCalls
+			if platform == "aws" {
+				all = f.ex.AWSCalls
+			}
+			var out []call
+			for _, c := range all {
+				if c.Step == step {
+					out = append(out, c)
+				}
+			}
+			return out
+		},
+		"count": func(v any) (int, error) {
+			switch t := v.(type) {
+			case []string:
+				return len(t), nil
+			case []call:
+				return len(t), nil
+			}
+			return 0, fmt.Errorf("count: unsupported %T", v)
+		},
+		// id prints an identifier that may break after a dot, a colon or a slash, and nowhere else.
+		"id": func(s string) template.HTML {
+			e := template.HTMLEscapeString(s)
+			for _, sep := range []string{".", ":", "/"} {
+				e = strings.ReplaceAll(e, sep, sep+"<wbr>")
+			}
+			return template.HTML(e)
+		},
+		// rest drops what comes before the first separator: the service of a permission.
+		"rest": func(s, sep string) string {
+			_, after, found := strings.Cut(s, sep)
+			if !found {
+				return s
+			}
+			return after
+		},
 	}
 }
 
