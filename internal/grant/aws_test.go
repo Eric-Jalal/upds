@@ -222,3 +222,41 @@ func TestSessionPolicyNeverWidensDataReads(t *testing.T) {
 		t.Errorf("ordinary reads should be compressed (widened %d)", len(widened))
 	}
 }
+
+// A grant whose id is given by the caller can be written twice: the second try finds the grant
+// the first one wrote. A grantor that was stopped midway relies on this.
+func TestAWSGrantWithAGivenIDIsSafeToRepeat(t *testing.T) {
+	a, fi, _ := newAWS()
+	req := AWSRequest{ID: "o-0123456789abcdef01234567", Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"}, TTL: time.Hour}
+	first, err := a.Grant(context.Background(), req)
+	if err != nil || first.ID != req.ID {
+		t.Fatalf("grant: %v %+v", err, first)
+	}
+	written := fi.policies["terraform-apply/upds-prod"]
+	// Later, with less of the hour left, the same id again.
+	a.Now = func() time.Time { return time.Date(2026, 12, 16, 10, 20, 0, 0, time.UTC) }
+	again, err := a.Grant(context.Background(), req)
+	if err != nil {
+		t.Fatalf("the same grant again: %v", err)
+	}
+	if fi.policies["terraform-apply/upds-prod"] != written || !again.Expires.Equal(first.Expires) {
+		t.Errorf("the second try wrote the grant again, or changed its end: %s, first %s", again.Expires, first.Expires)
+	}
+	// Another id finds the policy taken, as before.
+	other := req
+	other.ID = "o-fedcba9876543210fedcba98"
+	if _, err := a.Grant(context.Background(), other); err == nil || !strings.Contains(err.Error(), "live grant") {
+		t.Errorf("another grant on the same policy: %v", err)
+	}
+	// And the record removes it.
+	if err := a.Revoke(context.Background(), again); err != nil || len(fi.policies) != 0 {
+		t.Errorf("revoke by the second try's record: %v, %v", err, fi.policies)
+	}
+	for _, bad := range []string{"no-dash-hex", "x", "o-XYZ", "o-12", "has space-0123456789abcdef"} {
+		r := req
+		r.ID = bad
+		if _, err := a.Grant(context.Background(), r); err == nil {
+			t.Errorf("the id %q was accepted", bad)
+		}
+	}
+}

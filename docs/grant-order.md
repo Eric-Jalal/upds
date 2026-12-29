@@ -218,5 +218,6 @@ broker would then write the grants itself, which is the opposite of what the lin
 
 ## State
 
-The format, its checks, the broker's side and their tests are in the repository. The broker's
-side is tested with a grantor made for the test. The grantor program is being built.
+The format, its checks, the broker's side and [the grantor](grantor.md) are in the repository,
+for AWS and Google Cloud. They are tested together, the real broker with the real grantor over
+HTTPS, against a stand-in for IAM. None of it has run against a real account yet.
