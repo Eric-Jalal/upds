@@ -1,0 +1,14 @@
+# The upds grantor. Build: docker build -f Dockerfile.grantor -t upds-grantor .
+FROM golang:1.26 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /upds-grantor ./cmd/upds-grantor
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /upds-grantor /upds-grantor
+USER nonroot
+# The configuration is mounted at /etc/upds/grantor.yaml, the key comes from a secret as
+# UPDS_GRANTOR_KEY, and the state directory is a volume that outlives the pod.
+ENTRYPOINT ["/upds-grantor", "run", "--config", "/etc/upds/grantor.yaml"]

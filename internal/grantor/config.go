@@ -32,10 +32,11 @@ type Config struct {
 	// (upds-broker order-key). More than one lets a key be replaced without a gap.
 	BrokerKeys []string `yaml:"broker_keys"`
 	// Target is this grantor's name in the approval service's policy.
-	Target   string `yaml:"target"`
-	Platform string `yaml:"platform"` // aws or gcp
-	AWS      *AWS   `yaml:"aws"`
-	GCP      *GCP   `yaml:"gcp"`
+	Target     string `yaml:"target"`
+	Platform   string `yaml:"platform"` // aws, gcp or kubernetes
+	AWS        *AWS   `yaml:"aws"`
+	GCP        *GCP   `yaml:"gcp"`
+	Kubernetes *Kube  `yaml:"kubernetes"`
 	// Slots is how many grants the target may hold at once (default 3), as in the policy.
 	Slots int `yaml:"slots"`
 	// KeyFile holds the grantor's private key (upds-grantor key). UPDS_GRANTOR_KEY in the
@@ -112,18 +113,25 @@ func (c *Config) check() error {
 	}
 	switch c.Platform {
 	case "aws":
-		if c.AWS == nil || c.AWS.Role == "" || c.GCP != nil {
-			return errors.New("platform aws needs aws.role, and no gcp block")
+		if c.AWS == nil || c.AWS.Role == "" || c.GCP != nil || c.Kubernetes != nil {
+			return errors.New("platform aws needs aws.role, and no block of another platform")
 		}
 		if c.AWS.PolicyName == "" {
 			c.AWS.PolicyName = "upds-" + c.Target
 		}
 	case "gcp":
-		if c.GCP == nil || c.GCP.Project == "" || c.GCP.Member == "" || c.GCP.RoleID == "" || c.AWS != nil {
-			return errors.New("platform gcp needs gcp.project, gcp.member and gcp.role_id, and no aws block")
+		if c.GCP == nil || c.GCP.Project == "" || c.GCP.Member == "" || c.GCP.RoleID == "" || c.AWS != nil || c.Kubernetes != nil {
+			return errors.New("platform gcp needs gcp.project, gcp.member and gcp.role_id, and no block of another platform")
+		}
+	case "kubernetes":
+		if c.AWS != nil || c.GCP != nil {
+			return errors.New("platform kubernetes takes no block of another platform")
+		}
+		if err := c.Kubernetes.check(); err != nil {
+			return err
 		}
 	default:
-		return fmt.Errorf("platform %q: aws or gcp", c.Platform)
+		return fmt.Errorf("platform %q: aws, gcp or kubernetes", c.Platform)
 	}
 	if c.Slots == 0 {
 		c.Slots = 3
@@ -172,8 +180,11 @@ func (c *Config) Trusted() ([]ed25519.PublicKey, error) {
 
 // grantee is the identity this grantor grants to, in the words an order uses.
 func (c *Config) grantee() string {
-	if c.Platform == "aws" {
+	switch c.Platform {
+	case "aws":
 		return c.AWS.Role
+	case "kubernetes":
+		return c.Kubernetes.Subject
 	}
 	return c.GCP.Member
 }
@@ -207,6 +218,8 @@ func (c *Config) mine(grantee string) bool {
 // Google Cloud. The names are the approval service's own (slot 0 has the plain name).
 func (c *Config) slotName(slot int) string {
 	switch {
+	case c.Platform == "kubernetes":
+		return "" // a grant on Kubernetes has objects of its own, named after the grant
 	case c.Platform == "aws" && slot == 0:
 		return c.AWS.PolicyName
 	case c.Platform == "aws":

@@ -97,6 +97,16 @@ gcp:
   role_id: upds_prod
 ```
 
+On Kubernetes, where the grantor runs as a pod in the cluster it grants in
+([Kubernetes](kubernetes.md), [the manifests](../deploy/kubernetes-grantor)):
+
+```yaml
+platform: kubernetes
+kubernetes:
+  subject: "User:ci:{run_id}"     # who a grant goes to
+  namespaces: [shop]              # where it may grant
+```
+
 `upds-grantor check --config /etc/upds/grantor.yaml` reads all of it and says what this grantor
 would do, without touching the platform.
 
@@ -106,6 +116,7 @@ would do, without touching the platform.
 |---|---|
 | AWS | `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the one deploy role. [deploy/aws-target](../deploy/aws-target) gives exactly that to the role named in `grantor_role_arn`, and puts the deploy role under a permissions boundary the grantor cannot change |
 | Google Cloud | Role Administrator, and Project IAM Admin limited by a condition to the grant roles, as [deploy/gcp-cloud-run](../deploy/gcp-cloud-run) gives the broker today |
+| Kubernetes | create, get and delete on roles and rolebindings in the namespaces it grants in, with `escalate` and `bind` on roles. [deploy/kubernetes-grantor](../deploy/kubernetes-grantor) gives exactly that, under admission policies that limit what it may write |
 
 **6. Run it**: `upds-grantor run --config /etc/upds/grantor.yaml`. It needs to reach the broker
 over HTTPS, and nothing needs to reach it. It writes one line of JSON per event to standard
@@ -129,6 +140,7 @@ is.
   process each.
 * A grantor that is down delays grants, and the broker fails a request after 45 seconds without
   an answer. It does not make anything less safe: grants end by themselves.
-* Kubernetes is not a platform of the grantor yet.
-* It has been tested against stand-ins for IAM and, end to end, against the real broker over
-  HTTPS. It has not run against a real account.
+* On Kubernetes a grant's end depends on the grantor running, because a binding has no end of
+  its own there.
+* It has been tested against stand-ins for the three platforms and, end to end on each of them,
+  with the real broker over HTTPS. It has not run against a real account or cluster.

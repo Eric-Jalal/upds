@@ -1,0 +1,377 @@
+package grantor
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/internal/kube"
+	"github.com/Eric-Jalal/upds/internal/order"
+	"github.com/Eric-Jalal/upds/internal/risk"
+)
+
+// Kube is where this grantor grants on Kubernetes: who the roles are bound to, and in which
+// namespaces. It is the grantor's own configuration, on its own machine. No order can widen it.
+type Kube struct {
+	// Subject is who a grant goes to: "User:<name>", "Group:<name>" or
+	// "ServiceAccount:<namespace>:<name>". A placeholder such as {run_id} stands for one name, as
+	// in the approval service's policy: the grant then goes to one run.
+	Subject string `yaml:"subject"`
+	// Namespaces are the namespaces this grantor may grant in. There is no default and no "all".
+	Namespaces []string `yaml:"namespaces"`
+	// Cluster lets it grant what is in no namespace, in a ClusterRole.
+	Cluster bool `yaml:"cluster"`
+	// Allow names the kinds of permission that are refused unless listed: permission-management
+	// (writing roles and bindings, bind, escalate) and impersonation.
+	Allow []string `yaml:"allow"`
+}
+
+var kubeSubject = regexp.MustCompile(`^(User|Group):\S+$|^ServiceAccount:[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?:\S+$`)
+
+func (k *Kube) check() error {
+	if k == nil || k.Subject == "" {
+		return errors.New("platform kubernetes needs kubernetes.subject: User:<name>, Group:<name> or ServiceAccount:<namespace>:<name>")
+	}
+	if !kubeSubject.MatchString(placeholder.ReplaceAllString(k.Subject, "x")) {
+		return fmt.Errorf("kubernetes.subject %q: User:<name>, Group:<name> or ServiceAccount:<namespace>:<name>", k.Subject)
+	}
+	if len(k.Namespaces) == 0 && !k.Cluster {
+		return errors.New("kubernetes.namespaces: name the namespaces this grantor may grant in")
+	}
+	for _, ns := range k.Namespaces {
+		if _, err := kube.Place("core/pods:get", true, ns, ""); err != nil {
+			return fmt.Errorf("kubernetes.namespaces: %q is not a namespace's name", ns)
+		}
+	}
+	for _, a := range k.Allow {
+		if a != risk.PermissionManagement && a != risk.Impersonation {
+			return fmt.Errorf("kubernetes.allow: %q: %s or %s", a, risk.PermissionManagement, risk.Impersonation)
+		}
+	}
+	return nil
+}
+
+// refuses says why an order's permissions lie outside what this grantor grants, or "".
+func (k *Kube) refuses(permissions []string) string {
+	allowed := map[string]bool{}
+	for _, ns := range k.Namespaces {
+		allowed[ns] = true
+	}
+	kinds := map[string]bool{}
+	for _, a := range k.Allow {
+		kinds[a] = true
+	}
+	for _, text := range permissions {
+		p, err := kube.Parse(text)
+		switch {
+		case err != nil:
+			return fmt.Sprintf("%q is not a Kubernetes permission", text)
+		case p.Namespace == "" && !k.Cluster:
+			return fmt.Sprintf("this grantor grants inside namespaces only, and %s is for the whole cluster", text)
+		case p.Namespace != "" && !allowed[p.Namespace]:
+			return fmt.Sprintf("this grantor grants in %s only, and %s is for another namespace", strings.Join(k.Namespaces, ", "), text)
+		}
+		if class := risk.Classify("kubernetes", text); (class == risk.PermissionManagement || class == risk.Impersonation) && !kinds[class] {
+			return fmt.Sprintf("this grantor does not grant %s (%s)", text, class)
+		}
+	}
+	return ""
+}
+
+// kubeAPI is how the grantor reaches the cluster's API server: as the service account of the
+// pod it runs in. It reads no kubeconfig.
+type kubeAPI struct {
+	Base   string
+	Client *http.Client
+	// Token returns the bearer token. The pod's token is replaced from time to time, so it is
+	// read for every call.
+	Token func() (string, error)
+}
+
+// Where a pod finds its service account.
+const (
+	kubeTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	kubeCAFile    = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+)
+
+// InCluster reaches the API server of the cluster the grantor runs in.
+func InCluster() (*OnKubernetes, error) {
+	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
+	if host == "" || port == "" {
+		return nil, errors.New("not in a pod: KUBERNETES_SERVICE_HOST is not set. On Kubernetes the grantor runs inside the cluster it grants in")
+	}
+	ca, err := os.ReadFile(kubeCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("the cluster's certificate authority: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		return nil, errors.New("the cluster's certificate authority cannot be read")
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return &OnKubernetes{API: &kubeAPI{
+		Base:   "https://" + host + ":" + port,
+		Client: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}},
+		Token: func() (string, error) {
+			b, err := os.ReadFile(kubeTokenFile)
+			return strings.TrimSpace(string(b)), err
+		},
+	}}, nil
+}
+
+// KubernetesAt reaches an API server at an address, with a fixed token. It is for tests.
+func KubernetesAt(base string, client *http.Client, token string) *OnKubernetes {
+	return &OnKubernetes{API: &kubeAPI{Base: strings.TrimRight(base, "/"), Client: client, Token: func() (string, error) { return token, nil }}}
+}
+
+// OnKubernetes grants through roles and bindings of their own: a Role and a RoleBinding in each
+// namespace the order names, and a ClusterRole and ClusterRoleBinding for what is in none. A
+// binding has no end on Kubernetes, so the grantor removes them when the grant ends.
+type OnKubernetes struct {
+	API *kubeAPI
+	// Now is the clock. Empty: the machine's.
+	Now func() time.Time
+}
+
+func (p *OnKubernetes) now() time.Time {
+	if p.Now != nil {
+		return p.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Labels and annotations on everything the grantor writes.
+const (
+	labelManagedBy = "app.kubernetes.io/managed-by"
+	labelGrant     = "upds.dev/grant"
+	noteExpires    = "upds.dev/expires"
+	noteOrder      = "upds.dev/order"
+	managedBy      = "upds-grantor"
+)
+
+// objectName is the name of every object of one grant.
+func objectName(id string) string { return "upds-" + id }
+
+// Intend implements Platform.
+func (p *OnKubernetes) Intend(c *Config, o *order.Order, id string) *grant.Record {
+	return &grant.Record{ID: id, Platform: "kubernetes", Member: o.Grantee, Role: objectName(id),
+		Permissions: o.Permissions, Expires: o.Expires.UTC().Truncate(time.Second)}
+}
+
+// subjectOf turns "User:alice" or "ServiceAccount:shop:deployer" into a binding's subject.
+func subjectOf(text string) (map[string]any, error) {
+	kind, rest, _ := strings.Cut(text, ":")
+	switch kind {
+	case "User", "Group":
+		if rest == "" {
+			break
+		}
+		return map[string]any{"kind": kind, "apiGroup": "rbac.authorization.k8s.io", "name": rest}, nil
+	case "ServiceAccount":
+		namespace, name, ok := strings.Cut(rest, ":")
+		if !ok || namespace == "" || name == "" {
+			break
+		}
+		return map[string]any{"kind": kind, "namespace": namespace, "name": name}, nil
+	}
+	return nil, fmt.Errorf("%q is not a subject: User:<name>, Group:<name> or ServiceAccount:<namespace>:<name>", text)
+}
+
+// Write implements Platform.
+func (p *OnKubernetes) Write(ctx context.Context, c *Config, o *order.Order, id, reason string) (*grant.Record, string, error) {
+	if why := c.Kubernetes.refuses(o.Permissions); why != "" {
+		return nil, "", errors.New(why)
+	}
+	end := o.Expires.UTC().Truncate(time.Second)
+	if !end.After(p.now()) {
+		return nil, "", errors.New("the grant has ended already")
+	}
+	subject, err := subjectOf(o.Grantee)
+	if err != nil {
+		return nil, "", err
+	}
+	roles, err := kube.Roles(o.Permissions)
+	if err != nil {
+		return nil, "", err
+	}
+	objects, err := kube.RoleObjects(objectName(id), roles)
+	if err != nil {
+		return nil, "", err
+	}
+	meta := func(namespace string) map[string]any {
+		m := map[string]any{
+			"name":        objectName(id),
+			"labels":      map[string]string{labelManagedBy: managedBy, labelGrant: id},
+			"annotations": map[string]string{noteExpires: end.Format(time.RFC3339), noteOrder: o.ID, "upds.dev/reason": reason},
+		}
+		if namespace != "" {
+			m["namespace"] = namespace
+		}
+		return m
+	}
+	var where []string
+	for _, obj := range objects {
+		ns := obj.Metadata.Namespace
+		role := map[string]any{"apiVersion": obj.APIVersion, "kind": obj.Kind, "metadata": meta(ns), "rules": obj.Rules}
+		binding := map[string]any{
+			"apiVersion": obj.APIVersion, "kind": obj.Kind + "Binding", "metadata": meta(ns),
+			"subjects": []any{subject},
+			"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": obj.Kind, "name": objectName(id)},
+		}
+		// The role first: a binding to a role that is not there yet gives nothing, a role with no
+		// binding gives nothing either, and nothing is half given in between.
+		for _, w := range []struct {
+			kind string
+			body map[string]any
+		}{{obj.Kind, role}, {obj.Kind + "Binding", binding}} {
+			if err := p.create(ctx, kindPath(w.kind, ns), objectName(id), id, w.body); err != nil {
+				return nil, "", fmt.Errorf("writing the %s in %s: %w", w.kind, placeName(ns), err)
+			}
+		}
+		where = append(where, placeName(ns))
+	}
+	rec := p.Intend(c, o, id)
+	rec.Created, rec.Reason = p.now().Truncate(time.Second), reason
+	return rec, fmt.Sprintf("roles and bindings %s for %s in %s", objectName(id), o.Grantee, strings.Join(where, ", ")), nil
+}
+
+func placeName(namespace string) string {
+	if namespace == "" {
+		return "the cluster"
+	}
+	return "namespace " + namespace
+}
+
+// kindPath is the collection an RBAC kind is written to.
+func kindPath(kind, namespace string) string {
+	const base = "/apis/rbac.authorization.k8s.io/v1"
+	plural := strings.ToLower(kind) + "s"
+	if namespace == "" {
+		return base + "/" + plural
+	}
+	return base + "/namespaces/" + url.PathEscape(namespace) + "/" + plural
+}
+
+// create writes an object. One that is there already under this grant's label is this grant's
+// own, from a try before: that is done. One under the same name that is not this grant's is an
+// error, and is left alone.
+func (p *OnKubernetes) create(ctx context.Context, collection, name, id string, body map[string]any) error {
+	status, raw, err := p.call(ctx, http.MethodPost, collection, body)
+	if err != nil {
+		return err
+	}
+	switch {
+	case status == http.StatusCreated || status == http.StatusOK:
+		return nil
+	case status != http.StatusConflict:
+		return apiFailure(status, raw)
+	}
+	status, raw, err = p.call(ctx, http.MethodGet, collection+"/"+url.PathEscape(name), nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return apiFailure(status, raw)
+	}
+	var existing struct {
+		Metadata struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw, &existing); err != nil || existing.Metadata.Labels[labelGrant] != id || existing.Metadata.Labels[labelManagedBy] != managedBy {
+		return fmt.Errorf("an object named %s is there already and is not this grant's", name)
+	}
+	return nil
+}
+
+// Remove implements Platform. Bindings go first, so access ends before the roles do. What is
+// gone already is no error.
+func (p *OnKubernetes) Remove(ctx context.Context, rec *grant.Record) error {
+	if rec.Role == "" || !strings.HasPrefix(rec.Role, "upds-") {
+		return errors.New("the record names no objects of a grant")
+	}
+	roles, err := kube.Roles(rec.Permissions)
+	if err != nil {
+		return err
+	}
+	var namespaces []string
+	for _, r := range roles {
+		namespaces = append(namespaces, r.Namespace)
+	}
+	sort.Strings(namespaces)
+	var errs []error
+	for _, suffix := range []string{"Binding", ""} {
+		for _, ns := range namespaces {
+			kind := "Role" + suffix
+			if ns == "" {
+				kind = "ClusterRole" + suffix
+			}
+			status, raw, err := p.call(ctx, http.MethodDelete, kindPath(kind, ns)+"/"+url.PathEscape(rec.Role), nil)
+			switch {
+			case err != nil:
+				errs = append(errs, err)
+			case status != http.StatusOK && status != http.StatusAccepted && status != http.StatusNotFound:
+				errs = append(errs, fmt.Errorf("removing the %s in %s: %w", kind, placeName(ns), apiFailure(status, raw)))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *OnKubernetes) call(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, p.API.Base+path, rd)
+	if err != nil {
+		return 0, nil, err
+	}
+	token, err := p.API.Token()
+	if err != nil {
+		return 0, nil, fmt.Errorf("the service account's token: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := p.API.Client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	return resp.StatusCode, raw, err
+}
+
+// apiFailure is the API server's refusal, in its own words.
+func apiFailure(status int, raw []byte) error {
+	var s struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &s)
+	if s.Message == "" {
+		s.Message = http.StatusText(status)
+	}
+	return fmt.Errorf("the API server answered %d: %s", status, s.Message)
+}

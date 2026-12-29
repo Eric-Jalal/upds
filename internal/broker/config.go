@@ -159,6 +159,9 @@ type Target struct {
 	Platform string     `yaml:"platform"` // gcp or aws
 	GCP      *GCPTarget `yaml:"gcp"`
 	AWS      *AWSTarget `yaml:"aws"`
+	// Kubernetes is who a grant goes to in a cluster. The broker writes nothing there itself:
+	// such a target needs the cluster's own grantor.
+	Kubernetes *KubeTarget `yaml:"kubernetes"`
 	// Claims the pipeline's token must carry, all of them. Values are path.Match patterns:
 	// "refs/heads/*" matches every branch, "*" does not cross a slash.
 	Claims map[string]string `yaml:"claims"`
@@ -209,6 +212,29 @@ type GCPTarget struct {
 	Member string `yaml:"member"`
 	// RoleID of the custom role; defaults to one derived from the target name.
 	RoleID string `yaml:"role_id"`
+}
+
+// KubeTarget grants through roles and bindings in a cluster, written by the cluster's grantor.
+type KubeTarget struct {
+	// Subject receives the grant: "User:<name>", "Group:<name>" or
+	// "ServiceAccount:<namespace>:<name>". A claim placeholder binds the grant to one run:
+	// "User:ci:{repository_id}:{run_id}", for a cluster that knows a pipeline run by its own token.
+	Subject string `yaml:"subject" json:"subject"`
+}
+
+var kubeSubjectPattern = regexp.MustCompile(`^(User|Group):\S+$|^ServiceAccount:[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?:\S+$`)
+
+// SubjectFor fills the subject's placeholders from a run's claims.
+func (t *KubeTarget) SubjectFor(claims map[string]string) (string, error) {
+	var bad error
+	s := placeholderPattern.ReplaceAllStringFunc(t.Subject, func(ph string) string {
+		v := claims[ph[1:len(ph)-1]]
+		if !claimValue.MatchString(v) {
+			bad = fmt.Errorf("claim %s has no value usable in a subject: %q", ph, v)
+		}
+		return v
+	})
+	return s, bad
 }
 
 // AWSTarget grants through an inline policy on a role, every statement with an expiry.
@@ -522,8 +548,20 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 		if t.AWS.PolicyName == "" {
 			t.AWS.PolicyName = "upds-" + t.Name
 		}
+	case "kubernetes":
+		if t.Kubernetes == nil || !kubeSubjectPattern.MatchString(placeholderPattern.ReplaceAllString(t.Kubernetes.Subject, "x")) {
+			return fmt.Errorf("kubernetes.subject is required: User:<name>, Group:<name> or ServiceAccount:<namespace>:<name>")
+		}
+		for _, m := range placeholderPattern.FindAllStringSubmatch(t.Kubernetes.Subject, -1) {
+			if _, ok := t.Claims[m[1]]; !ok {
+				return fmt.Errorf("kubernetes.subject uses {%s}: restrict that claim under claims too", m[1])
+			}
+		}
+		if t.Grantor == nil {
+			return fmt.Errorf("a kubernetes target needs a grantor: the broker writes nothing into a cluster itself")
+		}
 	default:
-		return fmt.Errorf("platform %q: want gcp or aws", t.Platform)
+		return fmt.Errorf("platform %q: want gcp, aws or kubernetes", t.Platform)
 	}
 	if err := checkClaims(t.Claims); err != nil {
 		return fmt.Errorf("claims: %w", err)
@@ -640,9 +678,10 @@ func (t *Target) Digest() string {
 		DenyRisky, FailClosed bool
 		Tool                  string
 		RequireLock           bool
-		Ceiling               *Ceiling `json:",omitempty"`
-		Grantor               []string `json:",omitempty"`
-	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling.sorted(), t.Grantor.sorted()})
+		Ceiling               *Ceiling    `json:",omitempty"`
+		Grantor               []string    `json:",omitempty"`
+		Kubernetes            *KubeTarget `json:",omitempty"`
+	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling.sorted(), t.Grantor.sorted(), t.Kubernetes})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

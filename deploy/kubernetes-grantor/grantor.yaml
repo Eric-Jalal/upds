@@ -1,0 +1,137 @@
+# The upds grantor in a cluster: its identity, the one narrow right it holds, and the process.
+#
+# The grantor writes a Role and a RoleBinding for each approved grant and removes them at the
+# grant's end. To write a role that holds more than it holds itself it needs the verbs escalate
+# and bind. That is why the ceiling in ceiling.yaml is not optional: apply both, the ceiling first.
+#
+# Replace the three marked values, and apply as a cluster administrator. It is a guard rail, so
+# the pipeline it serves must never be the one that applies it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: upds-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: upds-grantor
+  namespace: upds-system
+---
+# All the grantor may do, in a namespace it is bound in: write, read and remove roles and
+# bindings. It reads nothing else, and it holds no right to the workloads themselves.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: upds-grantor
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["create", "get", "delete"]
+  # escalate: write a role that holds what the grantor does not hold itself.
+  # bind: bind such a role. The ceiling limits both to the roles of a grant.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles"]
+    verbs: ["escalate", "bind"]
+---
+# One of these per namespace the grantor may grant in. There is no cluster-wide binding: a
+# namespace that has none is out of the grantor's reach, whatever an order says.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: upds-grantor
+  namespace: shop # REPLACE: a namespace the grantor grants in
+subjects:
+  - kind: ServiceAccount
+    name: upds-grantor
+    namespace: upds-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: upds-grantor
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: upds-grantor
+  namespace: upds-system
+data:
+  grantor.yaml: |
+    broker: https://approve.example.com          # REPLACE: the approval service
+    broker_keys: ["ed25519:REPLACE"]             # REPLACE: from upds-broker order-key
+    target: prod
+    platform: kubernetes
+    kubernetes:
+      subject: "User:ci:{run_id}"                # who a grant goes to, as in the service's policy
+      namespaces: [shop]                         # the namespaces bound above
+    state: /var/lib/upds-grantor
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: upds-grantor-state
+  namespace: upds-system
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: upds-grantor
+  namespace: upds-system
+spec:
+  replicas: 1
+  # One grantor at a time: two would both carry out the same order.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: upds-grantor
+  template:
+    metadata:
+      labels:
+        app: upds-grantor
+    spec:
+      serviceAccountName: upds-grantor
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grantor
+          image: REPLACE/upds-grantor:REPLACE # REPLACE: built from Dockerfile.grantor
+          env:
+            # The grantor's private key: upds-grantor key --out grantor.key, then
+            # kubectl -n upds-system create secret generic upds-grantor-key --from-file=key=grantor.key
+            - name: UPDS_GRANTOR_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: upds-grantor-key
+                  key: key
+          volumeMounts:
+            - name: config
+              mountPath: /etc/upds
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/upds-grantor
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: config
+          configMap:
+            name: upds-grantor
+        - name: state
+          persistentVolumeClaim:
+            claimName: upds-grantor-state

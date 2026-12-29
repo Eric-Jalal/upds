@@ -721,3 +721,68 @@ func TestGrantorEndpoints(t *testing.T) {
 		t.Errorf("a stranger's poll: %d %v", code, out)
 	}
 }
+
+// A target on Kubernetes names who a grant goes to in the cluster, and needs the cluster's own
+// grantor: the broker writes nothing into a cluster itself.
+func TestKubernetesTargetInThePolicy(t *testing.T) {
+	pub, _, _ := order.NewKey()
+	target := func(body string) string {
+		return strings.Replace(testConfig, `    platform: gcp
+    gcp:
+      project: my-project
+      member: serviceAccount:apply@my-project.iam.gserviceaccount.com
+    claims:
+      repository: acme/infra
+      ref: refs/heads/*
+    extra: [storage.objects.get]
+`, "    platform: kubernetes\n"+body, 1)
+	}
+	parse := func(body string) (*Config, error) {
+		return ParseConfig([]byte(strings.ReplaceAll(target(body), "ISSUER", "https://issuer.example")))
+	}
+	grantorLines := "    grantor:\n      keys: [\"" + order.FormatPublic(pub) + "\"]\n"
+	claims := "    claims:\n      repository: acme/infra\n      run_id: \"*\"\n"
+	good := "    kubernetes:\n      subject: \"User:ci:{run_id}\"\n" + claims + grantorLines
+	cfg, err := parse(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The run's id from its token goes into the subject, so the grant goes to that run.
+	subject, err := cfg.Targets[0].Kubernetes.SubjectFor(map[string]string{"run_id": "9001"})
+	if err != nil || subject != "User:ci:9001" {
+		t.Errorf("subject %q, %v", subject, err)
+	}
+	if _, err := cfg.Targets[0].Kubernetes.SubjectFor(map[string]string{"run_id": "9001/../admin"}); err == nil {
+		t.Error("a claim with a slash went into a subject")
+	}
+	for name, body := range map[string]string{
+		"no grantor":                          "    kubernetes:\n      subject: \"User:ci:{run_id}\"\n" + claims,
+		"no subject":                          claims + grantorLines,
+		"a subject of no kind":                "    kubernetes:\n      subject: \"ci\"\n" + claims + grantorLines,
+		"a service account with no namespace": "    kubernetes:\n      subject: \"ServiceAccount:deployer\"\n" + claims + grantorLines,
+		"a claim that is not restricted":      "    kubernetes:\n      subject: \"User:ci:{actor}\"\n" + claims + grantorLines,
+		// A ceiling's patterns have to have the shape of a Kubernetes permission.
+		"a ceiling in another platform's words": good + "    ceiling:\n      allow: [\"compute.*\"]\n",
+	} {
+		if _, err := parse(body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A ceiling in Kubernetes' own words: everything in one namespace, and never a Secret read.
+	withCeiling, err := parse(good + "    ceiling:\n      allow: [\"*/*:*@shop*\"]\n      deny: [\"core/secrets:get*\", \"core/secrets:list*\", \"core/secrets:watch*\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := withCeiling.Targets[0].Ceiling.Outside("kubernetes", []string{
+		"apps/deployments:patch@shop#web", "core/secrets:create@shop", "core/secrets:get@shop#token", "apps/deployments:get@billing#x", "core/nodes:list",
+	})
+	if strings.Join(outside, " ") != "apps/deployments:get@billing#x core/nodes:list core/secrets:get@shop#token" {
+		t.Errorf("outside the ceiling: %v", outside)
+	}
+	// A pattern is held against what upds knows by its part before the place, so a well-spelled
+	// pattern with a place is not reported as matching nothing, and a misspelled one is.
+	c := &Ceiling{Allow: []string{"apps/deployments:*@shop*", "apps/deploymets:*@shop*"}}
+	if got := c.Unmatched("kubernetes", []string{"apps/deployments:get", "apps/deployments:patch"}); len(got) != 1 || got[0] != "apps/deploymets:*@shop*" {
+		t.Errorf("patterns that match nothing: %v", got)
+	}
+}

@@ -226,6 +226,8 @@ func where(t *Target) string {
 		return fmt.Sprintf("%s in project %s (role %s)", t.GCP.Member, t.GCP.Project, t.GCP.RoleID)
 	case t.AWS != nil:
 		return fmt.Sprintf("AWS role %s (policy %s)", t.AWS.Role, t.AWS.PolicyName)
+	case t.Kubernetes != nil:
+		return fmt.Sprintf("Kubernetes subject %s", t.Kubernetes.Subject)
 	}
 	return t.Platform
 }

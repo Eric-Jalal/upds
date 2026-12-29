@@ -233,9 +233,16 @@ func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status
 		if unfinished(ctx, err) {
 			return "", err.Error(), true
 		}
-		// The platform said no. Nothing of this grant is there, so there is nothing to remove.
-		entry.Record = nil
-		return order.StatusFailed, err.Error(), false
+		// The platform said no. A grant of several objects may be there in part: what was
+		// written before the refusal is taken away again, so that nothing is half given. If
+		// that fails too, the record stays, and the sweep or an order to end removes it later.
+		detail := err.Error()
+		if rmErr := g.Platform.Remove(ctx, entry.Record); rmErr != nil {
+			detail += ". What was written before that could not be removed yet and is removed later: " + rmErr.Error()
+		} else {
+			entry.Record = nil
+		}
+		return order.StatusFailed, detail, false
 	}
 	entry.Record = rec
 	return order.StatusGranted, Detail(where, rec), false

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Eric-Jalal/upds/internal/kube"
 )
 
 // Ceiling is the most a target may ever be granted. People set it in the policy. A request that
@@ -49,6 +51,8 @@ func (c *Ceiling) check(platform string) error {
 			switch {
 			case platform == "aws" && !strings.Contains(p, ":"):
 				return fmt.Errorf("ceiling: pattern %q can match no AWS action: they are written service:Action, as in s3:Get*", p)
+			case platform == "kubernetes" && (!strings.Contains(p, ":") || !strings.Contains(p, "/")):
+				return fmt.Errorf("ceiling: pattern %q can match no Kubernetes permission: they are written group/resource:verb, then @namespace and #name, as in apps/deployments:*@shop*", p)
 			case platform == "gcp" && strings.Contains(p, ":"):
 				return fmt.Errorf("ceiling: pattern %q can match no Google Cloud permission: they are written service.resource.verb, as in compute.instances.*", p)
 			}
@@ -69,8 +73,14 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 	for _, list := range [][]string{c.Allow, c.Deny} {
 	patterns:
 		for _, p := range list {
+			pattern := c.fold(platform, p)
+			if platform == "kubernetes" {
+				// What upds knows are permissions without a place. A pattern is held against
+				// them by its part before the place.
+				pattern = kube.Plain(pattern)
+			}
 			for _, k := range known {
-				if ok, _ := path.Match(c.fold(platform, p), c.fold(platform, k)); ok {
+				if ok, _ := path.Match(pattern, c.fold(platform, k)); ok {
 					continue patterns
 				}
 			}

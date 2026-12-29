@@ -191,7 +191,7 @@ itself. An order to end names the grant by its id alone. The grantor removes wha
 that id.
 
 On AWS the grantee of an order is the role's name, as in the example above. On Google Cloud it is
-the member.
+the member. On Kubernetes it is the subject: `User:ci:9001`.
 
 | | |
 |---|---|
@@ -220,5 +220,6 @@ broker would then write the grants itself, which is the opposite of what the lin
 ## State
 
 The format, its checks, the broker's side and [the grantor](grantor.md) are in the repository,
-for AWS and Google Cloud. They are tested together, the real broker with the real grantor over
-HTTPS, against a stand-in for IAM. None of it has run against a real account yet.
+for AWS, Google Cloud and Kubernetes. On each of the three the real broker and the real grantor
+are tested together over HTTPS, against a stand-in for the platform. None of it has run against a
+real account or cluster yet.

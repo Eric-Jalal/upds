@@ -231,6 +231,8 @@ func OrderFor(issuer string, t *Target, r *Request, issued time.Time, wait time.
 		rec.Project, rec.Member, rec.Role = t.GCP.Project, r.Grantee, t.GCP.SlotRole(r.Slot)
 	case "aws":
 		rec.Role, rec.PolicyName = t.AWS.Role, t.AWS.SlotPolicy(r.Slot)
+	case "kubernetes":
+		rec.Member = r.Grantee
 	}
 	o.Grantee = orderGrantee(t.Platform, rec.Role, rec.Member)
 	for _, a := range r.Approvals {

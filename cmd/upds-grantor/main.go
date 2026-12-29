@@ -43,15 +43,17 @@ grantor.yaml:
   broker: https://approve.example.com         the approval service (its public_url)
   broker_keys: ["ed25519:..."]                from: upds-broker order-key
   target: prod                                this grantor's name in the approval service's policy
-  platform: aws                               aws or gcp
+  platform: aws                               aws, gcp or kubernetes
   aws: {role: terraform-apply}                the one role it writes grants onto
   # gcp: {project: shop-prod, member: "serviceAccount:apply@shop-prod.iam.gserviceaccount.com", role_id: upds_prod}
+  # kubernetes: {subject: "User:ci:{run_id}", namespaces: [shop]}   who it binds roles to, and where
   key_file: /etc/upds/grantor.key             or UPDS_GRANTOR_KEY in the environment
   state: /var/lib/upds-grantor                where it remembers what it carried out
 
 What it needs on the platform, and nothing else:
   AWS:          iam:GetRolePolicy, iam:PutRolePolicy, iam:DeleteRolePolicy on the one role
   Google Cloud: Role Administrator, and Project IAM Admin limited to the grant roles
+  Kubernetes:   create, get and delete on roles and rolebindings in its namespaces, with escalate and bind
 `
 
 func main() {
@@ -179,10 +181,22 @@ func describe(c *grantor.Config, key ed25519.PrivateKey, trusted []ed25519.Publi
 	var b strings.Builder
 	pub := key.Public().(ed25519.PublicKey)
 	fmt.Fprintf(&b, "target %s on %s\n", c.Target, c.Platform)
-	if c.Platform == "aws" {
+	switch c.Platform {
+	case "aws":
 		fmt.Fprintf(&b, "grants to the role %s and to nothing else, in the inline policy %s (%d slot(s))\n", c.AWS.Role, c.AWS.PolicyName, c.Slots)
-	} else {
+	case "gcp":
 		fmt.Fprintf(&b, "grants to %s and to nothing else, in project %s, in the role %s (%d slot(s))\n", c.GCP.Member, c.GCP.Project, c.GCP.RoleID, c.Slots)
+	case "kubernetes":
+		where := "in the namespaces " + strings.Join(c.Kubernetes.Namespaces, ", ")
+		if c.Kubernetes.Cluster {
+			where += ", and across the cluster"
+		}
+		fmt.Fprintf(&b, "grants to %s and to nothing else, %s\n", c.Kubernetes.Subject, where)
+		if len(c.Kubernetes.Allow) == 0 {
+			fmt.Fprintf(&b, "never grants a write on roles or bindings, nor acting as someone else\n")
+		} else {
+			fmt.Fprintf(&b, "also grants: %s\n", strings.Join(c.Kubernetes.Allow, ", "))
+		}
 	}
 	fmt.Fprintf(&b, "asks %s every %s\n", c.Broker, time.Duration(c.Poll))
 	var ids []string
@@ -249,6 +263,9 @@ func platformOf(ctx context.Context, c *grantor.Config) (grantor.Platform, error
 			return nil, fmt.Errorf("Google Cloud credentials: %w", err)
 		}
 		return grantor.OnGCP{API: grant.NewGCP(client)}, nil
+	case "kubernetes":
+		// As the service account of the pod it runs in. It reads no kubeconfig.
+		return grantor.InCluster()
 	}
 	return nil, fmt.Errorf("platform %q", c.Platform)
 }
