@@ -97,6 +97,9 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
+	// RepeatOf is the earlier request people approved, when this one was granted without a
+	// person because everything it asks for was in that one (the target's repeat_within).
+	RepeatOf string `json:"repeat_of,omitempty"`
 	// Reported is what the runner said about the run and its token does not prove.
 	Reported map[string]string `json:"reported,omitempty"`
 	// ReportedDropped names the details the runner sent whose values were not taken.

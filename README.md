@@ -59,6 +59,11 @@ self-approval, and refuse resources upds knows nothing about. The broker runs on
 ([deploy/gcp-cloud-run](deploy/gcp-cloud-run)). Its own standing rights are two predefined roles
 it cannot change, and its IAM edits are conditioned to the `upds_*` roles.
 
+Approval comes in levels, so that a person is asked only when there is something new to decide:
+reads for a plan need nobody, a set that people approved for the same target a short while ago
+can be let through as a repeat, something new needs one person, something risky two
+([docs](docs/zero-standing.md#approval-in-levels)).
+
 Who may approve and what may be granted is a policy file in the infrastructure repository. A
 merge proposes it to the broker (`upds policy propose`), the policy's admins approve it on their
 phones, and it applies at once: no image to rebuild, no restart. Approvers can also come from

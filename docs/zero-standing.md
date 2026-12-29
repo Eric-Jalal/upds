@@ -62,7 +62,47 @@ Per target, the broker's configuration can require:
   the target then needs a `login`, their user name at the CI system);
 * `deny_risky: true`: risky permissions are refused outright;
 * `fail_closed: true`: plans with resources upds has no declaration for are refused;
-* `ceiling`: the most the target may ever be granted (below).
+* `ceiling`: the most the target may ever be granted (below);
+* `repeat_within: 168h`: a request is granted without a person when people approved everything
+  it asks for a short while ago (below).
+
+### Approval in levels
+
+A person is asked only when there is something new to decide. Asking for every apply does not
+scale: people who are asked three hundred times a day stop reading.
+
+| What a request asks for | Who decides | Set with |
+|---|---|---|
+| only the reads a plan needs, nothing risky | nobody. Granted at once | `plan_reads: auto` |
+| what people approved for the same target a short while ago | nobody. Granted as a repeat | `repeat_within` |
+| something new | one person of the target's approvers | `approvals` |
+| something risky: editing access, acting as another identity, reading secrets | two people | `approvals_risky` |
+
+**The repeat rule** is off unless a target sets `repeat_within`, to between one hour and thirty
+days. With it, an apply is granted without a person when all of this holds:
+
+* its permissions hold nothing risky, and its plan destroys nothing;
+* every permission it asks for was in **one** earlier request of the same target, not gathered
+  from several;
+* people approved that request and its grant was made, within the time the target sets;
+* as many of those people as the target asks for today are still approvers of the target. On a
+  target with `distinct_approver`, whoever started this run does not count among them, and a run
+  whose starter cannot be told is never a repeat;
+* the target is what it was then: where grants go, who may ask, its ceiling.
+
+The request's page and history say that it was granted as a repeat, of which request, approved
+by whom and when. A grant made by this rule is not itself something to repeat: when the time has
+passed since people last approved, a person is asked again.
+
+What the rule does not look at is the plan. People approved a set of permissions for a change
+they could see. A repeat gives the same permissions, or fewer, to a change that nobody looked at
+on the approval page. The review of the pull request is where that change is looked at. That is
+the trade the rule makes, which is why each target chooses it for itself, and why a policy
+change that turns it on or makes it longer is marked as one that lets more through.
+
+Before turning it on, its effect can be counted. While the rule is off, the broker writes a log
+line (`request.repeat_candidate`) for every request that would have been a repeat with a window
+of a week.
 
 ### A ceiling per target
 

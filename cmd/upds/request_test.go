@@ -388,3 +388,75 @@ func TestLockCommands(t *testing.T) {
 		t.Fatalf("after release: %s", out)
 	}
 }
+
+// The repeat rule, from the pipeline's side: the first request waits for a person, and the same
+// permissions asked for again are granted without anyone deciding. The command's output and the
+// request's page say on what that rests.
+func TestRequestGrantedAsARepeat(t *testing.T) {
+	l := newLoopFor(t, false, `targets:
+  - name: prod
+    platform: gcp
+    gcp: {project: my-project, member: "serviceAccount:apply@my-project.iam.gserviceaccount.com"}
+    claims: {repository: acme/infra}
+    repeat_within: 168h
+`)
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "plan.json")
+	// A topic and a bucket: nothing risky, nothing destroyed.
+	if err := os.WriteFile(plan, []byte(`{"format_version":"1.2","terraform_version":"1.9.8","resource_changes":[
+{"address":"google_pubsub_topic.events","mode":"managed","type":"google_pubsub_topic","name":"events","provider_name":"registry.terraform.io/hashicorp/google","change":{"actions":["create"],"before":null,"after":{}}},
+{"address":"google_storage_bucket.uploads","mode":"managed","type":"google_storage_bucket","name":"uploads","provider_name":"registry.terraform.io/hashicorp/google","change":{"actions":["create"],"before":null,"after":{}}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(record string, out *bytes.Buffer) chan error {
+		done := make(chan error, 1)
+		go func() {
+			done <- cmdRequest([]string{plan, "--broker", l.ts.URL, "--target", "prod", "--wait", "2m", "--wait-iam", "0", "-o", filepath.Join(dir, record)}, out)
+		}()
+		return done
+	}
+	var first bytes.Buffer
+	done := ask("first.json", &first)
+	l.decide("approve", done)
+	if err := <-done; err != nil {
+		t.Fatalf("the first request: %v\n%s", err, first.String())
+	}
+	if !strings.Contains(first.String(), "approved by bob (totp)") {
+		t.Fatalf("the first request's output:\n%s", first.String())
+	}
+
+	// Again, and nobody decides: the command comes back by itself.
+	var again bytes.Buffer
+	select {
+	case err := <-ask("again.json", &again):
+		if err != nil {
+			t.Fatalf("the same permissions again: %v\n%s", err, again.String())
+		}
+	case <-time.After(time.Minute):
+		t.Fatalf("the same permissions again waited for a person:\n%s", again.String())
+	}
+	if !strings.Contains(again.String(), "approved by policy (repeat_within: request ") || !strings.Contains(again.String(), "granted") {
+		t.Errorf("the repeat's output:\n%s", again.String())
+	}
+	if l.granter.granted != 2 {
+		t.Errorf("%d grant(s) made", l.granter.granted)
+	}
+	// Its page says that no person approved it, and links to the request that people did.
+	var rec requestRecord
+	raw, _ := os.ReadFile(filepath.Join(dir, "again.json"))
+	_ = json.Unmarshal(raw, &rec)
+	var earlier requestRecord
+	raw, _ = os.ReadFile(filepath.Join(dir, "first.json"))
+	_ = json.Unmarshal(raw, &earlier)
+	resp, err := http.Get(l.ts.URL + "/r/" + rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	for _, want := range []string{"no person: everything it asks for was approved in", `href="/r/` + earlier.ID + `"`, "The plan of this request was not looked at here"} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("the page of a repeat does not say %q", want)
+		}
+	}
+}

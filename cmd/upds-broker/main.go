@@ -587,6 +587,9 @@ func describe(p *broker.Policy) {
 		}
 		fmt.Printf("target %s (%s): %s; %d approval(s), %d when risky; ttl %s, max %s\n", t.Name, t.Platform, grantee,
 			t.Approvals, t.ApprovalsRisky, time.Duration(t.TTL), time.Duration(t.MaxTTL))
+		if t.RepeatWithin > 0 {
+			fmt.Printf("  no person is asked for what people approved within the last %s (repeat_within), unless it is risky or destroys\n", time.Duration(t.RepeatWithin))
+		}
 	}
 	if a := p.Admins; a != nil {
 		who := strings.Join(a.Approvers, ", ")

@@ -164,15 +164,20 @@ when there is something new to decide.</p>
   <thead><tr><th>The permission set</th><th>Who decides</th><th>State</th></tr></thead>
   <tbody>
   <tr><td>Only reads, nothing risky</td><td>Nobody. Granted at once and logged.</td><td>Built, for the reads a plan needs</td></tr>
-  <tr><td>Inside what the same target was approved for recently</td><td>Nobody. Granted and logged as a repeat.</td><td>Designed</td></tr>
+  <tr><td>Inside what people approved for the same target a short while ago, with nothing risky and nothing destroyed</td><td>Nobody. Granted and recorded as a repeat of that approval.</td><td>Built, after v1.0.0. Off unless a target turns it on</td></tr>
   <tr><td>Something new</td><td>One person from the owning team, not the one who started the run</td><td>Built</td></tr>
   <tr><td>Something risky: writes IAM, acts as another identity, reads secrets</td><td>Two people</td><td>Built</td></tr>
   </tbody>
 </table>
 </div>
+<p>The second row has a price, and the page says it: a repeat gives permissions that people approved to
+a change nobody looked at on the approval page. So it never applies to a risky set or to a plan that
+destroys, it rests on one earlier approval that is held to today's rules, it does not renew itself,
+and each target chooses it for itself.</p>
 <p>How well this scales depends on one number that nobody has published: how often a target asks for a
-set it was already approved for. It can be measured from plan history alone, and measuring it is part of
-the plan for this work.</p>
+set it was already approved for. The approval service writes that down for every request, also while
+the rule is off, so a team can count it before it decides. Measuring it across teams is part of the
+plan for this work.</p>
 
 <h2>A ladder, not a leap</h2>
 <p>No team has to take all of this at once. Each step stands on its own and removes something.</p>
