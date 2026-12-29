@@ -1,0 +1,138 @@
+{{define "content"}}
+<section class="hero">
+  <p class="label">Part two: the grant</p>
+  <h1>Four parts, on every platform.</h1>
+  <p class="lede">Someone must always be able to grant, or nothing ever runs. The question is how small
+  that someone can be, and what stands above it. UPDS answers with the same four parts on every
+  platform, each made from the platform's own IAM. It adds no permission system of its own.</p>
+</section>
+
+<h2>The four parts</h2>
+<dl class="terms">
+  <dt>An empty deploy identity</dt>
+  <dd>The identity that runs Terraform holds nothing between runs. Stolen between runs, it opens
+  nothing.</dd>
+  <dt>A ceiling</dt>
+  <dd>The most that can ever be granted to that identity. People set it once, by hand. Neither the
+  pipeline nor the grantor can change it.</dd>
+  <dt>A grantor that cannot use what it grants</dt>
+  <dd>It can write a grant under the ceiling. It cannot become the deploy identity, and it runs no code
+  from any repository.</dd>
+  <dt>A grant for one run that ends by itself</dt>
+  <dd>Exactly the approved permissions, with the end written into the grant. The platform enforces the
+  end, not a cleanup job.</dd>
+</dl>
+
+<figure class="fig wide">
+  <div class="scroll">{{figCeiling}}</div>
+  <figcaption><b>FIG. 5</b>Every run brings a grant of its own size. All of them sit under one line that
+  people drew once. A request that reaches above the line is refused before an approver is asked.</figcaption>
+</figure>
+
+<h2>The same parts, in each platform's own words</h2>
+<div class="noted">
+  <p>Nothing here is new machinery. Each part is something the platform already has. What UPDS adds is
+  the order they are used in, and the list of permissions that goes into the grant.</p>
+  <aside class="note"><b>State</b>Grants on AWS and Google Cloud are in release v1.0.0. The ceilings and
+  the Kubernetes grant are designed and are being built. This page says so row by row.</aside>
+</div>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col style="width:16%"><col style="width:28%"><col style="width:28%"><col></colgroup>
+  <thead><tr><th></th><th>AWS</th><th>Google Cloud</th><th>Kubernetes</th></tr></thead>
+  <tbody>
+  <tr><td><strong>Empty deploy identity</strong></td>
+    <td>A role with no policies. Its trust names one workflow of one repository.</td>
+    <td>A service account with no roles, or the run's own federated identity.</td>
+    <td>The run's own identity where the cluster can see it, or a service account made for the run.</td></tr>
+  <tr><td><strong>Ceiling</strong></td>
+    <td>A permissions boundary on the role. The grantor has no right to change or remove it.</td>
+    <td>An organisation policy: the grant roles may be given to the deploy identity and to nobody else.</td>
+    <td>An admission policy on what the grantor may write: which namespaces, never RBAC objects, never wildcards.</td></tr>
+  <tr><td><strong>Grantor</strong></td>
+    <td>Three IAM actions on that one role.</td>
+    <td>Role Administrator, and Project IAM Admin limited by a condition to the grant roles.</td>
+    <td>A small agent in the cluster. It fetches signed grants and needs no way in from outside.</td></tr>
+  <tr><td><strong>Grant</strong></td>
+    <td>An inline policy. Every statement ends at the expiry.</td>
+    <td>A custom role with exactly the approved permissions, bound with a time condition.</td>
+    <td>Roles with the exact verbs on the exact objects of the plan, bound to the run.</td></tr>
+  <tr><td><strong>What ends it</strong></td>
+    <td>The condition in the policy. The platform.</td>
+    <td>The condition in the binding. The platform.</td>
+    <td>The agent. Kubernetes has no expiry on a binding.</td></tr>
+  <tr><td><strong>State</strong></td>
+    <td>Grant built. Ceiling designed.</td>
+    <td>Grant built. Ceiling designed.</td>
+    <td>Designed.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>The API calls, all of them</h2>
+<div class="noted">
+  <p>This is every call the grant code makes on a platform. The list is short on purpose: a grantor
+  whose whole job fits in a table can be given exactly those rights and no others.</p>
+  <aside class="note"><b>Recorded, not written</b>The <a href="/run">page on one run</a> shows these
+  requests with their bodies. The build of this site records them from the grant code itself.</aside>
+</div>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col style="width:14%"><col style="width:40%"><col></colgroup>
+  <thead><tr><th>Platform</th><th>Call</th><th>What for</th></tr></thead>
+  <tbody>
+  <tr><td>Google Cloud</td><td><code>{{id "cloudresourcemanager.projects.getIamPolicy"}}</code></td><td>Read the project's policy, to see whether a grant is live and to edit it</td></tr>
+  <tr><td>Google Cloud</td><td><code>{{id "iam.projects.roles.get"}}</code>, <code>create</code>, <code>patch</code>, <code>undelete</code></td><td>Put exactly the approved permissions into the grant's role</td></tr>
+  <tr><td>Google Cloud</td><td><code>{{id "cloudresourcemanager.projects.setIamPolicy"}}</code></td><td>Bind the role with its expiry, and later remove the binding</td></tr>
+  <tr><td>Google Cloud</td><td><code>{{id "cloudresourcemanager.projects.testIamPermissions"}}</code></td><td>Asked by the run, as the deploy identity: is the grant in effect yet?</td></tr>
+  <tr><td>AWS</td><td><code>iam:GetRolePolicy</code></td><td>Is a grant already in place on the role?</td></tr>
+  <tr><td>AWS</td><td><code>iam:PutRolePolicy</code></td><td>Attach the approved actions, every statement ending at the expiry</td></tr>
+  <tr><td>AWS</td><td><code>iam:DeleteRolePolicy</code></td><td>Remove the grant</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>What each platform still lacks</h2>
+<div class="noted">
+  <p>The grantor exists because no platform offers one thing yet: an exact permission list, for one
+  run, that ends by itself, under a ceiling. Each platform is one step short of it, and each step is
+  small. If a platform took it, the grantor could go, and nothing would hold the right to edit IAM at
+  all.</p>
+  <aside class="note"><b>Measured, not guessed</b>The exact policy for the seven-resource AWS example
+  holds {{n "aws_example_actions"}} actions and {{n "aws_example_policy_chars"}} characters, as the tool
+  counts them when this site is built. The limit for a session or scope-down policy is
+  {{n "aws_session_policy_limit"}}.</aside>
+</div>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col style="width:14%"><col style="width:34%"><col style="width:26%"><col></colgroup>
+  <thead><tr><th>Platform</th><th>What is missing</th><th>What that forces</th><th>What would close it</th></tr></thead>
+  <tbody>
+  <tr><td>AWS</td><td>A session can be narrowed to a policy of at most {{n "aws_session_policy_limit"}} characters. A seven-resource change already needs {{n "aws_example_policy_chars"}}.</td><td>The exact list cannot travel with the session. It has to be written onto the role by a grantor.</td><td>Larger scope-down policies, or a policy passed by reference.</td></tr>
+  <tr><td>AWS</td><td>A role's trust policy can test the repository, the workflow and the environment of a run. It cannot test the run itself.</td><td>While a grant is live, another run of the same workflow holds it too.</td><td>The run's id as a condition key.</td></tr>
+  <tr><td>Google Cloud</td><td>A session can be narrowed for Cloud Storage only. Privileged Access Manager grants roles fixed in advance.</td><td>The exact list has to be put into a custom role by a grantor.</td><td>A grant request that carries a permission list.</td></tr>
+  <tr><td>Google Cloud</td><td>The right to edit a project's policy can be limited to certain roles. It cannot be limited to certain members.</td><td>The ceiling needs an organisation policy, so it needs an organisation.</td><td>A condition on who receives a role.</td></tr>
+  <tr><td>Google Cloud</td><td>A policy change takes effect in typically {{n "gcp_propagation_typical_minutes"}} minutes.</td><td>Every run waits before it can apply.</td><td>Faster effect for time-bound bindings.</td></tr>
+  <tr><td>Kubernetes</td><td>A RoleBinding has no expiry.</td><td>An agent has to delete it, and a missed delete leaves it in place.</td><td>An expiry on the binding.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>Two ways to run it</h2>
+<p>The exact grant is the full design. There is also a way with nothing to operate, built only from what
+a platform and a CI system already offer. It grants the stack's role instead of the change's list. A team
+can start there and move on.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col style="width:22%"><col style="width:39%"><col></colgroup>
+  <thead><tr><th></th><th>Native gate</th><th>Exact grant</th></tr></thead>
+  <tbody>
+  <tr><td><strong>What is granted</strong></td><td>The least-privilege role of the whole stack</td><td>The permissions of this one change</td></tr>
+  <tr><td><strong>Who approves</strong></td><td>The CI system's reviewers, or the cloud's own approval service</td><td>People with passkeys, under rules such as two approvers for risky changes</td></tr>
+  <tr><td><strong>What you operate</strong></td><td>Nothing</td><td>The approval service</td></tr>
+  <tr><td><strong>Where the list is seen</strong></td><td>In the pull request comment</td><td>On the approval page, signed with the decision</td></tr>
+  <tr><td><strong>State</strong></td><td>The role generator and the pull request comment are built. The cloud-side setup is being written.</td><td>Built for Google Cloud and AWS</td></tr>
+  </tbody>
+</table>
+</div>
+{{end}}

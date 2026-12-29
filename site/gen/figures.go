@@ -66,6 +66,8 @@ func newFigures(dataDir string) (*figures, error) {
 	if f.ex, err = loadExample(filepath.Join(dataDir, "..", "..")); err != nil {
 		return nil, err
 	}
+	f.facts["aws_example_actions"] = fact{Value: float64(len(f.ex.AWS.Permissions["aws"])), Source: "upds permissions examples/aws-localstack/plan-create.json, computed when the site is built"}
+	f.facts["aws_example_policy_chars"] = fact{Value: float64(f.ex.AWSPolicySize), Source: "the size of the exact policy for examples/aws-localstack/plan-create.json as the tool counts it for AWS's limits, computed when the site is built"}
 	return f, f.agree()
 }
 

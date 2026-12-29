@@ -165,6 +165,12 @@ svg .s-grant { stroke: var(--grant); }
 .path li span { display: block; margin-top: 0.35rem; color: var(--ink-2); font-size: 0.8125rem; }
 .path li.is-grant b { color: var(--grant); }
 
+/* Terms and what they mean, set as a ruled list. */
+.terms { margin: 2rem 0 0; border-top: 1.5px solid var(--ink); }
+.terms dt { font-weight: 700; padding-top: 0.9rem; }
+.terms dd { margin: 0.2rem 0 0; padding-bottom: 0.9rem; border-bottom: 1px solid var(--rule); color: var(--ink-2); }
+.terms dd:last-child { border-bottom: 1.5px solid var(--ink); }
+
 /* A file taken apart: each piece of it beside what the piece is for. */
 .anatomy { display: grid; grid-template-columns: subgrid; margin-top: 2rem; border-top: 1.5px solid var(--ink); }
 .anatomy > pre { grid-column: 1; margin: 0; padding: 1rem 0; font: 400 0.8125rem/1.6 var(--mono); white-space: pre; overflow-x: auto; border-bottom: 1px solid var(--rule); }

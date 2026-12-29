@@ -19,6 +19,7 @@ import (
 	"github.com/Eric-Jalal/upds/internal/derive"
 	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/plan"
+	"github.com/Eric-Jalal/upds/internal/policy"
 	"github.com/Eric-Jalal/upds/internal/registry"
 	"github.com/Eric-Jalal/upds/internal/report"
 )
@@ -41,6 +42,8 @@ type example struct {
 	AWS      *report.Doc
 	GCPCalls []call
 	AWSCalls []call
+	// AWSPolicySize is the size of the exact policy for the AWS example, as AWS counts it.
+	AWSPolicySize int
 }
 
 // The instant the examples are granted at, fixed so that the site builds the same every time.
@@ -61,6 +64,11 @@ func loadExample(repo string) (*example, error) {
 	if ex.AWSCalls, err = recordAWS(ex.AWS.Permissions["aws"]); err != nil {
 		return nil, fmt.Errorf("recording the AWS grant: %w", err)
 	}
+	exact, _, err := policy.NewAWSPolicy(ex.AWS.Permissions["aws"], policy.AWSOptions{})
+	if err != nil {
+		return nil, err
+	}
+	ex.AWSPolicySize = exact.Size()
 	return ex, nil
 }
 

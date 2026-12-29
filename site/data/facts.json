@@ -145,5 +145,29 @@
   "scale_runs_per_target_per_working_day": {
     "value": 0.5,
     "source": "an assumption made for the illustration, not a measurement"
+  },
+  "aws_session_policy_limit": {
+    "value": 2048,
+    "source": "AWS STS API reference, AssumeRole and GetScopedCredentials: a session or scope-down policy cannot exceed 2,048 characters",
+    "read": "2026-12-22"
+  },
+  "aws_inline_policy_limit": {
+    "value": 10240,
+    "source": "AWS IAM quotas: the inline policies of a role cannot exceed 10,240 characters in total",
+    "read": "2026-12-22"
+  },
+  "gcp_custom_role_supported": {
+    "value": 2523,
+    "source": "the 2,637 distinct permissions of the generated Google catalog compared with Google's table of custom role support",
+    "read": "2026-12-22"
+  },
+  "gcp_catalog_permissions": {
+    "value": 2637,
+    "source": "distinct permissions in catalog/gcp.jsonl, release v1.0.0"
+  },
+  "gcp_custom_role_unsupported": {
+    "value": 12,
+    "source": "permissions of the generated Google catalog that Google's table marks as not supported in custom roles",
+    "read": "2026-12-22"
   }
 }
