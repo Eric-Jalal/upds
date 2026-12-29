@@ -102,7 +102,12 @@ func (c *common) derive(planPath string) (*derive.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	reg, err := registry.Load(registry.Options{NoCatalog: c.noCatalog, UserDirs: c.manifests, Vendor: vendor})
+	// Only the declarations of the plan's own types are needed.
+	types := make([]string, 0, len(p.Changes))
+	for _, ch := range p.Changes {
+		types = append(types, ch.Type)
+	}
+	reg, err := registry.Load(registry.Options{NoCatalog: c.noCatalog, UserDirs: c.manifests, Vendor: vendor, Types: types})
 	if err != nil {
 		return nil, err
 	}
@@ -415,13 +420,19 @@ func cmdCatalog(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// One line per provider: a platform can have more than one (hashicorp/aws and
+	// hashicorp/awscc both manage AWS).
 	type stats struct{ types, complete, gaps, hybrid int }
 	per := map[string]*stats{}
 	for _, m := range reg.Manifests() {
-		s := per[m.Platform]
+		key := m.Platform
+		if m.Provider != nil && m.Provider.Name != "" {
+			key = m.Provider.Name
+		}
+		s := per[key]
 		if s == nil {
 			s = &stats{}
-			per[m.Platform] = s
+			per[key] = s
 		}
 		s.types++
 		if len(m.Gaps) > 0 {
@@ -433,17 +444,22 @@ func cmdCatalog(args []string, stdout io.Writer) error {
 			s.hybrid++
 		}
 	}
-	info := registry.CatalogInfo()
-	var platforms []string
-	for p := range per {
-		platforms = append(platforms, p)
+	// What each generated catalog was built from, by the provider it names.
+	built := map[string]string{}
+	for _, line := range registry.CatalogInfo() {
+		provider, _, _ := strings.Cut(line, " ")
+		built[provider] = strings.TrimPrefix(line, provider+" ")
 	}
-	sort.Strings(platforms)
-	for _, p := range platforms {
+	var providers []string
+	for p := range per {
+		providers = append(providers, p)
+	}
+	sort.Strings(providers)
+	for _, p := range providers {
 		s := per[p]
-		fmt.Fprintf(stdout, "%-11s %5d types: %d fully declared, %d with gaps, %d refined by curated manifests", p, s.types, s.complete, s.gaps, s.hybrid)
-		if info[p] != "" {
-			fmt.Fprintf(stdout, " (%s)", info[p])
+		fmt.Fprintf(stdout, "%-22s %5d types: %d fully declared, %d with gaps, %d refined by curated manifests", p, s.types, s.complete, s.gaps, s.hybrid)
+		if built[p] != "" {
+			fmt.Fprintf(stdout, " (catalog of %s)", built[p])
 		}
 		fmt.Fprintln(stdout)
 	}

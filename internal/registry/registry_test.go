@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/Eric-Jalal/upds/internal/manifest"
@@ -74,5 +75,42 @@ func TestCuratedMergedOnceAndSettlesGaps(t *testing.T) {
 				t.Errorf("%s: operation %s doubled", action, op.Call)
 			}
 		}
+	}
+}
+
+// Loading for a plan's own types gives the same answers as loading everything, and decodes far
+// fewer manifests.
+func TestLoadForTypesAgreesWithLoadingEverything(t *testing.T) {
+	all, err := Load(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	types := []string{"aws_s3_bucket", "google_pubsub_topic", "awscc_s3_bucket", "kubernetes_secret", "google_storage_bucket", "no_such_type"}
+	some, err := Load(Options{Types: types})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"terraform", "opentofu"} {
+		for _, typ := range types {
+			a, b := all.Lookup(tool, typ), some.Lookup(tool, typ)
+			if (a == nil) != (b == nil) {
+				t.Fatalf("%s %s: found in one registry only", tool, typ)
+			}
+			if a == nil {
+				continue
+			}
+			x, _ := json.Marshal(a)
+			y, _ := json.Marshal(b)
+			if string(x) != string(y) {
+				t.Errorf("%s %s: the two registries give different manifests", tool, typ)
+			}
+		}
+	}
+	if n, m := len(some.Manifests()), len(all.Manifests()); n >= m/10 {
+		t.Errorf("loading for %d types decoded %d manifests of %d", len(types), n, m)
+	}
+	// A type that only the generated catalog knows (the curated manifests are always loaded).
+	if all.Lookup("terraform", "aws_accessanalyzer_analyzer") == nil || some.Lookup("terraform", "aws_accessanalyzer_analyzer") != nil {
+		t.Error("a type that was not asked for was loaded")
 	}
 }

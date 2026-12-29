@@ -28,11 +28,22 @@ type Options struct {
 	// Vendor holds declarations providers ship in their own binaries. They refine the catalog
 	// and the curated manifests; user directories refine them.
 	Vendor []*manifest.Manifest
+	// Types are the type names that will be looked up. When set, only catalog manifests that
+	// declare one of them are decoded: a plan uses a few types, the catalogs hold thousands, and
+	// decoding all of them is most of the time a small plan takes. Empty loads everything.
+	Types []string
 }
 
 // Load builds a registry.
 func Load(opts Options) (*Registry, error) {
 	r := &Registry{byType: map[string]*manifest.Manifest{}}
+	var wanted map[string]bool
+	if len(opts.Types) > 0 {
+		wanted = map[string]bool{}
+		for _, t := range opts.Types {
+			wanted[t] = true
+		}
+	}
 	if !opts.NoCatalog {
 		entries, err := fs.Glob(catalog.Files, "*.jsonl")
 		if err != nil {
@@ -43,7 +54,7 @@ func Load(opts Options) (*Registry, error) {
 			if err != nil {
 				return nil, err
 			}
-			ms, err := manifest.ParseJSONL(f, "catalog/"+name)
+			ms, err := manifest.ParseJSONLFor(f, "catalog/"+name, wanted)
 			f.Close()
 			if err != nil {
 				return nil, err
