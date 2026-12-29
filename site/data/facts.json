@@ -156,18 +156,33 @@
     "read": "2026-12-22"
   },
   "gcp_custom_role_supported": {
-    "value": 2523,
-    "source": "the 2,637 distinct permissions of the generated Google catalog compared with Google's table of custom role support",
-    "read": "2026-12-22"
+    "value": 2547,
+    "source": "the distinct permissions of the generated Google catalog held against Google's table of custom role support (internal/grant/gcp-custom-role-support.txt)",
+    "read": "2026-12-29"
   },
   "gcp_catalog_permissions": {
-    "value": 2637,
-    "source": "distinct permissions in catalog/gcp.jsonl, release v1.0.0"
+    "value": 2636,
+    "source": "distinct permissions in catalog/gcp.jsonl, counted by a test"
   },
   "gcp_custom_role_unsupported": {
     "value": 12,
     "source": "permissions of the generated Google catalog that Google's table marks as not supported in custom roles",
-    "read": "2026-12-22"
+    "read": "2026-12-29"
+  },
+  "gcp_custom_role_testing": {
+    "value": 42,
+    "source": "permissions of the generated Google catalog that Google's table marks as in testing for custom roles",
+    "read": "2026-12-29"
+  },
+  "gcp_custom_role_unlisted": {
+    "value": 35,
+    "source": "permissions of the generated Google catalog that Google's table does not have (catalog/gcp-unlisted.txt)",
+    "read": "2026-12-29"
+  },
+  "gcp_permissions_listed": {
+    "value": 14696,
+    "source": "Google Cloud IAM, custom roles permission support levels: every permission with its level",
+    "read": "2026-12-29"
   },
   "mercari_applies_per_day": {
     "value": 300,

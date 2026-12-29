@@ -155,7 +155,11 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 		for _, p := range list {
 			pattern := c.fold(platform, p)
 			for _, k := range known {
-				if ok, _ := path.Match(pattern, c.fold(platform, k)); ok {
+				name := c.fold(platform, k)
+				if ok, _ := path.Match(pattern, name); ok {
+					continue patterns
+				}
+				if ok, _ := path.Match(pattern, shortName(platform, name)); ok {
 					continue patterns
 				}
 			}
@@ -164,6 +168,23 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// shortName is a permission's name as a pattern is most likely to mean it. Google writes the
+// permissions of a few services with the service's address before a slash:
+// iam.googleapis.com/workloadIdentityPools.create. A pattern such as iam.* is meant to speak of
+// those too, and * does not reach across a slash. So such a permission is also held against a
+// pattern under the name it would have in the common shape: iam.workloadIdentityPools.create.
+// Either way a deny pattern refuses it, and an allow pattern lets it through.
+func shortName(platform, perm string) string {
+	if platform != "gcp" {
+		return perm
+	}
+	service, rest, ok := strings.Cut(perm, ".googleapis.com/")
+	if !ok || service == "" || rest == "" || strings.ContainsAny(service, "./") {
+		return perm
+	}
+	return service + "." + rest
 }
 
 // fold makes names comparable: AWS ignores case in the names of actions.
@@ -188,9 +209,16 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 		return c.outsideKubernetes(perms)
 	}
 	matches := func(patterns []string, perm string) bool {
+		short := shortName(platform, perm)
 		for _, p := range patterns {
-			if ok, _ := path.Match(c.fold(platform, p), perm); ok {
+			pattern := c.fold(platform, p)
+			if ok, _ := path.Match(pattern, perm); ok {
 				return true
+			}
+			if short != perm {
+				if ok, _ := path.Match(pattern, short); ok {
+					return true
+				}
 			}
 		}
 		return false

@@ -612,6 +612,17 @@ Cloud reads it as intended is not verified.
 
 * Google Cloud grants are project-level. Permissions that exist only at organization, folder or
   billing-account level are reported and not granted.
+* A Google Cloud grant is a custom role, and a custom role cannot hold every permission. The
+  broker carries Google's table of what a custom role can hold (read on the day
+  `upds-broker check` names). A request that needs a permission the table marks as not supported
+  is refused when it arrives, with the permission named, and not after people approved. In the
+  generated catalog that is nine resource types: domain registration, the GKE hub fleet, IAM
+  deny and access boundary policies, and organization policies. A permission the table does not
+  have at all may be newer than the table, or no permission: the request is made, and the
+  approval page shows the name and says that Google refuses the whole grant if it is none.
+* Google writes the permissions of a few services with the service's address before a slash,
+  such as `iam.googleapis.com/workloadIdentityPools.create`. In a ceiling, a pattern for the
+  service (`iam.*`) speaks of those too.
 * IAM changes take seconds to a few minutes to apply. `upds request` waits on Google Cloud. On
   AWS it waits 10 seconds.
 * At most `slots` runs per target hold a grant at the same time.

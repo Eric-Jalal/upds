@@ -441,6 +441,21 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 	if out := t.Ceiling.Outside(t.Platform, r.Permissions); len(out) > 0 {
 		return refuse(422, "%d permission(s) are outside the ceiling of target %s and can never be granted to it: %s", len(out), t.Name, ceiling.Explain(out, 5))
 	}
+	if t.Platform == "gcp" {
+		// A grant on Google Cloud is a custom role. What Google's own table says a custom role
+		// cannot hold can never be granted, and Google refuses a role that names it. That is
+		// said now, when the request arrives, and not after people approved. What applies
+		// above the project is left out of the grant anyway and is not looked at here.
+		project, _ := grant.SplitProjectLevel(r.Permissions)
+		notSupported, unlisted := grant.GCPOutsideCustomRoles(project)
+		if len(notSupported) > 0 {
+			return refuse(422, "%d permission(s) cannot be held by a custom role, so this change cannot be granted on Google Cloud: %s (Google's table, read %s)",
+				len(notSupported), listSome(notSupported, 5), grant.GCPSupportRead())
+		}
+		// A name the table does not have may be a new permission, or no permission at all.
+		// It is shown to the approver, with what follows if it is none.
+		r.Unlisted = unlisted
+	}
 	switch {
 	case len(r.Permissions) == 0:
 		return refuse(422, "the plan needs no %s permissions: nothing to grant", t.Platform)

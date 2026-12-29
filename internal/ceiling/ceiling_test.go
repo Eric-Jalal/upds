@@ -149,3 +149,37 @@ func TestExplain(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// Google writes the permissions of a few services with the service's address before a slash. A
+// pattern for the service speaks of them too: a deny pattern refuses them, and an allow pattern
+// lets them through. A * does not reach across the slash by itself.
+func TestGoogleNamesWithAServiceAddress(t *testing.T) {
+	pool := "iam.googleapis.com/workloadIdentityPools.create"
+	for name, c := range map[string]struct {
+		ceiling *Ceiling
+		outside bool
+	}{
+		"denied by the service's pattern":   {&Ceiling{Deny: []string{"iam.*"}}, true},
+		"denied by a narrower pattern":      {&Ceiling{Deny: []string{"iam.workloadIdentityPools.*"}}, true},
+		"denied under its full name":        {&Ceiling{Deny: []string{"iam.googleapis.com/workloadIdentityPools.*"}}, true},
+		"denied by a pattern for the verb":  {&Ceiling{Deny: []string{"*.create"}}, true},
+		"not denied by another service's":   {&Ceiling{Deny: []string{"storage.*"}}, false},
+		"allowed by the service's pattern":  {&Ceiling{Allow: []string{"iam.*"}}, false},
+		"allowed under its full name":       {&Ceiling{Allow: []string{"iam.googleapis.com/*"}}, false},
+		"not allowed by another service's":  {&Ceiling{Allow: []string{"storage.*"}}, true},
+		"allowed, and denied more narrowly": {&Ceiling{Allow: []string{"iam.*"}, Deny: []string{"iam.workloadIdentityPools.create"}}, true},
+	} {
+		if got := len(c.ceiling.Outside("gcp", []string{pool})) == 1; got != c.outside {
+			t.Errorf("%s: outside %v, want %v", name, got, c.outside)
+		}
+	}
+	// A pattern for it is not reported as matching nothing.
+	c := &Ceiling{Deny: []string{"iam.workloadIdentityPools.*", "iam.workloadIdentityPool.*"}}
+	if got := c.Unmatched("gcp", []string{pool}); !reflect.DeepEqual(got, []string{"iam.workloadIdentityPool.*"}) {
+		t.Errorf("unmatched %v", got)
+	}
+	// On another platform a name is what it is.
+	if shortName("aws", "iam.googleapis.com/x.y") != "iam.googleapis.com/x.y" || shortName("gcp", "cloudonefs.isiloncloud.com/clusters.get") != "cloudonefs.isiloncloud.com/clusters.get" {
+		t.Error("a name was shortened that is not Google's own service")
+	}
+}

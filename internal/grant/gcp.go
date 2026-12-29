@@ -54,7 +54,9 @@ var (
 	roleIDPattern  = regexp.MustCompile(`^[a-zA-Z0-9_.]{3,64}$`)
 	// Only machine identities: a person never receives a pipeline grant.
 	memberPattern = regexp.MustCompile(`^(serviceAccount:[a-z0-9-]+@[a-z0-9.-]+\.iam\.gserviceaccount\.com|principal://[^\s]+|principalSet://[^\s]+)$`)
-	permPattern   = regexp.MustCompile(`^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+){2,}$`)
+	// service.resource.verb, or for some services the service's address and a slash before the
+	// resource: iam.googleapis.com/workloadIdentityPools.create is such a permission's name.
+	permPattern = regexp.MustCompile(`^([a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+){2,}|[a-z][a-z0-9-]*(\.[a-z0-9-]+)+/[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+)+)$`)
 )
 
 // GCP talks to the IAM and Resource Manager APIs.

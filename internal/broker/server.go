@@ -22,6 +22,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/totp"
 )
 
@@ -764,6 +765,8 @@ type pageView struct {
 	Outcome string
 	// PRURL links to the pull request of the comment flow.
 	PRURL string
+	// Listed is the day Google's table of permissions was read.
+	Listed string
 	// Reported is what the runner said about the run, in a fixed order.
 	Reported []reportedDetail
 }
@@ -846,7 +849,7 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 			req.event(s.Svc.now(), why)
 		}
 	}
-	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req)}
+	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req), Listed: grant.GCPSupportRead()}
 	if perr == nil && v.Pending {
 		if names, err := s.Svc.deciders(r.Context(), p, req); err == nil {
 			v.Approvers = names

@@ -23,9 +23,11 @@ const rolesIndexURL = "https://cloud.google.com/iam/docs/roles-permissions"
 
 var (
 	servicePageLink = regexp.MustCompile(`href="/iam/docs/roles-permissions/([a-z0-9]+)"`)
-	permissionName  = regexp.MustCompile(`class="permission-name add-link" id="([a-zA-Z0-9_.]+)"`)
-	roleTitle       = regexp.MustCompile(`class="role-title add-link" id="([a-zA-Z0-9_.]+)"`)
-	codeEntry       = regexp.MustCompile(`<code translate="no" dir="ltr">([^<]*(?:<wbr>[^<]*)*)</code>`)
+	// The id is the name made safe for an address: a slash in it is written as an underscore.
+	// Where a name has one, the page gives the name itself in data-text.
+	permissionName = regexp.MustCompile(`class="permission-name add-link" id="([a-zA-Z0-9_.]+)"(?: data-text="([^"]+)")?`)
+	roleTitle      = regexp.MustCompile(`class="role-title add-link" id="([a-zA-Z0-9_.]+)"`)
+	codeEntry      = regexp.MustCompile(`<code translate="no" dir="ltr">([^<]*(?:<wbr>[^<]*)*)</code>`)
 )
 
 // loadGoogleRoles reads the compiled list from the cache, or scrapes the index pages once.
@@ -92,6 +94,10 @@ func loadGoogleRoles(cacheDir, date string) (*googleRoles, error) {
 // parseRolesPage collects a service page's permissions and its roles' permission lists.
 func parseRolesPage(page string, perms map[string]bool, roles map[string][]string) {
 	for _, m := range permissionName.FindAllStringSubmatch(page, -1) {
+		if m[2] != "" && listedPermission.MatchString(m[2]) {
+			perms[m[2]] = true // the name as Google writes it, with its slash
+			continue
+		}
 		perms[m[1]] = true
 	}
 	titles := roleTitle.FindAllStringSubmatchIndex(page, -1)
@@ -112,7 +118,8 @@ func parseRolesPage(page string, perms map[string]bool, roles map[string][]strin
 		var rp []string
 		for _, c := range codeEntry.FindAllStringSubmatch(section, -1) {
 			p := strings.ReplaceAll(c[1], "<wbr>", "")
-			if strings.Count(p, ".") >= 2 && !strings.ContainsAny(p, " */") {
+			// A slash belongs to the names Google writes with a service's address.
+			if strings.Count(p, ".") >= 2 && !strings.ContainsAny(p, " *") && listedPermission.MatchString(p) {
 				rp = append(rp, p)
 				perms[p] = true
 			}

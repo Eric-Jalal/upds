@@ -96,6 +96,32 @@ The current catalogs were generated on 2026-12-16 from terraform-provider-google
 iam-dataset `ef8d42f31316`, and from iam-policy-autopilot `32f2c034f856` (terraform-provider-aws
 v6.66.0). The awscc catalog was converted on 2026-12-29 from terraform-provider-awscc v1.112.0.
 
+## Held against Google's own list
+
+A grant on Google Cloud is a custom role, and Google refuses a role that names something that is
+no permission. So every permission the Google catalog names is held against Google's table of
+permissions (`internal/grant/gcp-custom-role-support.txt`, made by `upds-gen gcp-custom-roles`
+from the page "Custom roles permission support levels") by a test:
+
+* each name has the shape of a permission;
+* each name is in Google's table, except the ones in [`gcp-unlisted.txt`](gcp-unlisted.txt). That
+  list can only get shorter: a new name that is not in the table fails the test, and so does a
+  listed name that is no longer missing.
+
+On 2026-12-29 that check found 25 names that were no permissions, and they were corrected in
+`gcp.jsonl` by the rules the generator has since then:
+
+| What the dataset wrote | What Google's name is |
+|---|---|
+| `iam.googleapis.com-workloadIdentityPools.create` (a dash) | `iam.googleapis.com/workloadIdentityPools.create`: Google writes the permissions of workload identity pools and workforce pools with the service's address and a slash |
+| `looker.googleapis.com/looker.instances.get` | `looker.instances.get` |
+| `CALLBACK`, `No permissions required.` | not names at all, left out |
+
+The catalog was corrected line by line, not generated anew: 9 of its lines changed. 35 names that
+the generator made by its naming rule are still not in Google's table and are listed in
+`gcp-unlisted.txt`. The approval service shows such a name to the approver, with what follows if
+it is no permission.
+
 ## Conditions
 
 Where the provider source guards a request with a check on the configuration, the generator

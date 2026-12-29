@@ -28,6 +28,8 @@ func main() {
 		err = runAWS(os.Args[2:])
 	case "awscc":
 		err = runAWSCC(os.Args[2:])
+	case "gcp-custom-roles":
+		err = runGCPCustomRoles(os.Args[2:])
 	case "gcp-dump":
 		if len(os.Args) < 3 {
 			usage()
@@ -47,8 +49,42 @@ func usage() {
   upds-gen gcp -provider <terraform-provider-google checkout> -version <tag> -iam-dataset <commit> [-out catalog]
   upds-gen aws -autopilot <awslabs/iam-policy-autopilot commit> [-out catalog]
   upds-gen awscc -provider <terraform-provider-awscc checkout> -version <tag> [-out catalog]
+  upds-gen gcp-custom-roles [-from page.html] [-read 2026-12-29] [-out internal/grant/gcp-custom-role-support.txt]
   upds-gen gcp-dump <checkout> [terraform type...]`)
 	os.Exit(2)
+}
+
+// runGCPCustomRoles writes Google's table of which permissions a custom role can hold, as the
+// file the grant code carries.
+func runGCPCustomRoles(args []string) error {
+	fs := flag.NewFlagSet("gcp-custom-roles", flag.ExitOnError)
+	from := fs.String("from", "", "read the page from this file, not from Google")
+	read := fs.String("read", time.Now().UTC().Format("2006-01-02"), "the day the page was read")
+	out := fs.String("out", "internal/grant/gcp-custom-role-support.txt", "the file to write")
+	_ = fs.Parse(args)
+	var table map[string]string
+	var err error
+	if *from != "" {
+		var page []byte
+		if page, err = os.ReadFile(*from); err == nil {
+			table, err = gcp.ParseCustomRoleSupport(string(page))
+		}
+	} else {
+		table, err = gcp.FetchCustomRoleSupport()
+	}
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(*out)
+	if err != nil {
+		return err
+	}
+	if err := gcp.WriteCustomRoleSupport(f, table, *read); err != nil {
+		f.Close()
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "upds-gen: %d permissions written to %s\n", len(table), *out)
+	return f.Close()
 }
 
 func runGCP(args []string) error {

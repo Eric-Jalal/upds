@@ -575,6 +575,12 @@ func describe(p *broker.Policy) {
 		fmt.Printf("approver teams (GitHub): %s\n", strings.Join(p.Teams, ", "))
 	}
 	for _, t := range p.Targets {
+		if t.Platform == "gcp" {
+			fmt.Printf("Google's table of what a custom role can hold: %d permissions, read %s\n", grant.GCPListed(), grant.GCPSupportRead())
+			break
+		}
+	}
+	for _, t := range p.Targets {
 		grantee := ""
 		if t.GCP != nil {
 			grantee = t.GCP.Member + " via projects/" + t.GCP.Project + "/roles/" + t.GCP.RoleID

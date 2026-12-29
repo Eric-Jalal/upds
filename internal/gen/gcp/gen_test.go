@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -150,5 +151,94 @@ func TestSingular(t *testing.T) {
 		if got := singular(in); got != want {
 			t.Errorf("%s: got %s want %s", in, got, want)
 		}
+	}
+}
+
+// The dataset misnames some permissions in three ways. Each was held against Google's own table.
+func TestDocumentedName(t *testing.T) {
+	for in, want := range map[string]string{
+		"storage.buckets.create":                           "storage.buckets.create",
+		"iam.googleapis.com-workloadIdentityPools.create":  "iam.googleapis.com/workloadIdentityPools.create",
+		"iam.googleapis.com-workforcePoolProviderKeys.get": "iam.googleapis.com/workforcePoolProviderKeys.get",
+		"looker.googleapis.com/looker.instances.get":       "looker.instances.get",
+		"alloydb.googleapis.com/alloydb.clusters.export":   "alloydb.clusters.export",
+		"iam.googleapis.com/workloadIdentityPools.create":  "iam.googleapis.com/workloadIdentityPools.create",
+		"cloudonefs.isiloncloud.com/clusters.get":          "cloudonefs.isiloncloud.com/clusters.get",
+	} {
+		if got, ok := documentedName(in); !ok || got != want {
+			t.Errorf("%s: %q, %v, want %q", in, got, ok, want)
+		}
+	}
+	for _, none := range []string{"", "CALLBACK", "No permissions required.", "<service>.<resource>.getIamPolicy"} {
+		if got, ok := documentedName(none); ok {
+			t.Errorf("%q was taken for a permission: %q", none, got)
+		}
+	}
+}
+
+// Google's role pages give a permission's name in data-text where its id cannot hold it.
+func TestRolePagesGiveNamesWithASlash(t *testing.T) {
+	page := `<h3 class="permission-name add-link" id="iam.googleapis.com_workloadIdentityPools.create" data-text="iam.googleapis.com/workloadIdentityPools.create" tabindex="-1">x</h3>
+<h3 class="permission-name add-link" id="iam.roles.create" data-text="iam.roles.create" tabindex="-1">y</h3>
+<h3 class="permission-name add-link" id="storage.buckets.get">z</h3>
+<h2 class="role-title add-link" id="iam.workloadIdentityPoolAdmin">Admin</h2>
+<td class="role-permissions"><code translate="no" dir="ltr">iam.<wbr>googleapis.<wbr>com/<wbr>workloadIdentityPools.<wbr>create</code>
+<code translate="no" dir="ltr">iam.<wbr>roles.<wbr>create</code><code translate="no" dir="ltr">iam.<wbr>roles.*</code></td>`
+	perms, roles := map[string]bool{}, map[string][]string{}
+	parseRolesPage(page, perms, roles)
+	for _, want := range []string{"iam.googleapis.com/workloadIdentityPools.create", "iam.roles.create", "storage.buckets.get"} {
+		if !perms[want] {
+			t.Errorf("the page's permissions lack %s: %v", want, perms)
+		}
+	}
+	if perms["iam.googleapis.com_workloadIdentityPools.create"] {
+		t.Error("the id was taken for the name")
+	}
+	if got := roles["roles/iam.workloadIdentityPoolAdmin"]; len(got) != 2 || got[0] != "iam.googleapis.com/workloadIdentityPools.create" || got[1] != "iam.roles.create" {
+		t.Errorf("the role's permissions: %v", got)
+	}
+}
+
+// Google's table of custom role support, from its page and into the file the grant code carries.
+func TestCustomRoleSupportTable(t *testing.T) {
+	row := func(name, level string) string {
+		return `<tr>
+      <td class="column1-class"><code translate="no" dir="ltr">` + name + `</code></td>
+      <td class="column2-class"><code translate="no" dir="ltr">` + level + `</code></td>
+    </tr>`
+	}
+	var page strings.Builder
+	page.WriteString(`<table><thead><tr><th>Support level</th><th>Description</th></tr></thead><tbody><tr><td><code>SUPPORTED</code></td><td>The permission is fully supported in custom roles.</td></tr></tbody></table><table><tbody class="list">`)
+	for i := 0; i < 10000; i++ {
+		page.WriteString(row(fmt.Sprintf("storage.things.verb%d", i), "SUPPORTED"))
+	}
+	page.WriteString(row("iam.googleapis.com/workloadIdentityPools.create", "SUPPORTED"))
+	page.WriteString(row("gkehub.fleet.create", "NOT_SUPPORTED"))
+	page.WriteString(row("apigee.things.get", "TESTING"))
+	page.WriteString(`</tbody></table>`)
+	table, err := ParseCustomRoleSupport(page.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(table) != 10003 || table["gkehub.fleet.create"] != "NOT_SUPPORTED" || table["iam.googleapis.com/workloadIdentityPools.create"] != "SUPPORTED" || table["apigee.things.get"] != "TESTING" {
+		t.Fatalf("%d rows, %v", len(table), table["gkehub.fleet.create"])
+	}
+	var out strings.Builder
+	if err := WriteCustomRoleSupport(&out, table, "2026-12-29"); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{"# Read: 2026-12-29\n", "# 10003 permissions: 10001 supported (S), 1 in testing (T), 1 not supported (N).\n", "\nN gkehub.fleet.create\n",
+		"\nS iam.googleapis.com/workloadIdentityPools.create\n", "\nT apigee.things.get\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the file lacks %q", want)
+		}
+	}
+	// A page that has lost most of its rows, or holds something that is no name, is refused.
+	if _, err := ParseCustomRoleSupport(row("storage.buckets.get", "SUPPORTED")); err == nil {
+		t.Error("a page with one row was taken for the table")
+	}
+	if _, err := ParseCustomRoleSupport(page.String() + row("not a permission", "SUPPORTED")); err == nil {
+		t.Error("a row that is no permission's name was taken")
 	}
 }

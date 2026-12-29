@@ -67,11 +67,12 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		for id, method := range api.Methods {
 			idPrefix, _, _ := strings.Cut(id, ".")
 			for _, p := range method.Permissions {
-				if p.Name == "" {
+				name, ok := documentedName(p.Name)
+				if !ok {
 					continue
 				}
-				idx.byMethod[id] = append(idx.byMethod[id], p.Name)
-				permPrefix, _, _ := strings.Cut(p.Name, ".")
+				idx.byMethod[id] = append(idx.byMethod[id], name)
+				permPrefix, _, _ := strings.Cut(name, ".")
 				if prefixVotes[idPrefix] == nil {
 					prefixVotes[idPrefix] = map[string]int{}
 				}
@@ -95,6 +96,29 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		idx.valid[p] = true
 	}
 	return idx, nil
+}
+
+// documentedName turns a permission's name as the dataset writes it into the name Google gives
+// it, or says that it is no permission.
+//
+// The dataset has a few entries that are notes, not names: "CALLBACK", "No permissions
+// required.", "<service>.<resource>.getIamPolicy". It writes the permissions Google names with a
+// service's address with a dash where Google has a slash
+// (iam.googleapis.com-workloadIdentityPools.create for
+// iam.googleapis.com/workloadIdentityPools.create). And it puts a service's address before some
+// names that have none (looker.googleapis.com/looker.instances.get for looker.instances.get).
+// Each of these was held against Google's own table of permissions on 2026-12-29.
+func documentedName(name string) (string, bool) {
+	if name == "" || strings.ContainsAny(name, " <>") || !strings.Contains(name, ".") {
+		return "", false
+	}
+	if service, rest, ok := strings.Cut(name, ".googleapis.com-"); ok && service != "" && rest != "" {
+		return service + ".googleapis.com/" + rest, true
+	}
+	if service, rest, ok := strings.Cut(name, ".googleapis.com/"); ok && strings.HasPrefix(rest, service+".") {
+		return rest, true
+	}
+	return name, true
 }
 
 // permPrefixAliases are APIs whose permissions use another service name than their method ids.
