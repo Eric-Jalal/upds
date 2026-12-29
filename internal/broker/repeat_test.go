@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -217,24 +218,29 @@ func TestThePolicyDecidesOnlyByItsRules(t *testing.T) {
 	}
 }
 
-// The rule is off unless a target turns it on. Off, the service still writes down that a
-// request would have been a repeat, so that what the rule would save can be counted first.
+// The rule is off unless a target turns it on, and off is off: nothing is granted without a
+// person, nothing is kept of what people approved, and nothing is looked up for it.
 func TestRepeatRuleIsOffByDefault(t *testing.T) {
+	ctx := context.Background()
 	f := newFixture(t, testConfig)
-	var log bytes.Buffer
-	f.svc.Log = slog.New(slog.NewTextHandler(&log, nil))
 	first := f.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
+	if first.StandsFor != 0 {
+		t.Errorf("with the rule off a request says its approval stands for %d s", first.StandsFor)
+	}
 	again := f.ask(t, "2", "carol", planOf(t, topic, bucket))
 	if again.Status != StatusPending || again.RepeatOf != "" {
 		t.Fatalf("with the rule off: %s, repeat of %q", again.Status, again.RepeatOf)
 	}
-	if !strings.Contains(log.String(), "event=request.repeat_candidate") || !strings.Contains(log.String(), "of="+first.ID) {
-		t.Errorf("the log does not say it would have been a repeat:\n%s", log.String())
+	if keys, err := f.svc.Store.List(ctx, "approved/"); err != nil || len(keys) != 0 {
+		t.Errorf("with the rule off something is kept of what people approved: %v, %v", keys, err)
 	}
-	log.Reset()
-	f.ask(t, "3", "carol", planOf(t, network))
-	if strings.Contains(log.String(), "repeat_candidate") {
-		t.Errorf("a request for something new is called a repeat:\n%s", log.String())
+	// Making a request reads nothing of the rule's either: a store that cannot give the record
+	// is never asked for it.
+	f.svc.Store = &failingStore{Store: f.svc.Store, key: keptKey("prod"), skip: 0}
+	var log bytes.Buffer
+	f.svc.Log = slog.New(slog.NewTextHandler(&log, nil))
+	if r := f.ask(t, "3", "carol", planOf(t, topic, bucket)); r.Status != StatusPending || strings.Contains(log.String(), "repeat") {
+		t.Errorf("with the rule off: %s\n%s", r.Status, log.String())
 	}
 }
 
@@ -285,7 +291,7 @@ func TestRepeatRuleHoldsAnApprovalToTodaysRules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rests := func() *repeat { return f.svc.repeatOf(ctx, p, target, probe, 168*time.Hour, false) }
+	rests := func() *repeat { return f.svc.repeatOf(ctx, p, target, probe) }
 	keep(func(*keptSet) {})
 	if rests() == nil {
 		t.Fatal("an approval of an hour ago, by an approver, for this pipeline and these very permissions, does not hold")
@@ -343,16 +349,17 @@ func TestRepeatRuleHoldsAnApprovalToTodaysRules(t *testing.T) {
 	if got := rests(); got == nil || strings.Join(got.Approvers, ",") != "bob" {
 		t.Errorf("approved by one who left and one who stayed: %+v", got)
 	}
+	// The target's time has become shorter since: an approval stands for the shorter of the two.
+	keep(func(set *keptSet) { first1(set).At = f.now.Add(-25 * time.Hour) })
+	target.RepeatWithin = Duration(24 * time.Hour)
+	if rests() != nil {
+		t.Error("an approval of 25 hours ago holds on a target that lets one stand for 24")
+	}
 	// The rule switched off is no rule, whatever is kept.
 	keep(func(*keptSet) {})
-	if f.svc.repeatOf(ctx, p, target, probe, 0, false) != nil {
-		t.Error("with no window an approval holds")
-	}
-	// Counting what the rule would save looks as if it had been on all along. That look is
-	// never a decision.
-	keep(func(set *keptSet) { first1(set).Within = 0 })
-	if f.svc.repeatOf(ctx, p, target, probe, 168*time.Hour, true) == nil {
-		t.Error("the count does not see an approval given while the rule was off")
+	target.RepeatWithin = 0
+	if rests() != nil {
+		t.Error("with the rule off an approval holds")
 	}
 }
 
@@ -563,8 +570,16 @@ func TestADenialTakesStandingApprovalsBack(t *testing.T) {
 	bad := k.ask(t, "2", "carol", planOf(t, topic, bucket, network))
 	inner := k.svc.Store
 	k.svc.Store = &failingStore{Store: inner, putPrefix: "approved/", putSkip: 0}
-	if _, err := k.svc.Decide(ctx, bad.ID, Decision{Approver: "bob", Method: "passkey", At: k.now}, false, bad.Hash); err == nil || !strings.Contains(err.Error(), "the denial could not be recorded, try again") {
+	var klog bytes.Buffer
+	k.svc.Log = slog.New(slog.NewTextHandler(&klog, nil))
+	// The approver reads what to do, in words. The store's own error goes to the log.
+	_, err := k.svc.Decide(ctx, bad.ID, Decision{Approver: "bob", Method: "passkey", At: k.now}, false, bad.Hash)
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != 503 || refusal.Msg != "the denial could not be recorded, try again" {
 		t.Fatalf("a denial whose take-back failed: %v", err)
+	}
+	if !strings.Contains(klog.String(), "event=denial.unrecorded") || !strings.Contains(klog.String(), "the store is away") {
+		t.Errorf("the log does not say why:\n%s", klog.String())
 	}
 	if got, _ := k.svc.Get(ctx, bad.ID); got.Status != StatusPending {
 		t.Errorf("a denial that did not take hold left the request %s", got.Status)
@@ -592,33 +607,188 @@ func TestADenialTakesStandingApprovalsBack(t *testing.T) {
 	}
 }
 
-// With the rule off, what it would save is counted as the rule itself would work: a request
-// that would have been a repeat is not kept as an approval, so a week after people last decided
-// on something new the count stops, as the rule would.
-func TestRepeatCandidatesAreCountedAsTheRuleWouldWork(t *testing.T) {
-	f := newFixture(t, testConfig)
-	var log bytes.Buffer
-	f.svc.Log = slog.New(slog.NewTextHandler(&log, nil))
-	f.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
-	candidates := 0
-	for day := 1; day <= 9; day++ {
-		f.now = f.now.Add(24 * time.Hour)
-		log.Reset()
-		// The rule is off, so a person approves each one.
-		r := f.approved(t, fmt.Sprint("d", day), "carol", planOf(t, topic, bucket), "bob")
-		if strings.Contains(log.String(), "event=request.repeat_candidate") != r.RepeatCandidate {
-			t.Errorf("day %d: the log and the request disagree", day)
+// An approval stands for what its page said, and the page says what the request wrote down when
+// it was made. A rule that is turned on or made longer while a request waits does not make the
+// approvals of that request stand, or stand for longer: nobody was told.
+func TestAnApprovalStandsForWhatItsPageSaid(t *testing.T) {
+	ctx := context.Background()
+	page := func(f *fixture, r *Request) string {
+		resp, err := http.Get(newServerURL(t, f) + "/r/" + r.ID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if r.RepeatCandidate {
-			candidates++
-		} else if day <= 7 {
-			t.Errorf("day %d: not counted as a repeat", day)
-		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
 	}
-	// Days 1 to 7 rest on the approval of day 0. On day 8 a person would be asked, and that
-	// approval is kept, so day 9 is a candidate again.
-	if candidates != 8 {
-		t.Errorf("%d of 9 days counted as repeats, want 8", candidates)
+	keptWithin := func(f *fixture) []int64 {
+		var k kept
+		if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &k); err != nil && !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		var out []int64
+		for _, set := range k.Sets {
+			for _, a := range set.Approvals {
+				out = append(out, a.Within)
+			}
+		}
+		return out
+	}
+	setRule := func(f *fixture, d time.Duration) {
+		p, _ := f.svc.Policy(ctx)
+		p.Target("prod").RepeatWithin = Duration(d)
+	}
+	approve := func(f *fixture, r *Request, name string) *Request {
+		got, err := f.svc.Decide(ctx, r.ID, Decision{Approver: name, Method: "passkey", At: f.now}, true, r.Hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// Two approvals are needed and the rule is off. Bob approves on a page that says nothing of
+	// standing. The rule is turned on. Alice approves, and the grant is made. Bob was never
+	// told, and the request never said it: the approval does not stand.
+	two := newFixture(t, strings.Replace(testConfig, "    approvals: 1\n", "    approvals: 2\n", 1))
+	r := two.ask(t, "1", "carol", planOf(t, topic, bucket))
+	if r.StandsFor != 0 || strings.Contains(page(two, r), "An approval here stands") {
+		t.Fatalf("a request made with the rule off: stands for %d s", r.StandsFor)
+	}
+	approve(two, r, "bob")
+	setRule(two, 168*time.Hour)
+	if strings.Contains(page(two, r), "An approval here stands") {
+		t.Error("the page of a request made with the rule off says an approval stands, after the rule was turned on")
+	}
+	if got := approve(two, r, "alice"); got.Status != StatusGranted {
+		t.Fatalf("approved by two: %s", got.Status)
+	}
+	if within := keptWithin(two); len(within) != 0 {
+		t.Errorf("an approval given on a page that did not say so stands for %v s", within)
+	}
+	if next := two.ask(t, "2", "carol", planOf(t, topic, bucket)); next.Status != StatusPending {
+		t.Errorf("the next request, with the rule on: %s", next.Status)
+	}
+
+	// A week when the request was made. The target shortens it to a day while the request
+	// waits: the page says a day, and the approval stands for a day.
+	f := newFixture(t, repeatConfig)
+	r = f.ask(t, "1", "carol", planOf(t, topic, bucket))
+	if r.StandsFor != 7*24*3600 || !strings.Contains(page(f, r), "An approval here stands for 7 days") {
+		t.Fatalf("a request made under a week: stands for %d s", r.StandsFor)
+	}
+	setRule(f, 24*time.Hour)
+	if !strings.Contains(page(f, r), "An approval here stands for 24 h") {
+		t.Error("the page does not say the shorter time the target has now")
+	}
+	approve(f, r, "bob")
+	if within := keptWithin(f); len(within) != 1 || within[0] != 24*3600 {
+		t.Errorf("kept as standing for %v s, want a day", within)
+	}
+
+	// A week when the request was made. The target makes it a month while the request waits:
+	// the page goes on saying a week, and the approval stands for a week.
+	g := newFixture(t, repeatConfig)
+	r = g.ask(t, "1", "carol", planOf(t, topic, bucket))
+	setRule(g, 30*24*time.Hour)
+	if !strings.Contains(page(g, r), "An approval here stands for 7 days") {
+		t.Error("the page says more than the request wrote down")
+	}
+	approve(g, r, "bob")
+	if within := keptWithin(g); len(within) != 1 || within[0] != 7*24*3600 {
+		t.Errorf("kept as standing for %v s, want a week", within)
+	}
+
+	// The rule is turned off while the request waits: the page says nothing, nothing is kept.
+	h := newFixture(t, repeatConfig)
+	r = h.ask(t, "1", "carol", planOf(t, topic, bucket))
+	setRule(h, 0)
+	if strings.Contains(page(h, r), "An approval here stands") {
+		t.Error("the page says an approval stands on a target that has turned the rule off")
+	}
+	approve(h, r, "bob")
+	if within := keptWithin(h); len(within) != 0 {
+		t.Errorf("kept with the rule off: %v", within)
+	}
+
+	// How long an approval stands is part of what an approval covers. A request that stands
+	// for nothing has the digest it always had.
+	plain := &Request{ID: "x", Target: "prod", Phase: PhaseApply, Platform: "gcp", Grantee: "g", PlanSHA256: "p", TTL: 600, Permissions: []string{"a.b.c"}}
+	old, _ := json.Marshal(struct {
+		ID, Target, Phase, Platform, Grantee, PlanSHA256 string
+		TTL                                              int64
+		Permissions                                      []string
+	}{"x", "prod", PhaseApply, "gcp", "g", "p", 600, []string{"a.b.c"}})
+	if hashOf(plain) != digest(string(old)) {
+		t.Error("the digest of a request that stands for nothing has changed")
+	}
+	standing := *plain
+	standing.StandsFor = 3600
+	longer := *plain
+	longer.StandsFor = 7200
+	if hashOf(&standing) == hashOf(plain) || hashOf(&standing) == hashOf(&longer) {
+		t.Error("how long an approval stands is not part of the request's digest")
+	}
+}
+
+// A target that works by pull request comments: the run of every comment has the same token,
+// which names no pull request. What people approved for one pull request does not stand for
+// another. A denial on one ends what stands for all of them.
+func TestRepeatRuleIsForTheSamePullRequest(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, strings.Replace(repeatConfig, "approvals_risky: 2", "approvals_risky: 2\n    require_lock: true", 1))
+	head := strings.Repeat("a", 40)
+	apply := func(run string, pr int) *Request {
+		t.Helper()
+		tok := f.token(map[string]any{"run_id": run, "actor": "carol"})
+		in := planOf(t, topic, bucket)
+		in.PR = pr
+		_ = f.svc.ReleaseLock(ctx, tok, "prod", LockInput{PR: pr, Force: true})
+		if _, err := f.svc.TakeLock(ctx, tok, "prod", LockInput{PR: pr, HeadSHA: head}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.svc.RecordPlan(ctx, tok, "prod", LockInput{PR: pr, HeadSHA: head, PlanSHA256: in.PlanSHA256}); err != nil {
+			t.Fatal(err)
+		}
+		r, _, err := f.svc.Create(ctx, tok, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := apply("1", 12)
+	if first.PR != 12 || first.Status != StatusPending {
+		t.Fatalf("the first apply of pull request 12: %+v", first)
+	}
+	if got, err := f.svc.Decide(ctx, first.ID, Decision{Approver: "bob", Method: "passkey", At: f.now}, true, first.Hash); err != nil || got.Status != StatusGranted {
+		t.Fatalf("approved: %v", err)
+	}
+	// The same pull request asks again: a repeat.
+	if again := apply("2", 12); again.Status != StatusGranted || again.RepeatOf != first.ID {
+		t.Errorf("pull request 12 again: %s, repeat of %q", again.Status, again.RepeatOf)
+	}
+	// Another pull request asks for the same, with the same token: a person is asked.
+	other := apply("3", 13)
+	if other.Status != StatusPending || other.RepeatOf != "" {
+		t.Fatalf("pull request 13: %s, repeat of %q", other.Status, other.RepeatOf)
+	}
+	// Bob denies it. What stood for pull request 12 ends too: the token is the same.
+	if got, err := f.svc.Decide(ctx, other.ID, Decision{Approver: "bob", Method: "passkey", At: f.now}, false, other.Hash); err != nil || got.Status != StatusDenied {
+		t.Fatalf("denied: %v", err)
+	}
+	if after := apply("4", 12); after.Status != StatusPending {
+		t.Errorf("pull request 12 after a denial on pull request 13: %s", after.Status)
+	}
+
+	// The pull request is part of which pipeline asked, and no part of what its token proves.
+	p, _ := f.svc.Policy(ctx)
+	who12, who13 := pipelineOf(p.Target("prod"), first), pipelineOf(p.Target("prod"), other)
+	if who12["lock:pr"] != "12" || maps.Equal(who12, who13) || !maps.Equal(proven(who12), proven(who13)) {
+		t.Errorf("which pipeline asked: %v and %v", who12, who13)
+	}
+	// A pull request's own token names its branches. They are part of the pipeline too.
+	base := &Request{Run: map[string]string{"head_ref": "feature", "base_ref": "main"}}
+	if who := pipelineOf(p.Target("prod"), base); who["head_ref"] != "feature" || who["base_ref"] != "main" {
+		t.Errorf("the branches of a pull request's token: %v", who)
 	}
 }
 
@@ -640,8 +810,8 @@ func TestThePageSaysThatAnApprovalStands(t *testing.T) {
 	}
 	// A risky request or one that destroys is never repeated, so its page does not say it.
 	risky := f.ask(t, "2", "carol", planOf(t, topic, change{"google_pubsub_topic_iam_member", "publisher", "create"}))
-	if strings.Contains(page(risky), "An approval here stands") {
-		t.Error("the page of a risky request says its approval stands")
+	if strings.Contains(page(risky), "An approval here stands") || risky.StandsFor != 0 {
+		t.Errorf("a risky request says its approval stands: for %d s", risky.StandsFor)
 	}
 	// A target without the rule: nothing stands.
 	off := newFixture(t, testConfig)
@@ -688,19 +858,6 @@ func TestRepeatCleanupLeavesWhatDidNotChange(t *testing.T) {
 	}
 	if _, again, _ := f.svc.Store.Get(ctx, keptKey("prod")); again != emptied {
 		t.Error("a record with nothing in it was written again")
-	}
-
-	// A request counted as a would-be repeat while the rule was off, and decided after the
-	// rule was turned on: the page then says that the approval stands, so it is kept.
-	on := newFixture(t, repeatConfig)
-	p, _ := on.svc.Policy(ctx)
-	waiting := on.ask(t, "1", "carol", planOf(t, topic, bucket))
-	waiting.RepeatCandidate = true
-	waiting.Approvals = []Decision{{Approver: "bob", Method: "passkey", At: on.now}}
-	on.svc.remember(ctx, p.Target("prod"), waiting)
-	var kept1 kept
-	if _, err := getJSON(ctx, on.svc.Store, keptKey("prod"), &kept1); err != nil || len(kept1.Sets) != 1 {
-		t.Errorf("an approval given after the rule was turned on was not kept: %v", err)
 	}
 }
 

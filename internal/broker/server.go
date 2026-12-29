@@ -862,9 +862,14 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 	}
 	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req)}
 	if perr == nil && v.Pending {
-		// The approver is told before deciding that a yes stands for later requests too.
-		if t := p.Target(req.Target); t != nil && t.RepeatWithin > 0 && repeatable(req) {
-			v.Standing = span(time.Duration(t.RepeatWithin))
+		// The approver is told before deciding that a yes stands for later requests too, and
+		// for how long: what the request wrote down when it was made, so that every approver
+		// reads the same whenever they open the page, or less if the target has shortened it
+		// or turned it off since. What is kept of the approval is never more than this.
+		if t := p.Target(req.Target); t != nil && repeatable(req) {
+			if stands := min(time.Duration(req.StandsFor)*time.Second, time.Duration(t.RepeatWithin)); stands > 0 {
+				v.Standing = span(stands)
+			}
 		}
 	}
 	if perr == nil && v.Pending {

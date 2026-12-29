@@ -97,9 +97,11 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
-	// RepeatCandidate marks a request that would have been a repeat, on a target that has the
-	// rule off. It is counted, and not kept as an approval to repeat.
-	RepeatCandidate bool `json:"repeat_candidate,omitempty"`
+	// StandsFor is how long, in seconds, an approval of this request stands for later requests
+	// of its pipeline: the target's repeat_within when the request was made. It is zero when
+	// the rule was off then, and for a request the rule never decides. The approval page says
+	// it, and an approval covers it: it is part of the request's digest.
+	StandsFor int64 `json:"stands_for,omitempty"`
 	// RepeatOf is the earlier request people approved, when this one was granted without a
 	// person because everything it asks for was in that one (the target's repeat_within).
 	RepeatOf string `json:"repeat_of,omitempty"`
@@ -204,11 +206,14 @@ func hashOf(r *Request) string {
 		sum := sha256.Sum256(b)
 		return hex.EncodeToString(sum[:])
 	}
+	// StandsFor is left out when it is zero, so that the digest of a request that stands for
+	// nothing is what it has always been.
 	b, _ := json.Marshal(struct {
 		ID, Target, Phase, Platform, Grantee, PlanSHA256 string
 		TTL                                              int64
 		Permissions                                      []string
-	}{r.ID, r.Target, r.Phase, r.Platform, r.Grantee, r.PlanSHA256, r.TTL, r.Permissions})
+		StandsFor                                        int64 `json:",omitempty"`
+	}{r.ID, r.Target, r.Phase, r.Platform, r.Grantee, r.PlanSHA256, r.TTL, r.Permissions, r.StandsFor})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

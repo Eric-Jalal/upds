@@ -278,21 +278,17 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	if err := samePermissions(held, r); err != nil {
 		return nil, "", err
 	}
+	if t.RepeatWithin > 0 && repeatable(r) {
+		// Written down now, so that the page says the same to every approver whenever they
+		// open it, and an approval stands for what its page said and no more.
+		r.StandsFor = int64(time.Duration(t.RepeatWithin) / time.Second)
+	}
 	poll := newToken(32)
 	r.PollHash = digest(poll)
 	r.Hash = hashOf(r)
 	r.event(now, fmt.Sprintf("asked for %d permissions on %s", len(r.Permissions), r.Grantee))
 	if err := s.link(ctx, in.Previous, r); err != nil {
 		return nil, "", err
-	}
-	// The repeat rule is off for this target: whether it would have applied is written down,
-	// so that the share of applies it would take off people's hands can be counted before
-	// anyone turns it on. A week is the time it is counted for.
-	would := (*repeat)(nil)
-	if t.RepeatWithin == 0 {
-		if would = s.repeatOf(ctx, p, t, r, 7*24*time.Hour, true); would != nil {
-			r.RepeatCandidate = true
-		}
 	}
 	if _, err := putJSON(ctx, s.Store, "requests/"+r.ID+".json", r, ""); err != nil {
 		return nil, "", err
@@ -312,7 +308,7 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	}
 	// The repeat rule: everything this apply asks for was approved by people for this target a
 	// short while ago. The decision is taken again inside Decide, on the request as stored.
-	if earlier := s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin), false); earlier != nil {
+	if earlier := s.repeatOf(ctx, p, t, r); earlier != nil {
 		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "repeat_within", At: now}, true, r.Hash)
 		if err == nil {
 			return granted, poll, nil
@@ -325,9 +321,6 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 			return nil, "", err
 		}
 		s.Log.Info("a repeat that could not be confirmed waits for a person", "event", "request.repeat_lapsed", "request", r.ID, "error", err.Error())
-	}
-	if would != nil {
-		s.Log.Info("a repeat, had the target's repeat_within been a week", "event", "request.repeat_candidate", "request", r.ID, "target", t.Name, "of", would.Request)
 	}
 	if s.Notify != nil {
 		s.Notify(ctx, r, s.announce(r))
@@ -652,7 +645,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			// The other rule the policy may decide by. It is looked at here, on the request
 			// as it is stored and under the policy in force now, and what is written down is
 			// what was found here.
-			if earlier = s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin), false); earlier != nil {
+			if earlier = s.repeatOf(ctx, p, t, r); earlier != nil {
 				auto = true
 				d.Method = "repeat_within: request " + earlier.Request
 			}
@@ -664,9 +657,12 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			if d.Approver != "policy" {
 				// What the pipeline was approved for before stops standing, and that comes
 				// first: a denial that is recorded has taken hold. If it cannot be done, the
-				// denial is not recorded and the approver is told to try again.
+				// denial is not recorded and the approver is told to try again, in words they
+				// can read. The cause is the store's and goes to the log.
 				if err := s.forgetPipeline(ctx, t, r); err != nil {
-					return fmt.Errorf("the denial could not be recorded, try again: %w", err)
+					s.Log.Warn("a denial could not take back what stood for the pipeline", "event", "denial.unrecorded", "request", r.ID,
+						"target", t.Name, "approver", d.Approver, "error", err.Error())
+					return refuse(503, "the denial could not be recorded, try again")
 				}
 			}
 			r.Denial = &d

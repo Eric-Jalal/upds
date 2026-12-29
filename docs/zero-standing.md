@@ -91,29 +91,34 @@ days. With it, an apply is granted without a person when all of this holds:
   (a push, by hand, on a schedule), and the same of every claim the target restricts. What
   differs from run to run (the run's id, the commit, who started it) is not part of that. A
   target that lets several repositories or branches ask does not let one of them rest on an
-  approval given to another;
+  approval given to another. On a target that takes requests from pull request comments
+  (`require_lock`), the run of every comment has the same token, so the pull request that
+  holds the target's lock is part of it: what people approved for one pull request does not
+  stand for another;
 * its grant goes to the same identity. A grantee that the target builds from the run's id is
   that one run, of the same pipeline every time. A grantee built from anything else, such as
   who started the run, has to be the same one that people approved for;
 * its grant lasts no longer than the one people approved;
 * people approved that request and its grant was made, within the time the target sets, and
-  within the time the target had set when they approved. An approval given while the rule was
-  off does not come to stand when the rule is turned on, and one given under a shorter time
-  does not come to stand for a longer one;
+  within the time the approval's own page said. A request writes down, when it is made, how
+  long an approval of it will stand, and its page says that to every approver. A rule that is
+  turned on or made longer while a request waits changes nothing for that request: nobody was
+  told. A rule that is made shorter or turned off does, at once;
 * nobody has denied a request of that pipeline since. A person who denies has seen something
   they did not like, and what the pipeline was approved for before is then asked for again. The
   denial is recorded only once that has taken hold, and it goes by the pipeline's token alone,
-  whatever the runner reports about the run;
+  whatever the runner reports about the run and whichever pull request it was for;
 * as many of those people as the target asks for today are still approvers of the target. On a
   target with `distinct_approver`, whoever started this run does not count among them, and a run
   whose starter cannot be told is never a repeat;
 * the target is what it was then: where grants go, who may ask, its ceiling.
 
 The approver is told before deciding. On a target with the rule, the page of a request whose
-approval would stand says for how long it stands, for what, and that a denial ends it. The page
-and history of a request that was granted as a repeat say of which request, approved by whom and
-when. A grant made by this rule is not itself something to repeat: when the time has passed
-since people last approved, a person is asked again.
+approval would stand says for how long it stands, for what, and that a denial ends it. How long
+is part of what an approval covers, like the permissions and the grantee. The page and history
+of a request that was granted as a repeat say of which request, approved by whom and when. A
+grant made by this rule is not itself something to repeat: when the time has passed since
+people last approved, a person is asked again.
 
 What the rule does not look at is the plan. People approved a set of permissions for a change
 they could see. A repeat gives the same permissions, or fewer, to a change that nobody looked at
@@ -121,11 +126,9 @@ on the approval page. The review of the pull request is where that change is loo
 the trade the rule makes, which is why each target chooses it for itself, and why a policy
 change that turns it on or makes it longer is marked as one that lets more through.
 
-Before turning it on, its effect can be counted. While the rule is off, the broker writes a log
-line (`request.repeat_candidate`) for every request that would have been a repeat with a window
-of a week. It counts as the rule itself would work: a request that is counted is not taken for
-an approval, so a week after people last decided on something new the count stops, as the rule
-would.
+Off is off. On a target without the rule, making a request looks nothing up for it, and an
+approval keeps nothing. Only a denial still looks: it ends what may stand from a time when the
+rule was on.
 
 The rule needs a subject that stays the same from one commit to the next. Where an issuer puts
 the commit into the subject of its tokens, every run is another pipeline to this rule, and a

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,7 +30,8 @@ import (
 //   - only for an apply whose permissions hold nothing risky and whose plan destroys nothing,
 //   - only when all of its permissions were in one earlier request, not gathered from several,
 //   - only for the same pipeline that people approved for: the same issuer and subject, the
-//     same repository and branch, and the same of every claim the target restricts,
+//     same repository and branch, the same of every claim the target restricts, and on a
+//     target that works by pull request comments the same pull request,
 //   - only for a grant that lasts no longer than the one they approved,
 //   - only when people approved that request, as many of them as the target asks for today and
 //     each of them still an approver of the target,
@@ -77,9 +79,10 @@ type keptApproval struct {
 	Who       map[string]string `json:"who"`
 	TTL       int64             `json:"ttl"`       // seconds the grant was approved for
 	Approvers []string          `json:"approvers"` // people, never the policy
-	// Within is the target's repeat_within, in seconds, when the approval was given. People
-	// approve knowing how long their yes stands for later requests. An approval given while
-	// the rule was off, or shorter, does not come to stand for longer when the rule changes.
+	// Within is how long the approval stands, in seconds: what the request's page told the
+	// approvers, which is the target's repeat_within when the request was made, or the target's
+	// repeat_within when the grant was made if that was shorter. An approval does not come to
+	// stand for longer when the rule changes.
 	Within int64 `json:"within"`
 }
 
@@ -88,8 +91,8 @@ func keptKey(target string) string { return "approved/" + target + ".json" }
 // Claims that say which pipeline a run belongs to, wherever the issuer has them. A repeat has
 // to come from the same pipeline as the request people approved, also where the target itself
 // lets several repositories or branches ask.
-var pipelineClaims = []string{"iss", "sub", "repository", "repository_id", "ref", "environment", "workflow_ref", "job_workflow_ref",
-	"event_name", "project_path", "project_id", "ref_path", "namespace_path", "pipeline_source"}
+var pipelineClaims = []string{"iss", "sub", "repository", "repository_id", "ref", "head_ref", "base_ref", "environment", "workflow_ref",
+	"job_workflow_ref", "event_name", "project_path", "project_id", "ref_path", "namespace_path", "pipeline_source"}
 
 // Claims that number a run: they differ for every run of a pipeline, and say nothing else. A
 // target may restrict run_id so that a grant can go to one run, and that run is then still a
@@ -133,6 +136,13 @@ func pipelineOf(t *Target, r *Request) map[string]string {
 			who["reported:"+detail] = v
 		}
 	}
+	// A target that works by pull request comments: the token of a comment's run names no pull
+	// request, and is the same for every one of them. The pull request a request belongs to is
+	// the one that holds the target's lock, and each pull request is unmerged code of its own.
+	// What people approved for one does not stand for another.
+	if r.PR > 0 {
+		who["lock:pr"] = strconv.Itoa(r.PR)
+	}
 	return who
 }
 
@@ -167,7 +177,9 @@ func pipelineKey(who map[string]string) string {
 // was approved for before must not go on being granted without a person after that.
 //
 // The pipeline is told by its token's claims alone here. What a runner reports about a run is
-// the runner's choice: it may narrow a repeat, and it must not narrow a take-back.
+// the runner's choice: it may narrow a repeat, and it must not narrow a take-back. The same
+// goes for the pull request: a denial on one pull request ends what stands for every pull
+// request of the pipeline.
 func (s *Service) forgetPipeline(ctx context.Context, t *Target, r *Request) error {
 	who := proven(pipelineOf(t, r))
 	return s.changeKept(ctx, t.Name, func(k *kept) {
@@ -177,11 +189,12 @@ func (s *Service) forgetPipeline(ctx context.Context, t *Target, r *Request) err
 	})
 }
 
-// proven is which pipeline asked without what its runner reported: what the token says.
+// proven is which pipeline asked by what its token says alone: without what the runner reported
+// and without the pull request, which no token names.
 func proven(who map[string]string) map[string]string {
 	out := map[string]string{}
 	for k, v := range who {
-		if !strings.HasPrefix(k, "reported:") {
+		if !strings.HasPrefix(k, "reported:") && !strings.HasPrefix(k, "lock:") {
 			out[k] = v
 		}
 	}
@@ -215,17 +228,17 @@ func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 		// even for its plain part.
 		return
 	}
-	if r.RepeatCandidate && t.RepeatWithin == 0 {
-		// With the rule off, a request that would have been a repeat is only counted. Kept as
-		// an approval it would make the next one a repeat too, without end, where the rule
-		// itself asks a person again when its time is up. The count would then say too much.
+	// An approval stands for as long as its page said, and no longer than the target lets it
+	// stand now. The page says what the request wrote down when it was made. With the rule off
+	// then or now, nothing stands and nothing is kept: off is off.
+	within := min(r.StandsFor, int64(time.Duration(t.RepeatWithin)/time.Second))
+	if within <= 0 {
 		return
 	}
 	perms := append([]string{}, r.Permissions...)
 	sort.Strings(perms)
 	// The time counts from now, when the grant was made: the moment the approval took effect.
-	a := keptApproval{Request: r.ID, At: s.now(), Target: r.TargetDigest, Who: pipelineOf(t, r), TTL: r.TTL, Approvers: names,
-		Within: int64(time.Duration(t.RepeatWithin) / time.Second)}
+	a := keptApproval{Request: r.ID, At: s.now(), Target: r.TargetDigest, Who: pipelineOf(t, r), TTL: r.TTL, Approvers: names, Within: within}
 	err := s.changeKept(ctx, t.Name, func(k *kept) {
 		digest := setDigest(perms)
 		i := slices.IndexFunc(k.Sets, func(set keptSet) bool { return set.Digest == digest })
@@ -327,10 +340,10 @@ type repeat struct {
 // distinct_approver the one who started this run does not count among them. What cannot be
 // checked does not count.
 //
-// The time an approval stands is the shorter of the target's repeat_within today and the one in
-// force when it was given. asIf looks as if the rule had been on with this window all along: it
-// is for counting what the rule would save, never for a decision.
-func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request, within time.Duration, asIf bool) *repeat {
+// The time an approval stands is the shorter of the target's repeat_within today and what its
+// own page said when it was given.
+func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request) *repeat {
+	within := time.Duration(t.RepeatWithin)
 	if within <= 0 || !repeatable(r) {
 		return nil
 	}
@@ -348,10 +361,7 @@ func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request
 			continue
 		}
 		for _, a := range set.Approvals {
-			window := within
-			if then := time.Duration(a.Within) * time.Second; !asIf && then < window {
-				window = then
-			}
+			window := min(within, time.Duration(a.Within)*time.Second)
 			if window <= 0 || now.Sub(a.At) > window || a.At.After(now) || a.Target != r.TargetDigest || a.Request == r.ID {
 				continue
 			}
