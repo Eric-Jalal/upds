@@ -140,7 +140,7 @@ func record(ch *plan.Change, m *manifest.Manifest, action string, op *manifest.O
 		}
 	}
 	if m.Platform == "kubernetes" {
-		rec.Permissions = kubePlaced(rec.Permissions, ch, m)
+		rec.Permissions = kubePlaced(rec.Permissions, action, ch, m)
 	}
 	return rec
 }
@@ -384,46 +384,79 @@ func Reads(tool string, types, dataTypes []string, reg *registry.Registry) *Repo
 // namespace, and its name where a rule can carry one. A manifest declares "apps/deployments:patch".
 // The plan says which Deployment, so the permission becomes "apps/deployments:patch@shop#web".
 //
-// The name goes only onto permissions for the resource the manifest is about, which is the one
-// its read action reads. A Secret's manifest also lists Events, and they are not named after the
-// Secret. A permission that cannot be placed stays as the manifest wrote it, which is wider.
-func kubePlaced(permissions []string, ch *plan.Change, m *manifest.Manifest) []string {
-	object := ch.After
-	unknown := ch.AfterUnknown
-	if object == nil {
-		object, unknown = ch.Before, nil
-	}
-	meta := firstMap(field(object, "metadata"))
-	namespace, namespaced := meta["namespace"].(string)
-	if _, has := meta["namespace"]; has {
-		namespaced = true // set, or known only after the apply
-	}
-	name, _ := meta["name"].(string)
-	if u := firstMap(field(unknown, "metadata")); u["name"] == true {
-		name = ""
-	}
-	if u := firstMap(field(unknown, "metadata")); u["namespace"] == true {
-		// The namespace itself is not known yet: the permission cannot be placed.
-		return permissions
+// Which object depends on the action. A create is of the planned object, a delete of the one
+// that exists. A read is of both when a change has both: the refresh reads the existing object
+// and the read-back reads the new one, and they differ when a replacement moves or renames it.
+//
+// The namespace and the name go onto permissions for the resource the manifest is about, which
+// is the one its read action reads. Another resource in the same manifest gets the namespace
+// only when it is known to live in one (a Secret's manifest lists Events), and never the name. A
+// permission that cannot be placed stays as the manifest wrote it, which is wider.
+func kubePlaced(permissions []string, action string, ch *plan.Change, m *manifest.Manifest) []string {
+	var places []kubePlace
+	switch {
+	case action == manifest.ActionDelete:
+		places = append(places, placeOf(ch.Before, nil))
+	case action == manifest.ActionRead && ch.Before != nil && ch.After != nil:
+		places = append(places, placeOf(ch.Before, nil), placeOf(ch.After, ch.AfterUnknown))
+	case ch.After != nil:
+		places = append(places, placeOf(ch.After, ch.AfterUnknown))
+	default:
+		places = append(places, placeOf(ch.Before, nil))
 	}
 	own := ""
 	if ops := m.Operations(manifest.ActionRead); len(ops) > 0 && len(ops[0].Permissions) > 0 {
 		own, _, _ = strings.Cut(ops[0].Permissions[0], ":")
 	}
-	out := make([]string, 0, len(permissions))
+	var out []string
+	seen := map[string]bool{}
 	for _, p := range permissions {
 		resource, _, _ := strings.Cut(p, ":")
-		objectName := ""
-		if own != "" && (resource == own || strings.HasPrefix(resource, own+"/")) {
-			objectName = name
+		isOwn := own != "" && (resource == own || strings.HasPrefix(resource, own+"/"))
+		for _, at := range places {
+			placed := p
+			switch {
+			case at.unknown:
+				// The namespace itself is known only after the apply.
+			case isOwn:
+				if s, err := kube.Place(p, at.namespaced, at.namespace, at.name); err == nil {
+					placed = s
+				}
+			case at.namespaced && kube.Namespaced(resource):
+				if s, err := kube.Place(p, true, at.namespace, ""); err == nil {
+					placed = s
+				}
+			}
+			if !seen[placed] {
+				seen[placed] = true
+				out = append(out, placed)
+			}
 		}
-		placed, err := kube.Place(p, namespaced, namespace, objectName)
-		if err != nil {
-			placed = p
-		}
-		out = append(out, placed)
 	}
 	return out
+}
+
+// kubePlace is where a plan's object is.
+type kubePlace struct {
+	namespaced      bool
+	namespace, name string
+	// unknown: the namespace is known only after the apply, so nothing can be placed.
+	unknown bool
+}
+
+// placeOf reads an object's namespace and name from a plan's values.
+func placeOf(object, unknown any) kubePlace {
+	meta := firstMap(field(object, "metadata"))
+	var at kubePlace
+	at.namespace, _ = meta["namespace"].(string)
+	_, at.namespaced = meta["namespace"]
+	at.name, _ = meta["name"].(string)
+	u := firstMap(field(unknown, "metadata"))
+	if u["name"] == true {
+		at.name = ""
+	}
+	at.unknown = u["namespace"] == true
+	return at
 }
 
 // field returns a named field of a JSON object, or nil.

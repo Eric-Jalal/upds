@@ -1,6 +1,9 @@
 package kube
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseAndString(t *testing.T) {
 	for text, want := range map[string]Permission{
@@ -10,8 +13,11 @@ func TestParseAndString(t *testing.T) {
 		"core/nodes:list":                  {"core", "nodes", "list", "", ""},
 		"apps/deployments/scale:patch@a#b": {"apps", "deployments/scale", "patch", "a", "b"},
 		// Create on a subresource names an object that exists.
-		"core/pods/exec:create@shop#web-0":                    {"core", "pods/exec", "create", "shop", "web-0"},
-		"rbac.authorization.k8s.io/roles:get@kube-system#x.y": {"rbac.authorization.k8s.io", "roles", "get", "kube-system", "x.y"},
+		"core/pods/exec:create@shop#web-0": {"core", "pods/exec", "create", "shop", "web-0"},
+		// Kubernetes takes names that are no DNS names for some kinds: a role with colons, capitals.
+		"rbac.authorization.k8s.io/clusterroles:get#system:auth-delegator": {"rbac.authorization.k8s.io", "clusterroles", "get", "", "system:auth-delegator"},
+		"rbac.authorization.k8s.io/roles:delete@shop#CI:Deployer":          {"rbac.authorization.k8s.io", "roles", "delete", "shop", "CI:Deployer"},
+		"rbac.authorization.k8s.io/roles:get@kube-system#x.y":              {"rbac.authorization.k8s.io", "roles", "get", "kube-system", "x.y"},
 	} {
 		got, err := Parse(text)
 		if err != nil || got != want {
@@ -23,7 +29,8 @@ func TestParseAndString(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"", "secrets:get", "core/secrets", "core/secrets:get@", "core/secrets:get#", "core/secrets:get@Shop",
-		"core/secrets:get@shop#Web", "core/secrets:get@a/b", "core/secrets:get@shop#a/b", "core/secrets:get@shop.prod",
+		"core/secrets:get@a/b", "core/secrets:get@shop#a%b", "core/secrets:get@shop#..", "core/secrets:get@shop#a*",
+		"core/secrets:get@" + strings.Repeat("n", 64) + "#x", "core/secrets:get@shop#a/b", "core/secrets:get@shop.prod",
 		"core/secrets:*", "core/*:get", "core/secrets:get@*", "core/secrets:get @shop", "Core/secrets:get",
 		// RBAC cannot tell objects apart by name for these verbs, so a name on them means nothing.
 		"core/secrets:create@shop#token", "core/secrets:list@shop#token", "core/pods:watch#x", "core/pods:deletecollection@a#b",
@@ -64,12 +71,48 @@ func TestPlace(t *testing.T) {
 		{"core/secrets:get@shop", "shop", "x"}, // has a place already
 		{"not a permission", "shop", "x"},
 		{"core/secrets:get", "Shop", "x"},
-		{"core/secrets:get", "shop", "a/b"},
-		{"core/secrets:get", "shop", "x#y"},
 		{"core/secrets:get", "a@b", "x"},
+		{"core/secrets:get", "shop.prod", "x"},
+		// Parse refuses a namespace of more than 63 characters, so Place does too.
+		{"core/secrets:get", strings.Repeat("n", 64), "x"},
 	} {
 		if got, err := Place(c.plain, true, c.namespace, c.name); err == nil {
 			t.Errorf("Place(%q, %q, %q) = %q, want an error", c.plain, c.namespace, c.name, got)
+		}
+	}
+}
+
+// A name that cannot be written in a permission is left out. The permission then reaches the
+// namespace, never the whole cluster.
+func TestPlaceLeavesOutANameItCannotWrite(t *testing.T) {
+	for name, want := range map[string]string{
+		"a/b":                   "core/secrets:get@shop",
+		"with space":            "core/secrets:get@shop",
+		"a*":                    "core/secrets:get@shop",
+		"..":                    "core/secrets:get@shop",
+		"system:auth-delegator": "core/secrets:get@shop#system:auth-delegator",
+		"Web":                   "core/secrets:get@shop#Web",
+	} {
+		got, err := Place("core/secrets:get", true, "shop", name)
+		if err != nil || got != want {
+			t.Errorf("Place with the name %q = %q, %v, want %q", name, got, err, want)
+		}
+		if _, err := Parse(got); err != nil {
+			t.Errorf("Place wrote %q, which Parse refuses: %v", got, err)
+		}
+	}
+}
+
+func TestNamespaced(t *testing.T) {
+	for resource, want := range map[string]bool{
+		"core/secrets": true, "core/events": true, "apps/deployments": true, "apps/deployments/scale": true,
+		"core/pods/exec": true, "rbac.authorization.k8s.io/roles": true,
+		"core/persistentvolumes": false, "core/nodes": false, "core/namespaces": false,
+		"storage.k8s.io/storageclasses": false, "rbac.authorization.k8s.io/clusterroles": false,
+		"example.com/widgets": false,
+	} {
+		if got := Namespaced(resource); got != want {
+			t.Errorf("Namespaced(%q) = %v, want %v", resource, got, want)
 		}
 	}
 }

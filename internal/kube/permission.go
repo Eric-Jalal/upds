@@ -40,9 +40,25 @@ type Permission struct {
 var (
 	// group/resource[/subresource]:verb, as manifests write it.
 	plain = regexp.MustCompile(`^([a-z0-9.-]+)/([a-z0-9]+(?:/[a-z0-9]+)?):([a-z]+)$`)
-	// Kubernetes names: lower-case letters, digits, dashes and dots.
+	// A namespace is a DNS label: lower-case letters, digits and dashes, at most 63.
+	namespaceChars = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// A name upds itself gives an object: lower-case letters, digits, dashes and dots.
 	nameChars = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 )
+
+// validNamespace reports whether the text is a namespace's name.
+func validNamespace(s string) bool { return namespaceChars.MatchString(s) }
+
+// validName reports whether the text can be an object's name in a permission. Kubernetes takes
+// names that are no DNS names for some kinds: a role is called "system:auth-delegator". Its own
+// rule for those is that a name is one path segment: no slash, no percent sign, not "." or "..".
+// A permission also has no space in it, and no * or ?, which stand for patterns elsewhere.
+func validName(s string) bool {
+	if s == "" || s == "." || s == ".." || len(s) > 253 {
+		return false
+	}
+	return !strings.ContainsAny(s, "/% \t\r\n*?")
+}
 
 // Parse reads a permission, with or without a place.
 func Parse(s string) (Permission, error) {
@@ -50,13 +66,13 @@ func Parse(s string) (Permission, error) {
 	rest := s
 	if i := strings.IndexByte(rest, '#'); i >= 0 {
 		p.Name, rest = rest[i+1:], rest[:i]
-		if !nameChars.MatchString(p.Name) {
+		if !validName(p.Name) {
 			return p, fmt.Errorf("%q: the name after # is not a Kubernetes object name", s)
 		}
 	}
 	if i := strings.IndexByte(rest, '@'); i >= 0 {
 		p.Namespace, rest = rest[i+1:], rest[:i]
-		if !nameChars.MatchString(p.Namespace) || len(p.Namespace) > 63 || strings.Contains(p.Namespace, ".") {
+		if !validNamespace(p.Namespace) {
 			return p, fmt.Errorf("%q: the namespace after @ is not a Kubernetes namespace name", s)
 		}
 	}
@@ -116,8 +132,13 @@ func Named(resource, verb string) bool {
 	return true
 }
 
-// Place gives a manifest's permission the place a plan names. Namespaced says whether the object
-// lives in a namespace at all. A name is added only where RBAC can use it.
+// Place gives a manifest's permission the place a plan names. Namespaced says whether the
+// permission is for something that lives in a namespace. A name is added only where a rule can
+// carry it.
+//
+// A name that cannot be written in a permission is left out, and the permission then reaches
+// every object of the resource in the namespace. A namespace that is no namespace is an error:
+// the caller must not fall back to the whole cluster without knowing it.
 func Place(plain string, namespaced bool, namespace, name string) (string, error) {
 	p, err := Parse(plain)
 	if err != nil {
@@ -130,16 +151,43 @@ func Place(plain string, namespaced bool, namespace, name string) (string, error
 		if namespace == "" {
 			namespace = "default"
 		}
+		if !validNamespace(namespace) {
+			return "", fmt.Errorf("%q is not a namespace name", namespace)
+		}
 		p.Namespace = namespace
 	}
-	if name != "" && Named(p.Resource, p.Verb) {
+	if validName(name) && Named(p.Resource, p.Verb) {
 		p.Name = name
 	}
-	if p.Namespace != "" && (!nameChars.MatchString(p.Namespace) || strings.Contains(p.Namespace, ".")) {
-		return "", fmt.Errorf("%q is not a namespace name", p.Namespace)
-	}
-	if p.Name != "" && !nameChars.MatchString(p.Name) {
-		return "", fmt.Errorf("%q is not an object name", p.Name)
-	}
 	return p.String(), nil
+}
+
+// namespacedResources are the resources of Kubernetes' own API groups that live in a namespace.
+// A resource that is not listed is taken as not namespaced unless the plan's object says so.
+var namespacedResources = map[string]bool{
+	"core/bindings": true, "core/configmaps": true, "core/endpoints": true, "core/events": true,
+	"core/limitranges": true, "core/persistentvolumeclaims": true, "core/pods": true, "core/podtemplates": true,
+	"core/replicationcontrollers": true, "core/resourcequotas": true, "core/secrets": true,
+	"core/serviceaccounts": true, "core/services": true,
+	"apps/controllerrevisions": true, "apps/daemonsets": true, "apps/deployments": true, "apps/replicasets": true,
+	"apps/statefulsets": true,
+	"batch/cronjobs":    true, "batch/jobs": true,
+	"networking.k8s.io/ingresses": true, "networking.k8s.io/networkpolicies": true,
+	"rbac.authorization.k8s.io/roles": true, "rbac.authorization.k8s.io/rolebindings": true,
+	"policy/poddisruptionbudgets":          true,
+	"autoscaling/horizontalpodautoscalers": true,
+	"coordination.k8s.io/leases":           true,
+	"discovery.k8s.io/endpointslices":      true,
+	"events.k8s.io/events":                 true,
+}
+
+// Namespaced reports whether a resource of Kubernetes' own API groups is known to live in a
+// namespace. A subresource lives where its resource does.
+func Namespaced(groupResource string) bool {
+	if i := strings.Index(groupResource, "/"); i >= 0 {
+		if j := strings.Index(groupResource[i+1:], "/"); j >= 0 {
+			groupResource = groupResource[:i+1+j]
+		}
+	}
+	return namespacedResources[groupResource]
 }

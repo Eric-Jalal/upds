@@ -163,3 +163,91 @@ func contains(list []string, s string) bool {
 	}
 	return false
 }
+
+// kubeChange derives one Kubernetes change against the built-in declarations and the test's own.
+func kubeChange(t *testing.T, ch *plan.Change) map[string][]string {
+	t.Helper()
+	reg, err := registry.Load(registry.Options{UserDirs: []string{"testdata"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Derive(&plan.Plan{Tool: "terraform", Changes: []*plan.Change{ch}}, reg)
+	if len(rep.Missing) != 0 {
+		t.Fatalf("no declaration: %+v", rep.Missing)
+	}
+	byAction := map[string][]string{}
+	for _, r := range rep.Records {
+		for _, p := range r.Permissions {
+			if !contains(byAction[r.Action], p) {
+				byAction[r.Action] = append(byAction[r.Action], p)
+			}
+		}
+	}
+	return byAction
+}
+
+func kubeObject(namespace, name string) map[string]any {
+	return map[string]any{"metadata": []any{map[string]any{"namespace": namespace, "name": name}}, "wait_for_rollout": true}
+}
+
+// A replacement that moves an object to another namespace deletes the old one where it is and
+// creates the new one where it will be. The read covers both: the refresh and the read-back.
+func TestKubernetesReplacementKeepsBothPlaces(t *testing.T) {
+	got := kubeChange(t, &plan.Change{
+		Address: "kubernetes_deployment_v1.web", Type: "kubernetes_deployment_v1",
+		Actions: []string{"read", "delete", "create"}, RawActions: []string{"delete", "create"}, Replace: true,
+		Before: kubeObject("shop", "web"), After: kubeObject("store", "web"),
+	})
+	if !contains(got["delete"], "apps/deployments:delete@shop#web") || contains(got["delete"], "apps/deployments:delete@store#web") {
+		t.Errorf("the delete is placed %v, the object to delete is shop/web", got["delete"])
+	}
+	if !contains(got["create"], "apps/deployments:create@store") || contains(got["create"], "apps/deployments:create@shop") {
+		t.Errorf("the create is placed %v, the new object is in store", got["create"])
+	}
+	if !contains(got["read"], "apps/deployments:get@shop#web") || !contains(got["read"], "apps/deployments:get@store#web") {
+		t.Errorf("the read is placed %v, it reads the old object and the new one", got["read"])
+	}
+	// The poll after the delete is of the old object too.
+	if !contains(got["delete"], "apps/deployments:get@shop#web") {
+		t.Errorf("the delete's own read is placed %v", got["delete"])
+	}
+}
+
+// A permission for a resource that is in no namespace keeps no place, even in the manifest of an
+// object that lives in one. A rule for it in a namespace's Role would grant nothing.
+func TestKubernetesClusterResourceInANamespacedManifest(t *testing.T) {
+	got := kubeChange(t, &plan.Change{
+		Address: "kubernetes_persistent_volume_claim_v1.data", Type: "kubernetes_persistent_volume_claim_v1",
+		Actions: []string{"create", "read"}, RawActions: []string{"create"},
+		After: kubeObject("shop", "data"),
+	})
+	for _, want := range []string{"core/persistentvolumeclaims:create@shop", "core/persistentvolumes:get", "core/events:list@shop"} {
+		if !contains(got["create"], want) {
+			t.Errorf("create is placed %v, want %s among them", got["create"], want)
+		}
+	}
+	if contains(got["create"], "core/persistentvolumes:get@shop") || contains(got["create"], "core/persistentvolumes:get@shop#data") {
+		t.Errorf("a volume, which is in no namespace, was placed in one: %v", got["create"])
+	}
+}
+
+// A name Kubernetes takes and DNS does not, and a name that cannot be written at all: neither
+// makes the permission reach the whole cluster.
+func TestKubernetesNamesThatAreNoDNSNames(t *testing.T) {
+	got := kubeChange(t, &plan.Change{
+		Address: "kubernetes_deployment_v1.x", Type: "kubernetes_deployment_v1",
+		Actions: []string{"read", "update"}, RawActions: []string{"update"},
+		Before: kubeObject("shop", "CI:Deployer"), After: kubeObject("shop", "CI:Deployer"),
+	})
+	if !contains(got["update"], "apps/deployments:patch@shop#CI:Deployer") {
+		t.Errorf("a name with a colon and capitals: %v", got["update"])
+	}
+	got = kubeChange(t, &plan.Change{
+		Address: "kubernetes_deployment_v1.x", Type: "kubernetes_deployment_v1",
+		Actions: []string{"read", "update"}, RawActions: []string{"update"},
+		Before: kubeObject("shop", "a b"), After: kubeObject("shop", "a b"),
+	})
+	if !contains(got["update"], "apps/deployments:patch@shop") || contains(got["update"], "apps/deployments:patch") {
+		t.Errorf("a name that cannot be written: %v, want the namespace and no wider", got["update"])
+	}
+}

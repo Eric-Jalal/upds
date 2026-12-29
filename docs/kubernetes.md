@@ -35,9 +35,20 @@ These rules are Kubernetes' own, from its
 [RBAC reference](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#referring-to-resources),
 read on 2026-12-29.
 
-The name goes onto permissions for the resource a manifest is about, which is the one its read
-action reads. A Secret's manifest also lists Events, to report why a wait failed. Events are not
-named after the Secret, so that permission gets the namespace and no name.
+The place depends on the action. A create is of the planned object and a delete of the one that
+exists. A read is of both when a change has both, because the refresh reads the existing object
+and the read-back the new one: they differ when a replacement moves an object to another
+namespace or gives it another name.
+
+The namespace and the name go onto permissions for the resource a manifest is about, which is
+the one its read action reads. A Secret's manifest also lists Events, to report why a wait
+failed. Events are not named after the Secret, so that permission gets the namespace and no name.
+A permission for a resource that is not in a namespace at all, such as a PersistentVolume in a
+claim's manifest, gets no place.
+
+A name is one path segment, as Kubernetes has it: a role may be called `system:auth-delegator`.
+A name that cannot be written in a permission is left out, and the permission then reaches the
+namespace.
 
 ## Exact roles from a plan
 
@@ -94,6 +105,6 @@ namespace. The report says so: `core/secrets:get@shop` is listed as reading secr
 ## State
 
 Built and tested: the placed permissions, the roles, the classes above, for the resource types
-that have a manifest (`kubernetes_secret_v1` and `kubernetes_deployment_v1`, with their
-unversioned names). Nothing has been sent to a cluster. The plan the tests use was written by
+that have a manifest: `kubernetes_secret_v1` with its unversioned name `kubernetes_secret`, and
+`kubernetes_deployment_v1`. Nothing has been sent to a cluster. The plan the tests use was written by
 hand in the shape `terraform show -json` prints.
