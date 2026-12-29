@@ -72,10 +72,16 @@ jobs:
   # tested against a stand-in provider (the trust, the ceiling and what the grantor may do).
   deploy-modules:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Terraform the modules say they support, and the newest.
+        terraform: ["1.7.5", "latest"]
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
         with:
+          terraform_version: ${{ matrix.terraform }}
           terraform_wrapper: false
       - name: Formatting
         run: terraform fmt -check -recursive deploy
