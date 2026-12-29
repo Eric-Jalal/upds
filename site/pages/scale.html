@@ -47,9 +47,10 @@ one of its own runs is applying.</p>
   <p>The landing zones that large organisations use keep one identity that can become administrator in
   every account. One service that can write grants everywhere would be a smaller copy of the same
   mistake. So the work is split three ways, and no part can do another's job.</p>
-  <aside class="note"><b>State</b>Today the approval service and the grantor run as one process, which is
-  right for a small setup. The grantor as its own piece, beside each thing it guards, is designed and is
-  being built. The signed grant order between them is the interface.</aside>
+  <aside class="note"><b>State</b>Built for AWS and Google Cloud: the approval service signs grant
+  orders, and a grantor beside each account or project carries them out. The two are tested together
+  over HTTPS against a stand-in for IAM. They have not run against a real account. One process that
+  does both is still there for a small setup.</aside>
 </div>
 <figure class="fig wide">
   <div class="scroll">{{figPlanes}}</div>
@@ -57,6 +58,70 @@ one of its own runs is applying.</p>
   people and holds no cloud credentials. Each grantor accepts one thing only, a grant order signed by
   that service, and writes it under a ceiling it cannot change.</figcaption>
 </figure>
+
+<h2>The order, as it travels</h2>
+<div class="noted">
+  <p>Between the approval service and a grantor goes one document: a grant order. The service signs
+  it. The grantor asks for its orders, lets nothing in, checks each one and answers with a signed
+  receipt. So the service needs no cloud credential, only the key it signs with, and a grantor needs
+  one narrow right in one place.</p>
+  <aside class="note"><b>This order</b>Made when this site is built, by the broker's own code, for the
+  AWS example change. It is signed and checked by the reference code, with keys made for this
+  page.</aside>
+</div>
+<div class="anatomy wide">
+  {{range (passage).Parts}}
+  <pre>{{.JSON}}</pre>
+  <p><b>{{.Title}}</b>{{.Text}}</p>
+  {{end}}
+</div>
+
+<h3>The envelope</h3>
+<div class="noted">
+  <p>The order travels in a DSSE envelope, the one in-toto attestations use, signed with Ed25519. Any
+  DSSE verifier can check it. The type of the payload is part of what is signed, so the signature of
+  an order cannot be shown as the signature of a receipt.</p>
+  <aside class="note"><b>No new secret</b>The signing key follows from the key the approval service
+  has already. A grantor is given the public half.</aside>
+</div>
+<pre class="tape">{{(passage).Envelope}}</pre>
+
+<h3>What a grantor refuses</h3>
+<p>A grantor decides alone, by rules that do not depend on the service being honest. Each line below
+was tried when this site was built, and the words on the right are the check's own.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="w34"><col></colgroup>
+  <thead><tr><th>If</th><th>The grantor's check says</th></tr></thead>
+  <tbody>
+  {{range (passage).Refused}}<tr><td>{{.What}}</td><td><code>{{.Says}}</code></td></tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+<div class="noted">
+  <p>Three more rules are the grantor's own. The grantee has to be the one deploy identity it was set
+  up for, whatever the order says. Each order is carried out once, which the grantor remembers in a
+  place that outlives a restart, so an ended grant is not written again from a copy of its order. And
+  the platform's ceiling stands above whatever it writes.</p>
+  <aside class="note"><b>The limits</b>A grant lasts at most {{n "order_max_grant_hours"}} hours and holds
+  at most {{n "order_max_permissions"}} permissions. An order waits at most {{n "order_max_wait_minutes"}}
+  minutes. Two clocks may differ by {{n "order_skew_minutes"}} minutes. The approval service waits
+  {{n "order_wait_seconds"}} seconds for a grantor.</aside>
+</div>
+
+<h3>The receipt</h3>
+<div class="noted">
+  <p>The grantor answers with what it did: granted and where, failed and why, or ended. The receipt
+  names the order by its id and by the digest of its bytes, so yesterday's "granted" cannot answer
+  today's order. A run is told that it holds its grant only when such a receipt says so. Order and
+  receipt together are the record: who asked, who approved, what was signed, what was written, each
+  signed by the party that did it.</p>
+  <aside class="note"><b>If nobody answers</b>The request fails, the run is told it holds nothing, and
+  an order to end the same id goes out at once. A grantor that wrote the grant without saying so
+  removes it, and one that has not started finds the end first and does not start.</aside>
+</div>
+<pre class="tape wide">{{(passage).Receipt}}</pre>
 
 <h2>What goes where</h2>
 <p>UPDS does not bring a new unit of organisation. Each of its objects sits on a unit that landing zones
