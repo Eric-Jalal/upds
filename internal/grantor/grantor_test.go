@@ -1,6 +1,7 @@
 package grantor_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -692,12 +693,15 @@ func TestConfig(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		// A ceiling that was meant and says nothing must not pass for no ceiling.
-		"an empty ceiling":              good + "ceiling: {}\n",
-		"a ceiling with no value":       good + "ceiling:\n",
-		"a ceiling of comments only":    good + "ceiling:\n  # allow: [\"compute.*\"]\n",
-		"a pattern of another platform": good + "ceiling:\n  deny: [\"iam:*\"]\n",
-		"a broken pattern":              good + "ceiling:\n  allow: [\"compute.[\"]\n",
-		"a key the ceiling has not":     good + "ceiling:\n  allow: [\"compute.*\"]\n  except: [\"compute.instances.delete\"]\n",
+		"an empty ceiling": good + "ceiling: {}\n",
+		// The allow list's entries were commented out: that must not open the ceiling.
+		"an allow key with nothing under it": good + "ceiling:\n  allow:\n    # - \"compute.*\"\n  deny: [\"*.setIamPolicy\"]\n",
+		"an empty allow list":                good + "ceiling:\n  allow: []\n  deny: [\"*.setIamPolicy\"]\n",
+		"a ceiling with no value":            good + "ceiling:\n",
+		"a ceiling of comments only":         good + "ceiling:\n  # allow: [\"compute.*\"]\n",
+		"a pattern of another platform":      good + "ceiling:\n  deny: [\"iam:*\"]\n",
+		"a broken pattern":                   good + "ceiling:\n  allow: [\"compute.[\"]\n",
+		"a key the ceiling has not":          good + "ceiling:\n  allow: [\"compute.*\"]\n  except: [\"compute.instances.delete\"]\n",
 	} {
 		if _, err := grantor.ParseConfig([]byte(text)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -710,6 +714,8 @@ func TestConfig(t *testing.T) {
 func TestTheGrantorsOwnCeiling(t *testing.T) {
 	x := newBench(t, nil)
 	x.g.Config.Ceiling = &ceiling.Ceiling{Allow: []string{"s3:*", "ec2:Describe*"}, Deny: []string{"s3:DeleteBucket"}}
+	var log bytes.Buffer
+	x.g.Log = slog.New(slog.NewTextHandler(&log, nil))
 	// The order of the bench asks for ec2:RunInstances, which the ceiling does not allow.
 	x.b.queue(x.b.order(nil), nil)
 	x.once(t)
@@ -720,6 +726,24 @@ func TestTheGrantorsOwnCeiling(t *testing.T) {
 	}
 	if len(x.iam.policies) != 0 {
 		t.Errorf("something was written: %v", x.iam.policies)
+	}
+	// The people who run the grantor hear of it in the grantor's own log, as a warning, with
+	// who approved the order and every permission that was outside.
+	if out := log.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "event=order.outside_ceiling") ||
+		!strings.Contains(out, "approved_by=alex") || !strings.Contains(out, "outside=ec2:RunInstances") {
+		t.Errorf("the grantor's log:\n%s", out)
+	}
+	// An order of many: the receipt names the first five and says how many more, the log has
+	// them all.
+	many := []string{"ec2:AuthorizeSecurityGroupIngress", "ec2:CreateSecurityGroup", "ec2:CreateSubnet", "ec2:CreateVpc", "ec2:RunInstances", "ec2:TerminateInstances", "kms:Decrypt"}
+	log.Reset()
+	x.b.queue(x.b.order(func(o *order.Order) { o.ID, o.Permissions = "req-0009", many }), nil)
+	x.once(t)
+	if r := x.b.last(); r == nil || r.Order != "req-0009" || !strings.Contains(r.Detail, "7 permission(s) are outside") || !strings.Contains(r.Detail, "and 2 more") {
+		t.Fatalf("an order of many: %+v", r)
+	}
+	if !strings.Contains(log.String(), `outside="`+strings.Join(many, " ")+`"`) {
+		t.Errorf("the log does not name all seven:\n%s", log.String())
 	}
 	// One that the ceiling denies, in another case than the ceiling wrote it: AWS does not
 	// tell the two apart, and neither does the ceiling.

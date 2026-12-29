@@ -47,6 +47,9 @@ func TestCeilingConfigChecks(t *testing.T) {
 	}
 	for name, c := range map[string]string{
 		"empty ceiling":             "    ceiling: {}",
+		"an allow key with nothing": "    ceiling:\n      allow:\n      deny: [\"*.setIamPolicy\"]",
+		"an empty allow list":       "    ceiling:\n      allow: []\n      deny: [\"*.setIamPolicy\"]",
+		"a key a ceiling has not":   "    ceiling:\n      allow: [\"compute.*\", \"storage.*\"]\n      except: [\"compute.instances.delete\"]",
 		"ceiling with no value":     "    ceiling:",
 		"ceiling, only comments":    "    ceiling:\n      # allow: [\"compute.*\"]",
 		"an AWS pattern on Google":  "    ceiling:\n      deny: [\"iam:*\"]",

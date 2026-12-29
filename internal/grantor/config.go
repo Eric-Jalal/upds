@@ -21,6 +21,7 @@ import (
 
 	"github.com/Eric-Jalal/upds/internal/ceiling"
 	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/order"
 )
 
@@ -161,6 +162,18 @@ func (c *Config) check() error {
 	}
 	if err := c.Ceiling.Check(c.Platform); err != nil {
 		return err
+	}
+	if c.Platform == "kubernetes" && c.Ceiling != nil {
+		// A pattern for a namespace this grantor never grants in can match nothing here. In a
+		// deny list that is a pattern that denies nothing, most often a misspelled name.
+		for _, list := range [][]string{c.Ceiling.Allow, c.Ceiling.Deny} {
+			for _, text := range list {
+				if p, err := kube.ParsePattern(text); err == nil && !p.InPlaces(c.Kubernetes.Namespaces, c.Kubernetes.Cluster) {
+					return fmt.Errorf("ceiling: the pattern %s names a namespace this grantor does not grant in (%s), so it can match nothing here. Check its spelling",
+						text, strings.Join(c.Kubernetes.Namespaces, ", "))
+				}
+			}
+		}
 	}
 	if c.Slots == 0 {
 		c.Slots = 3

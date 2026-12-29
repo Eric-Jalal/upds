@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/Eric-Jalal/upds/internal/kube"
 )
 
@@ -34,6 +36,51 @@ import (
 type Ceiling struct {
 	Allow []string `yaml:"allow" json:"allow,omitempty"`
 	Deny  []string `yaml:"deny" json:"deny,omitempty"`
+}
+
+// UnmarshalYAML reads a ceiling from a policy or a configuration. It is strict where a slip
+// would open the ceiling. A key with nothing under it is refused: an allow list that someone
+// emptied or commented out would otherwise read as no allow list, and everything that is not
+// denied would be let through. A key that is neither allow nor deny is refused too.
+func (c *Ceiling) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return errors.New("ceiling: write it as allow and deny lists of patterns")
+	}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i].Value, n.Content[i+1]
+		var into *[]string
+		switch key {
+		case "allow":
+			into = &c.Allow
+		case "deny":
+			into = &c.Deny
+		default:
+			return fmt.Errorf("ceiling: unknown key %q: a ceiling has allow and deny", key)
+		}
+		if seen[key] {
+			return fmt.Errorf("ceiling: %s is written twice", key)
+		}
+		seen[key] = true
+		if value.Kind != yaml.SequenceNode || len(value.Content) == 0 {
+			return fmt.Errorf("ceiling: %s has no patterns under it. Give some or leave the key out: an empty list must not pass for no list", key)
+		}
+		if err := value.Decode(into); err != nil {
+			return fmt.Errorf("ceiling: %s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// Explain names the permissions that lie outside a ceiling, the first n of them, for a refusal.
+// Where one of them is itself a wildcard it says why that one is outside whatever the ceiling
+// allows.
+func Explain(outside []string, n int) string {
+	text := ListSome(outside, n)
+	if slices.ContainsFunc(outside, func(p string) bool { return strings.ContainsAny(p, "*?[") }) {
+		text += ". A permission that is itself a wildcard is always outside a ceiling: under one, permissions have to be named"
+	}
+	return text
 }
 
 // ErrEmpty is what a ceiling with nothing in it gets, whether it is written {} or left

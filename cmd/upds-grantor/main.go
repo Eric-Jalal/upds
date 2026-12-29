@@ -206,7 +206,17 @@ func describe(c *grantor.Config, key ed25519.PrivateKey, trusted []ed25519.Publi
 	if c.Ceiling == nil {
 		fmt.Fprintf(&b, "has no ceiling of its own: it writes what an approved order says, under the platform's ceiling\n")
 	} else {
-		fmt.Fprintf(&b, "has a ceiling of its own, which no order can widen: %d pattern(s) allow, %d deny\n", len(c.Ceiling.Allow), len(c.Ceiling.Deny))
+		// Said in full, and in words that cannot be read the wrong way round: with no patterns
+		// that allow, everything is allowed that is not denied.
+		fmt.Fprintf(&b, "has a ceiling of its own, which no order can widen:\n")
+		if len(c.Ceiling.Allow) == 0 {
+			fmt.Fprintf(&b, "  allows everything that is not denied below\n")
+		} else {
+			fmt.Fprintf(&b, "  allows only: %s\n", strings.Join(c.Ceiling.Allow, ", "))
+		}
+		if len(c.Ceiling.Deny) > 0 {
+			fmt.Fprintf(&b, "  never: %s\n", strings.Join(c.Ceiling.Deny, ", "))
+		}
 	}
 	fmt.Fprintf(&b, "asks %s every %s\n", c.Broker, time.Duration(c.Poll))
 	var ids []string

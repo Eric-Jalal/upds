@@ -66,6 +66,22 @@ func ParsePattern(s string) (Pattern, error) {
 // String returns the pattern as it was written.
 func (p Pattern) String() string { return p.text }
 
+// InPlaces reports whether the pattern can speak of a permission in one of these namespaces, or
+// across the cluster when cluster is set. A pattern that names a namespace outside them can
+// match nothing there, which for a deny pattern means it denies nothing.
+func (p Pattern) InPlaces(namespaces []string, cluster bool) bool {
+	if !p.placed {
+		return true
+	}
+	for _, ns := range namespaces {
+		if glob(p.namespace, ns) {
+			return true
+		}
+	}
+	// A permission across the cluster touches a deny pattern for any namespace.
+	return cluster
+}
+
 // Names reports whether the pattern speaks of the permission's resource and verb, whatever the
 // place.
 func (p Pattern) Names(perm Permission) bool {

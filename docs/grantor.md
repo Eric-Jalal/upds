@@ -118,10 +118,28 @@ ceiling:
 
 It is written like the [ceiling of a target](zero-standing.md#a-ceiling-per-target) in the
 approval service's policy, in the words of the platform. An order that holds a permission outside
-it is not carried out, whoever signed and approved it, and the receipt names the permissions. The
-approval service's ceiling is a rule of the service. This one is set by the people who run the
-grantor, on the grantor's own machine, so it holds when the service or its key is no longer to be
-trusted. A `ceiling:` key with nothing under it is refused: it must not pass for no ceiling.
+it is not carried out, whoever signed and approved it. The approval service's ceiling is a rule
+of the service. This one is set by the people who run the grantor, on the grantor's own machine,
+so it holds when the service or its key is no longer to be trusted.
+
+The receipt names the first five permissions that were outside and says how many more there
+are. The grantor's own log has all of them, as a warning under the event `order.outside_ceiling`,
+with the order and who approved it. An approved order that reaches beyond the ceiling is worth
+looking at: the receipt goes to the approval service, and the log is for the people who run the
+grantor.
+
+Three things about how it is read:
+
+* A key with nothing under it is refused, the `ceiling:` key itself and `allow:` or `deny:`
+  inside it. A list that someone emptied or commented out must not pass for no list: an empty
+  allow list would let through everything that is not denied.
+* A permission that is itself a wildcard, such as `ec2:Describe*`, is always outside a ceiling,
+  whatever the ceiling allows. Under one, permissions have to be named. Some declarations hold
+  such wildcards, and an order with one is refused with that reason.
+* On Kubernetes a pattern that names a namespace the grantor does not grant in is refused: it
+  could match nothing there, and in a deny list that is most often a misspelled name.
+
+`upds-grantor check` writes the ceiling out as it will be read.
 
 Prefer patterns that allow. The grantor carries no catalog of the platform's permissions, so it
 cannot tell a misspelled pattern, as the approval service does for its own ceilings. A misspelled

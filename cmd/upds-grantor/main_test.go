@@ -77,8 +77,19 @@ func TestKeyAndCheck(t *testing.T) {
 	if err := check([]string{"--config", config}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "has a ceiling of its own, which no order can widen: 2 pattern(s) allow, 1 deny") {
+	if !strings.Contains(out.String(), "has a ceiling of its own, which no order can widen:\n  allows only: s3:*, ec2:Describe*\n  never: s3:DeleteBucket\n") {
 		t.Errorf("check with a ceiling:\n%s", out.String())
+	}
+	// A ceiling that only denies allows everything else, and check says it in those words.
+	if err := os.WriteFile(config, []byte(text+"ceiling:\n  deny: [\"iam:*\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := check([]string{"--config", config}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "  allows everything that is not denied below\n  never: iam:*\n") {
+		t.Errorf("check with a ceiling that only denies:\n%s", out.String())
 	}
 
 	// On Kubernetes it says where it grants: in which namespaces, and whether across the cluster.

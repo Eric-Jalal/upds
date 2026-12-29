@@ -913,6 +913,17 @@ func TestKubernetesConfig(t *testing.T) {
 	if _, err := grantor.ParseConfig([]byte(good)); err != nil {
 		t.Fatal(err)
 	}
+	// A ceiling's pattern may name the namespace it grants in, a part of its name, or no place.
+	for _, ceilingText := range []string{"ceiling:\n  deny: [\"core/secrets:get@shop\"]\n", "ceiling:\n  allow: [\"*/*:*@sh*\"]\n", "ceiling:\n  deny: [\"core/secrets:get\"]\n"} {
+		if _, err := grantor.ParseConfig([]byte(good + ceilingText)); err != nil {
+			t.Errorf("%q: %v", ceilingText, err)
+		}
+	}
+	// A grantor that also grants across the cluster: a grant there reaches every namespace, so
+	// a pattern for any namespace can match.
+	if _, err := grantor.ParseConfig([]byte(good + "  cluster: true\nceiling:\n  deny: [\"core/secrets:get@kube-system\"]\n")); err != nil {
+		t.Errorf("a pattern for another namespace, with the cluster: %v", err)
+	}
 	for name, text := range map[string]string{
 		"no subject":                          head + "kubernetes:\n  namespaces: [shop]\n",
 		"a subject of no kind":                head + "kubernetes:\n  subject: \"deployer\"\n  namespaces: [shop]\n",
@@ -923,6 +934,10 @@ func TestKubernetesConfig(t *testing.T) {
 		"a namespace in capitals":             head + "kubernetes:\n  subject: \"User:ci\"\n  namespaces: [Shop]\n",
 		"a kind it does not know":             good + "  allow: [everything]\n",
 		"another platform's block":            good + "aws: {role: x}\n",
+		// A ceiling's pattern for a namespace this grantor never grants in can match nothing: a
+		// misspelled name in a deny pattern would deny nothing.
+		"a ceiling for a namespace it does not grant in": good + "ceiling:\n  deny: [\"core/secrets:get@shpo\"]\n",
+		"an allow pattern for another namespace":         good + "ceiling:\n  allow: [\"*/*:*@billing\"]\n",
 	} {
 		if _, err := grantor.ParseConfig([]byte(text)); err == nil {
 			t.Errorf("%s: accepted", name)

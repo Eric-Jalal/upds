@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Eric-Jalal/upds/internal/ceiling"
 	"github.com/Eric-Jalal/upds/internal/derive"
 	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/kube"
@@ -362,7 +363,7 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 	}
 	// The ceiling comes first: what lies outside it is never shown to an approver.
 	if out := t.Ceiling.Outside(t.Platform, r.Permissions); len(out) > 0 {
-		return refuse(422, "%d permission(s) are outside the ceiling of target %s and can never be granted to it: %s", len(out), t.Name, listSome(out, 5))
+		return refuse(422, "%d permission(s) are outside the ceiling of target %s and can never be granted to it: %s", len(out), t.Name, ceiling.Explain(out, 5))
 	}
 	switch {
 	case len(r.Permissions) == 0:

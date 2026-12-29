@@ -34,7 +34,7 @@
   <p>Nothing here is new machinery. Each part is something the platform already has. What UPDS adds is
   the order they are used in, and the list of permissions that goes into the grant.</p>
   <aside class="note"><b>State</b>Grants on AWS and Google Cloud are in release v1.0.0. The ceilings
-  are built since: one in the approval policy, and one that each platform enforces. The platform
+  are built since: one in the approval policy, one a grantor carries, and one that each platform enforces. The platform
   ceilings are tested against stand-ins and have not been applied to a real account or organisation.
   The Kubernetes grant is built since too: the exact roles for a plan, and the grantor that writes
   them into a cluster and removes them. It is tested against a stand-in for the API server and has
@@ -73,7 +73,7 @@
 </table>
 </div>
 
-<h2>Two ceilings, one above the other</h2>
+<h2>Three ceilings, one above the other</h2>
 <div class="noted">
   <p>The first ceiling is a rule of the approval service. Each target names the most it may ever be
   granted, as patterns that allow and patterns that deny. A request that needs a permission outside
@@ -91,10 +91,10 @@
 <p>The second ceiling is the platform's own, in the table above. It holds even if the approval service
 is taken over, because the service has no right to change it. Both are built. The second is a
 Terraform module per platform, applied once by a person, never by the pipeline it guards.</p>
-<p>A grantor can carry one more between the two, in its own configuration and in the same words. An
+<p>A grantor can carry a third between the two, in its own configuration and in the same words. An
 order that reaches beyond it is not carried out, whoever signed it. The people who run the grantor
 set it, beside the account, project or cluster, so it does not depend on the approval service or on
-its key.</p>
+its key. It is built, and tested against stand-ins like the grantor itself.</p>
 
 <h2>Why IAM is the hard part of a ceiling</h2>
 <div class="noted">

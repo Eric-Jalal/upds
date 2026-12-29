@@ -4,6 +4,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestCeilingOutside(t *testing.T) {
@@ -99,6 +101,51 @@ func TestListSome(t *testing.T) {
 		t.Error(got)
 	}
 	if got := ListSome([]string{"a", "b", "c", "d"}, 2); got != "a, b and 2 more" {
+		t.Error(got)
+	}
+}
+
+// A ceiling is read strictly where a slip would open it.
+func TestReadFromYAML(t *testing.T) {
+	read := func(text string) (*Ceiling, error) {
+		var doc struct {
+			Ceiling *Ceiling `yaml:"ceiling"`
+		}
+		err := yaml.Unmarshal([]byte(text), &doc)
+		return doc.Ceiling, err
+	}
+	c, err := read("ceiling:\n  allow: [\"s3:*\", \"ec2:Describe*\"]\n  deny:\n    - \"s3:DeleteBucket\"\n")
+	if err != nil || len(c.Allow) != 2 || len(c.Deny) != 1 || c.Deny[0] != "s3:DeleteBucket" {
+		t.Fatalf("a ceiling: %+v, %v", c, err)
+	}
+	if c, err := read("ceiling:\n  deny: [\"iam:*\"]\n"); err != nil || len(c.Allow) != 0 || len(c.Deny) != 1 {
+		t.Errorf("a ceiling that only denies: %+v, %v", c, err)
+	}
+	for name, text := range map[string]string{
+		// Someone commented the allow list's entries out. Read as no allow list, the ceiling
+		// would let through everything that is not denied.
+		"an allow key with its entries commented out": "ceiling:\n  allow:\n    # - \"s3:*\"\n  deny: [\"iam:*\"]\n",
+		"an allow key with nothing under it":          "ceiling:\n  allow:\n  deny: [\"iam:*\"]\n",
+		"an empty allow list":                         "ceiling:\n  allow: []\n  deny: [\"iam:*\"]\n",
+		"an empty deny list":                          "ceiling:\n  allow: [\"s3:*\"]\n  deny: []\n",
+		"a list that is one word":                     "ceiling:\n  allow: \"s3:*\"\n",
+		"a key a ceiling has not":                     "ceiling:\n  allow: [\"s3:*\"]\n  except: [\"s3:DeleteBucket\"]\n",
+		"a key written twice":                         "ceiling:\n  allow: [\"s3:*\"]\n  allow: [\"ec2:*\"]\n",
+		"a ceiling that is a list":                    "ceiling: [\"s3:*\"]\n",
+		"a ceiling that is a word":                    "ceiling: everything\n",
+	} {
+		if c, err := read(text); err == nil {
+			t.Errorf("%s: read as %+v", name, c)
+		}
+	}
+}
+
+func TestExplain(t *testing.T) {
+	if got := Explain([]string{"iam:PassRole", "s3:DeleteBucket"}, 5); got != "iam:PassRole, s3:DeleteBucket" {
+		t.Error(got)
+	}
+	got := Explain([]string{"ec2:Describe*"}, 5)
+	if got != "ec2:Describe*. A permission that is itself a wildcard is always outside a ceiling: under one, permissions have to be named" {
 		t.Error(got)
 	}
 }

@@ -247,8 +247,17 @@ func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status
 	// The grantor's own ceiling, if it has one. An order that reaches beyond it is not carried
 	// out, whoever approved it: the people who run this grantor decided that before.
 	if outside := g.Config.Ceiling.Outside(g.Config.Platform, o.Permissions); len(outside) > 0 {
+		// An approved, signed order that this grantor's own ceiling does not let through. The
+		// people who run the grantor are the ones to hear of it, here in its own log and in
+		// full: the receipt goes to the approval service, which this ceiling is there to check.
+		who := make([]string, 0, len(o.Approvals))
+		for _, a := range o.Approvals {
+			who = append(who, a.Approver)
+		}
+		g.Log.Warn("an approved order reaches beyond this grantor's own ceiling and was not carried out", "event", "order.outside_ceiling",
+			"order", o.Key(), "approved_by", strings.Join(who, ","), "outside", strings.Join(outside, " "))
 		return g.refused(ctx, entry, earlier, fmt.Sprintf("%d permission(s) are outside this grantor's own ceiling and are never written here: %s",
-			len(outside), ceiling.ListSome(outside, 5)))
+			len(outside), ceiling.Explain(outside, 5)))
 	}
 	// What is about to be written is written down first.
 	id := grantID(o.ID)
