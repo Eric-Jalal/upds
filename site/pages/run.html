@@ -148,7 +148,8 @@ deletes it.</p>
   The example here is the seven-resource AWS stack of the repository.</p>
   <aside class="note"><b>Three calls</b>The grantor needs <code>iam:GetRolePolicy</code>,
   <code>iam:PutRolePolicy</code> and <code>iam:DeleteRolePolicy</code> on that one role, and nothing
-  else.</aside>
+  else. The grant holds {{n "aws_example_actions"}} actions. AWS lists {{n "aws_actions_listed"}}, and
+  an administrator role allows all of them.</aside>
 </div>
 <ol class="ledger wide">
   {{- range calls "aws" "grant"}}

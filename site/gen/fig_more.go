@@ -38,7 +38,7 @@ func (r *lcg) float() float64 {
 // when every request the provider's source makes for it is explained by a permission.
 func (f *figures) coverage() template.HTML {
 	const (
-		w, h   = 1200, 196
+		w, h   = 1200, 260
 		x0, x1 = 268.0, 980.0
 		max    = 1800.0
 	)
@@ -51,10 +51,11 @@ func (f *figures) coverage() template.HTML {
 	}{
 		{"GOOGLE CLOUD", "hashicorp/google v8.12.0", v("gcp_types_complete"), v("gcp_types_with_gaps"), v("gcp_types_empty"), 36},
 		{"AWS", "hashicorp/aws v6.66.0", v("aws_types_complete"), v("aws_types_with_gaps"), 0, 100},
+		{"AWS, CLOUD CONTROL", "hashicorp/awscc v1.112.0", v("awscc_types_complete"), v("awscc_types_with_gaps"), 0, 164},
 	}
 	var c canvas
-	c.open(w, h, fmt.Sprintf("Two bars. Google Cloud: %s of %s resource types complete. AWS: %s of %s complete.",
-		number(v("gcp_types_complete")), number(v("gcp_types")), number(v("aws_types_complete")), number(v("aws_types"))))
+	c.open(w, h, fmt.Sprintf("Three bars. Google Cloud: %s of %s resource types complete. AWS: %s of %s complete. AWS through Cloud Control: %s of %s complete.",
+		number(v("gcp_types_complete")), number(v("gcp_types")), number(v("aws_types_complete")), number(v("aws_types")), number(v("awscc_types_complete")), number(v("awscc_types"))))
 	c.f(`<defs><pattern id="cov-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" class="s-ink" stroke-width="1.4"/></pattern></defs>`)
 	for _, r := range rows {
 		c.f(`<text x="0" y="%.0f" class="t-b">%s</text>`, r.y+2, r.name)
@@ -73,7 +74,7 @@ func (f *figures) coverage() template.HTML {
 		total := r.complete + r.gaps + r.empty
 		c.f(`<text x="%.1f" y="%.0f" class="t"><tspan class="t-b">%s</tspan> of %s complete</text>`, x+12, r.y+8, number(r.complete), number(total))
 	}
-	axis := 150.0
+	axis := 214.0
 	c.f(`<line x1="%.1f" y1="%.0f" x2="%.1f" y2="%.0f" class="s-ink"/>`, x0, axis, x1, axis)
 	for n := 0.0; n <= max; n += 300 {
 		c.f(`<line x1="%.1f" y1="%.0f" x2="%.1f" y2="%.0f" class="s-ink"/>`, px(n), axis, px(n), axis+6)

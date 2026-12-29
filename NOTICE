@@ -20,6 +20,13 @@ The generated catalogs in catalog/ contain data derived from the following works
   Mozilla Public License 2.0.
   The Google catalog is produced by analysing this source code. No source code is included.
 
+* hashicorp/terraform-provider-awscc (https://github.com/hashicorp/terraform-provider-awscc)
+  Mozilla Public License 2.0.
+  The awscc catalog is produced from the CloudFormation resource type schemas this repository
+  carries (the permissions of each handler and the create-only properties, published by Amazon
+  Web Services) and from reading which Cloud Control calls its generic resource makes. No source
+  code and no schema is included.
+
 * Google API discovery documents and the Google Cloud IAM roles and permissions index, published
   by Google LLC, and the AWS Service Reference, published by Amazon Web Services.
 

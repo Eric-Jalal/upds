@@ -31,11 +31,13 @@
 <div class="noted">
   <p>A CloudFormation resource type has to list, in its schema, the permissions each of its handlers
   needs: create, read, update, delete and list. The Terraform provider <code>awscc</code> is generated
-  from these schemas and carries {{n "awscc_schemas"}} of them. So for that provider the declaration
-  exists today. It is in another format, it serves one tool, and it is used to set up a standing role.</p>
-  <aside class="note"><b>What UPDS adds to it</b>The order of the calls, the conditions under which each
-  runs, the reason for each, checks made inside other calls, and one format for every tool and cloud. A
-  converter from these schemas to UPDS manifests is in progress.</aside>
+  from these schemas and maps {{n "awscc_schemas"}} of them. So for that provider the declaration
+  exists today. It is in another format, it serves one tool, and it is used to set up a standing role.
+  UPDS reads it as it is: {{n "awscc_types"}} of that provider's resource types have a manifest
+  converted from AWS's own declarations, {{n "awscc_types_complete"}} of them complete.</p>
+  <aside class="note"><b>What a provider's own manifest adds</b>The order of the calls, the conditions
+  under which each runs, the reason for each, checks made inside other calls, and one format for every
+  tool and cloud. A converted manifest has none of these, because the schema does not.</aside>
 </div>
 
 <h2>What each party would do</h2>
@@ -45,7 +47,7 @@
   <thead><tr><th>Who</th><th>The smallest step</th><th>Why it is small</th></tr></thead>
   <tbody>
   <tr><td>A provider's authors</td><td>Write declarations and pack them into the release</td><td>No change to the provider protocol or to a registry</td></tr>
-  <tr><td>AWS, for <code>awscc</code></td><td>Publish the handler permissions it already has as manifests</td><td>The data exists for every resource type</td></tr>
+  <tr><td>AWS, for <code>awscc</code></td><td>Ship the handler permissions it already declares as manifests with the provider</td><td>The data exists, and the conversion is written</td></tr>
   <tr><td>AWS, for <code>aws</code></td><td>Emit manifests in the provider's build</td><td>AWS publishes which actions each API operation authorizes</td></tr>
   <tr><td>Google</td><td>Emit manifests from the generator behind its provider, and publish which permission each API method checks</td><td>The generator already knows every call</td></tr>
   <tr><td>Terraform and OpenTofu</td><td>Show a provider's manifest beside its documentation</td><td>A display change. A protocol field can come later</td></tr>
@@ -58,9 +60,9 @@
 <h2>Nothing has to change before it can start</h2>
 <p>A provider release already carries a small metadata file and a signed list of checksums. A manifest
 can travel as one more file under the same signature, or inside the binary as a marked block that a tool
-finds without running it. Until a provider ships one, the generated catalogs cover
-{{n "gcp_types"}} Google Cloud types and {{n "aws_types"}} AWS types, so a pipeline can use UPDS today
-with providers that have never heard of it.</p>
+finds without running it. Until a provider ships one, the built-in catalogs cover
+{{n "gcp_types"}} Google Cloud types and {{n "aws_types"}} plus {{n "awscc_types"}} AWS types, so a
+pipeline can use UPDS today with providers that have never heard of it.</p>
 
 <h2>Where the work stands</h2>
 <dl class="terms">

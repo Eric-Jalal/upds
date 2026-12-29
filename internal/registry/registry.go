@@ -28,31 +28,18 @@ type Options struct {
 	// Vendor holds declarations providers ship in their own binaries. They refine the catalog
 	// and the curated manifests; user directories refine them.
 	Vendor []*manifest.Manifest
+	// Types are the type names that will be looked up. When set, only catalog manifests that
+	// declare one of them are decoded: a plan uses a few types, the catalogs hold thousands, and
+	// decoding all of them is most of the time a small plan takes. Empty loads everything.
+	Types []string
 }
 
 // Load builds a registry.
 func Load(opts Options) (*Registry, error) {
 	r := &Registry{byType: map[string]*manifest.Manifest{}}
-	if !opts.NoCatalog {
-		entries, err := fs.Glob(catalog.Files, "*.jsonl")
-		if err != nil {
-			return nil, err
-		}
-		for _, name := range entries {
-			f, err := catalog.Files.Open(name)
-			if err != nil {
-				return nil, err
-			}
-			ms, err := manifest.ParseJSONL(f, "catalog/"+name)
-			f.Close()
-			if err != nil {
-				return nil, err
-			}
-			for _, m := range ms {
-				r.add(m)
-			}
-		}
-	}
+	// The manifests that refine the catalog are read first, although they are added after it:
+	// which catalog manifests are wanted depends on them.
+	var curated, user []*manifest.Manifest
 	if !opts.NoCurated {
 		ms, err := manifest.LoadDir(manifests.Files, ".")
 		if err != nil {
@@ -60,11 +47,8 @@ func Load(opts Options) (*Registry, error) {
 		}
 		for _, m := range ms {
 			m.Origin = "manifests/" + m.Origin
-			r.add(m)
 		}
-	}
-	for _, m := range opts.Vendor {
-		r.add(m)
+		curated = ms
 	}
 	for _, dir := range opts.UserDirs {
 		ms, err := manifest.LoadDir(os.DirFS(dir), ".")
@@ -75,10 +59,75 @@ func Load(opts Options) (*Registry, error) {
 			if errs := manifest.Validate(m); len(errs) > 0 {
 				return nil, fmt.Errorf("%s/%s: %s", dir, m.Origin, strings.Join(errs, "; "))
 			}
+		}
+		user = append(user, ms...)
+	}
+	wanted := wantedNames(opts.Types, curated, opts.Vendor, user)
+	if !opts.NoCatalog {
+		entries, err := fs.Glob(catalog.Files, "*.jsonl")
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range entries {
+			f, err := catalog.Files.Open(name)
+			if err != nil {
+				return nil, err
+			}
+			ms, err := manifest.ParseJSONLFor(f, "catalog/"+name, wanted)
+			f.Close()
+			if err != nil {
+				return nil, err
+			}
+			for _, m := range ms {
+				r.add(m)
+			}
+		}
+	}
+	for _, list := range [][]*manifest.Manifest{curated, opts.Vendor, user} {
+		for _, m := range list {
 			r.add(m)
 		}
 	}
 	return r, nil
+}
+
+// wantedNames returns the type names whose catalog manifests have to be decoded: the types that
+// will be looked up, and every other name of a refining manifest that declares one of them. A
+// refining manifest merges with the catalog manifests of all its names, so a plan type that
+// reaches a catalog type only through such a manifest still needs that catalog manifest. Nil
+// means everything is wanted.
+func wantedNames(types []string, refining ...[]*manifest.Manifest) map[string]bool {
+	if len(types) == 0 {
+		return nil
+	}
+	wanted := map[string]bool{}
+	for _, t := range types {
+		wanted[t] = true
+	}
+	for grew := true; grew; { // a name pulled in by one manifest can pull in another
+		grew = false
+		for _, list := range refining {
+			for _, m := range list {
+				declares := false
+				for _, names := range m.Aliases {
+					for _, n := range names {
+						declares = declares || wanted[n]
+					}
+				}
+				if !declares {
+					continue
+				}
+				for _, names := range m.Aliases {
+					for _, n := range names {
+						if !wanted[n] {
+							wanted[n], grew = true, true
+						}
+					}
+				}
+			}
+		}
+	}
+	return wanted
 }
 
 // add indexes a manifest by every type name it declares, refining what is there already. Each

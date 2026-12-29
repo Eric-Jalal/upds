@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Eric-Jalal/upds/internal/gen/aws"
+	"github.com/Eric-Jalal/upds/internal/gen/awscc"
 	"github.com/Eric-Jalal/upds/internal/gen/gcp"
 )
 
@@ -24,6 +26,8 @@ func main() {
 		err = runGCP(os.Args[2:])
 	case "aws":
 		err = runAWS(os.Args[2:])
+	case "awscc":
+		err = runAWSCC(os.Args[2:])
 	case "gcp-dump":
 		if len(os.Args) < 3 {
 			usage()
@@ -42,6 +46,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   upds-gen gcp -provider <terraform-provider-google checkout> -version <tag> -iam-dataset <commit> [-out catalog]
   upds-gen aws -autopilot <awslabs/iam-policy-autopilot commit> [-out catalog]
+  upds-gen awscc -provider <terraform-provider-awscc checkout> -version <tag> [-out catalog]
   upds-gen gcp-dump <checkout> [terraform type...]`)
 	os.Exit(2)
 }
@@ -83,6 +88,58 @@ func runGCP(args []string) error {
 		c.ProviderVersion, c.Types, c.TypesComplete, c.TypesWithGaps, c.TypesEmpty, c.RequestsMatched, c.Requests, c.Methods, c.MethodsByPerm)
 	for reason, n := range c.GapReasons {
 		fmt.Printf("  gap %-45s %d\n", reason, n)
+	}
+	return nil
+}
+
+// runAWSCC converts the CloudFormation schemas the awscc provider carries.
+func runAWSCC(args []string) error {
+	fs := flag.NewFlagSet("awscc", flag.ExitOnError)
+	root := fs.String("provider", "", "terraform-provider-awscc checkout")
+	version := fs.String("version", "", "provider release tag, e.g. v1.112.0")
+	out := fs.String("out", "catalog", "output directory")
+	generated := fs.String("date", "", "date stamped into provenance (default today, UTC)")
+	check := fs.Bool("check-actions", true, "look the declared permissions up in AWS's Service Reference and use its spelling (fetches it once per date)")
+	_ = fs.Parse(args)
+	if *root == "" || *version == "" {
+		usage()
+	}
+	if *generated == "" {
+		*generated = time.Now().UTC().Format("2006-01-02")
+	}
+	opts := awscc.Options{ProviderRoot: *root, ProviderVersion: *version, Generated: *generated}
+	if *check {
+		known, err := aws.KnownActions(cacheDir(), *generated)
+		if err != nil {
+			return fmt.Errorf("the AWS Service Reference: %w", err)
+		}
+		opts.KnownAction = known
+	}
+	res, err := awscc.Generate(opts)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		return err
+	}
+	if err := writeJSONL(filepath.Join(*out, "awscc.jsonl"), res.Manifests); err != nil {
+		return err
+	}
+	cov, err := json.MarshalIndent(res.Coverage, "", " ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(*out, "awscc-coverage.json"), append(cov, '\n'), 0o644); err != nil {
+		return err
+	}
+	c := res.Coverage
+	fmt.Printf("awscc %s: %d schemas, %d types (%d complete, %d with gaps), %d operations, %d distinct permissions (%d wildcards in %d types, %d not in the Service Reference), %d replace triggers\n",
+		c.ProviderVersion, c.Schemas, c.Types, c.TypesComplete, c.TypesWithGaps, c.Operations, c.Permissions, c.Wildcards, c.TypesWithWildcards, c.Unlisted, c.ReplaceTriggers)
+	for reason, n := range c.NotGenerated {
+		fmt.Printf("  no manifest: %-45s %d\n", reason, n)
+	}
+	for reason, n := range c.Gaps {
+		fmt.Printf("  gap: %-53s %d\n", reason, n)
 	}
 	return nil
 }

@@ -73,12 +73,17 @@ and grants an apply only of that plan, after an approval on a phone. See
 
 ## Useful before providers adopt it
 
-Until a provider ships its own declaration, upds uses catalogs it generates from provider source:
+Until a provider ships its own declaration, upds uses catalogs it builds from what is public:
 
 | Provider | Types | Fully declared | Built from |
 |---|---|---|---|
 | `hashicorp/google` 8.12.0 | 1,421 | 899 | the provider's own source code |
 | `hashicorp/aws` 6.66.0 | 1,725 | 1,646 | AWS's IAM Policy Autopilot model of the provider source |
+| `hashicorp/awscc` 1.112.0 | 1,773 | 1,756 | AWS's own declarations: the handler permissions in the CloudFormation schemas the provider is generated from |
+
+The third row needs no analysis at all. AWS already declares, for every CloudFormation resource
+type, the permissions each of its handlers needs and the properties whose change replaces the
+resource. `upds-gen awscc` converts those declarations ([catalog/README.md](catalog/README.md)).
 
 For Google Cloud, the generator follows each resource's create, read, update and delete functions
 through the helpers they call, recovers every request, and maps it to an IAM permission through
@@ -117,18 +122,19 @@ configuration did not take. CI repeats this on every commit.
 
 Deriving the permissions adds little to a plan step. `go run ./scripts/bench` repeats the resource
 changes of the AWS example plan under new names and times the whole command: process start,
-loading the built-in catalogs (3,151 resource types), reading the plan, the derivation and the
-JSON report.
+reading the plan, loading the declarations of the plan's resource types from the built-in
+catalogs (4,919 resource types in three catalogs), the derivation and the JSON report.
 
 | Resource changes | Plan JSON | Median time |
 |---|---|---|
-| 7 | 25 kB | 0.10 s |
-| 105 | 258 kB | 0.11 s |
-| 1,001 | 2.4 MB | 0.19 s |
-| 10,003 | 23.9 MB | 1.02 s |
+| 7 | 25 kB | 0.03 s |
+| 105 | 258 kB | 0.04 s |
+| 1,001 | 2.4 MB | 0.12 s |
+| 10,003 | 23.9 MB | 0.98 s |
 
-Median of five runs on a laptop (Apple M2 Pro, macOS, Go 1.26). Loading the catalogs is most of
-the first rows. After that the time grows with the size of the plan.
+Median of five runs on a laptop (Apple M2 Pro, macOS, Go 1.26). Only the declarations a plan
+needs are decoded, so the size of the catalogs does not add to the time. The time grows with the
+size of the plan.
 
 ## Install
 
@@ -156,7 +162,7 @@ The broker's container image is built from [Dockerfile.broker](Dockerfile.broker
 
 ## Limits
 
-* The generated catalogs cover the Google and AWS providers. Azure and Kubernetes have a few
+* The generated catalogs cover the Google provider and the two AWS providers. Azure and Kubernetes have a few
   curated manifests. Any provider can declare its own.
 * Declarations describe one provider version. A provider's own declaration always matches its
   release. The generated catalogs are regenerated per release ([catalog/README.md](catalog/README.md)).
@@ -167,5 +173,5 @@ The broker's container image is built from [Dockerfile.broker](Dockerfile.broker
 ## License
 
 Apache License 2.0. The generated catalogs include data derived from iann0036/iam-dataset (MIT),
-awslabs/iam-policy-autopilot (Apache-2.0), Google API discovery documents and the AWS Service
-Reference; see [NOTICE](NOTICE).
+awslabs/iam-policy-autopilot (Apache-2.0), Google API discovery documents, the AWS Service
+Reference and the CloudFormation resource type schemas; see [NOTICE](NOTICE).

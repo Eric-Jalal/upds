@@ -54,19 +54,19 @@
   },
   "gcp_types": {
     "value": 1421,
-    "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0, release v1.0.0"
+    "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0"
   },
   "gcp_types_complete": {
     "value": 897,
-    "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0, release v1.0.0"
+    "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0"
   },
   "aws_types": {
     "value": 1725,
-    "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0, release v1.0.0"
+    "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0"
   },
   "aws_types_complete": {
     "value": 1646,
-    "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0, release v1.0.0"
+    "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0"
   },
   "example_plan_reads": {
     "value": 14,
@@ -79,15 +79,15 @@
   },
   "gcp_types_with_gaps": {
     "value": 273,
-    "source": "catalog/gcp-coverage.json, release v1.0.0"
+    "source": "catalog/gcp-coverage.json"
   },
   "gcp_types_empty": {
     "value": 251,
-    "source": "catalog/gcp-coverage.json, release v1.0.0"
+    "source": "catalog/gcp-coverage.json"
   },
   "aws_types_with_gaps": {
     "value": 79,
-    "source": "catalog/aws-coverage.json, release v1.0.0"
+    "source": "catalog/aws-coverage.json"
   },
   "gcp_operations": {
     "value": 11079,
@@ -106,9 +106,8 @@
     "source": "the manifests directory of the repository, release v1.0.0"
   },
   "awscc_schemas": {
-    "value": 1849,
-    "source": "CloudFormation schema files in internal/service/cloudformation/schemas of hashicorp/terraform-provider-awscc, main branch",
-    "read": "2026-12-29"
+    "value": 1850,
+    "source": "catalog/awscc-coverage.json: CloudFormation schemas that hashicorp/awscc v1.112.0 maps to a name"
   },
   "verify_recall_percent": {
     "value": 100,
@@ -127,16 +126,16 @@
     "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0"
   },
   "bench_small_seconds": {
-    "value": 0.1,
-    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0: 7 resource changes"
+    "value": 0.03,
+    "source": "go run ./scripts/bench, the Speed table of the README: 7 resource changes, measured 2026-12-29 on an Apple M2 Pro"
   },
   "bench_large_changes": {
     "value": 10003,
-    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0"
+    "source": "go run ./scripts/bench, the Speed table of the README"
   },
   "bench_large_seconds": {
-    "value": 1.02,
-    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0: 10,003 resource changes, 23.9 MB of plan"
+    "value": 0.98,
+    "source": "go run ./scripts/bench, the Speed table of the README: 10,003 resource changes, 23.9 MB of plan, measured 2026-12-29 on an Apple M2 Pro"
   },
   "scale_targets": {
     "value": 130,
@@ -198,5 +197,22 @@
   "central_approvers": {
     "value": 10,
     "source": "an assumption made for the arithmetic, not a measurement"
+  },
+  "awscc_types": {
+    "value": 1773,
+    "source": "catalog/awscc-coverage.json, converted from the schemas of hashicorp/awscc v1.112.0"
+  },
+  "awscc_types_complete": {
+    "value": 1756,
+    "source": "catalog/awscc-coverage.json, converted from the schemas of hashicorp/awscc v1.112.0"
+  },
+  "awscc_types_with_gaps": {
+    "value": 17,
+    "source": "catalog/awscc-coverage.json, converted from the schemas of hashicorp/awscc v1.112.0"
+  },
+  "aws_actions_listed": {
+    "value": 24066,
+    "source": "AWS Service Reference: the actions of all 477 service files, counted",
+    "read": "2026-12-29"
   }
 }

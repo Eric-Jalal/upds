@@ -143,6 +143,8 @@ func record(ch *plan.Change, m *manifest.Manifest, action string, op *manifest.O
 
 func severity(category string) int {
 	switch category {
+	case risk.Wildcard:
+		return 6
 	case risk.PermissionManagement:
 		return 5
 	case risk.Impersonation:

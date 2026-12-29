@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Eric-Jalal/upds/catalog"
 	"github.com/Eric-Jalal/upds/internal/broker"
 	"github.com/Eric-Jalal/upds/internal/derive"
 )
@@ -104,6 +106,27 @@ func (f *figures) agree() error {
 	} {
 		if want := int(f.v(key)); want != got {
 			return fmt.Errorf("facts.json says %s is %d, the tool and the figure data say %d", key, want, got)
+		}
+	}
+	// What the pages say about the catalogs is what the catalogs' own coverage files say.
+	for file, keys := range map[string]map[string]string{
+		"gcp-coverage.json":   {"gcp_types": "types", "gcp_types_complete": "types_complete", "gcp_types_with_gaps": "types_with_gaps", "gcp_types_empty": "types_empty"},
+		"aws-coverage.json":   {"aws_types": "types", "aws_types_complete": "types_complete", "aws_types_with_gaps": "types_with_gaps"},
+		"awscc-coverage.json": {"awscc_types": "types", "awscc_types_complete": "types_complete", "awscc_types_with_gaps": "types_with_gaps", "awscc_schemas": "schemas"},
+	} {
+		var cov map[string]any
+		b, err := fs.ReadFile(catalog.Files, file)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(b, &cov); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		for fact, field := range keys {
+			got, _ := cov[field].(float64)
+			if want := f.v(fact); want != got {
+				return fmt.Errorf("facts.json says %s is %v, catalog/%s says %v", fact, want, file, got)
+			}
 		}
 	}
 	// The field marks exactly the permissions the tool derives for the example.

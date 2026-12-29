@@ -96,7 +96,7 @@ exist for one type, the one closer to the provider's authors wins.</p>
   <thead><tr><th>Route</th><th>Who writes it</th><th>How far to trust it</th><th>Today</th></tr></thead>
   <tbody>
   <tr><td><strong>Shipped</strong></td><td>The provider's authors, inside the provider's release</td><td>It always matches the code of that release</td><td>The demo provider in the repository, run through <code>terraform plan</code> and <code>apply</code> on every commit. No public provider ships one yet.</td></tr>
-  <tr><td><strong>Converted</strong></td><td>The vendor, in a format of its own</td><td>As good as the vendor's own data</td><td>AWS lists permissions per handler in {{n "awscc_schemas"}} CloudFormation schemas that the <code>awscc</code> provider carries. The converter is in progress.</td></tr>
+  <tr><td><strong>Converted</strong></td><td>The vendor, in a format of its own</td><td>As good as the vendor's own data. A flat list per action: no order, no conditions, no reasons</td><td>{{n "awscc_types"}} types of the <code>awscc</code> provider, from the permissions AWS declares per handler in its CloudFormation schemas</td></tr>
   <tr><td><strong>Generated</strong></td><td>A generator that reads the provider's source</td><td>Broad. It stops where the source does not show a request</td><td>{{n "gcp_types"}} Google Cloud types and {{n "aws_types"}} AWS types</td></tr>
   <tr><td><strong>Curated</strong></td><td>People, from documentation and source, read twice</td><td>Precise and slow</td><td>{{n "curated_manifests"}} types on four platforms</td></tr>
   </tbody>
@@ -105,9 +105,11 @@ exist for one type, the one closer to the provider's authors wins.</p>
 
 <figure class="fig wide">
   <div class="scroll">{{figCoverage}}</div>
-  <figcaption><b>FIG. 4</b>The two generated catalogs. A type is complete when every request the
-  provider's source makes for it is explained by a permission. Types with unexplained requests are kept
-  and marked, so a pipeline can refuse them.</figcaption>
+  <figcaption><b>FIG. 4</b>The three catalogs built into the tool. The first two are generated from
+  provider source: a type is complete when every request the source makes for it is explained by a
+  permission. The third is converted from AWS's own declarations: a type is complete when each of its
+  handlers declares its permissions. Types with gaps are kept and marked, so a pipeline can refuse
+  them.</figcaption>
 </figure>
 
 <h2>Checked against what the provider really does</h2>
@@ -162,6 +164,7 @@ permission. Change only the labels later and the plan asks for <code>demo.topics
 
 <h2>It costs a plan step almost nothing</h2>
 <p>Deriving the permissions of the seven-resource example takes {{n "bench_small_seconds"}} seconds,
-with the start of the process and the loading of both catalogs included. A plan of
-{{n "bench_large_changes"}} resource changes takes {{n "bench_large_seconds"}} seconds.</p>
+the start of the process included. Only the declarations a plan needs are read from the catalogs, so
+their size does not add to it. A plan of {{n "bench_large_changes"}} resource changes takes
+{{n "bench_large_seconds"}} seconds.</p>
 {{end}}

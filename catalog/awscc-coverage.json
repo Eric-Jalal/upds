@@ -1,0 +1,26 @@
+{
+ "provider": "hashicorp/awscc",
+ "provider_version": "v1.112.0",
+ "generated": "2026-12-29",
+ "schemas": 1850,
+ "types": 1773,
+ "types_complete": 1756,
+ "types_with_gaps": 17,
+ "not_generated": {
+  "the provider generates no resource for it": 64,
+  "the schema declares no handlers": 6,
+  "the type is not provisionable": 7
+ },
+ "types_without_update_handler": 183,
+ "replace_triggers": 4390,
+ "operations": 25662,
+ "permissions": 8964,
+ "wildcard_permissions": 32,
+ "types_with_wildcards": 8,
+ "permissions_not_in_service_reference": 193,
+ "checked_against_service_reference": true,
+ "gap_reasons": {
+  "a declared permission is not an IAM action": 3,
+  "a handler declares no permissions": 15
+ }
+}

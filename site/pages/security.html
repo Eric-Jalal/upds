@@ -41,6 +41,7 @@ of them the attacker's reach was whatever the pipeline held at that moment.</p>
   <tbody>
   <tr><td>steals the pipeline's identity between runs</td><td>it holds nothing.</td></tr>
   <tr><td>gets code into the pipeline</td><td>the code can ask, but it cannot grant. The approver sees exactly what is asked and why. A request from a repository or branch the target does not name is refused before anyone sees it.</td></tr>
+  <tr><td>gets a plan merged that needs far more than the stack ever should</td><td>the target's ceiling refuses it before an approver sees it, and the refusal is logged.</td></tr>
   <tr><td>sends a plan with a forged permission list</td><td>nothing changes. The approval service never takes a list from the pipeline. It derives the list from the plan with its own declarations.</td></tr>
   <tr><td>changes the plan after the approval</td><td>the grant holds only what was approved. An apply that needs more fails. The approval page shows the SHA-256 of the saved plan.</td></tr>
   <tr><td>runs another branch or workflow during a grant</td><td>the cloud lets only the deploy workflow on the deploy branch become the deploy identity.</td></tr>
@@ -58,9 +59,10 @@ of them the attacker's reach was whatever the pipeline held at that moment.</p>
 <dl class="terms">
   <dt>The approval service is the trust anchor</dt>
   <dd>Whoever controls it can grant, up to the ceiling. That is why it runs no Terraform and no code from
-  a repository, why it is small, and why the ceiling above it is set by people. The ceilings are
-  designed and are being built. Until they are in place, the limit on the service is its own narrow
-  rights.</dd>
+  a repository, why it is small, and why ceilings stand above it. The ceiling in its own policy is
+  built: it limits what can be asked of an approver. A ceiling the platform enforces limits the service
+  itself. Those are designed and are being built. Until they are in place, the limit on a service that
+  was taken over is its own narrow rights.</dd>
   <dt>During the apply, the provider holds the grant</dt>
   <dd>A malicious provider or module can use the granted permissions for those minutes. The grant limits
   what can be done and for how long. It does not limit who inside the run does it.</dd>

@@ -40,6 +40,25 @@ type refService struct {
 	} `json:"Operations"`
 }
 
+// KnownActions returns a lookup of AWS's published Service Reference, for generators that take
+// permissions from another source and want to check them: is this an IAM action, and how does
+// AWS spell it. IAM ignores case in the names of actions, so the lookup does too. The reference
+// is fetched once per date and kept in cacheDir.
+func KnownActions(cacheDir, date string) (func(action string) (spelling string, listed bool), error) {
+	ref, err := loadServiceReference(Options{CacheDir: cacheDir, Generated: date})
+	if err != nil {
+		return nil, err
+	}
+	byLower := make(map[string]string, len(ref.actions))
+	for a := range ref.actions {
+		byLower[strings.ToLower(a)] = a
+	}
+	return func(action string) (string, bool) {
+		spelling, listed := byLower[strings.ToLower(action)]
+		return spelling, listed
+	}, nil
+}
+
 // loadServiceReference fetches every service document once per generation date.
 func loadServiceReference(opts Options) (*serviceRef, error) {
 	var index []struct {

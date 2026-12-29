@@ -106,6 +106,18 @@ func TestAWSGrantIsTimeBoxed(t *testing.T) {
 	}
 }
 
+// AWS lists one IAM action whose name holds a hyphen. A grant that needs it is not refused.
+func TestAWSGrantTakesAHyphenatedAction(t *testing.T) {
+	a, iamAPI, _ := newAWS()
+	action := "vpc-lattice:AssociateViaAWSService-EventsAndStates"
+	if _, err := a.Grant(context.Background(), AWSRequest{Role: "r", PolicyName: "p", Actions: []string{action}, TTL: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if doc := iamAPI.policies["r/p"]; !strings.Contains(doc, action) {
+		t.Errorf("the policy does not hold %s:\n%s", action, doc)
+	}
+}
+
 func TestAWSGrantRefusesBadInput(t *testing.T) {
 	a, _, _ := newAWS()
 	cases := []AWSRequest{

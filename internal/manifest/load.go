@@ -35,6 +35,13 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 
 // ParseJSONL reads one manifest per line.
 func ParseJSONL(r io.Reader, origin string) ([]*Manifest, error) {
+	return ParseJSONLFor(r, origin, nil)
+}
+
+// ParseJSONLFor reads only the manifests that declare one of the wanted type names, for any
+// tool. A catalog holds thousands of manifests and a plan needs a few of them, so a line is
+// decoded in full only when the type names at its head say it is wanted. A nil set wants all.
+func ParseJSONLFor(r io.Reader, origin string, wanted map[string]bool) ([]*Manifest, error) {
 	var out []*Manifest
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<20), maxManifestBytes)
@@ -43,6 +50,9 @@ func ParseJSONL(r io.Reader, origin string) ([]*Manifest, error) {
 		line++
 		b := bytes.TrimSpace(sc.Bytes())
 		if len(b) == 0 {
+			continue
+		}
+		if wanted != nil && !declaresAny(b, wanted) {
 			continue
 		}
 		dec := json.NewDecoder(bytes.NewReader(b))
@@ -58,6 +68,33 @@ func ParseJSONL(r io.Reader, origin string) ([]*Manifest, error) {
 		return nil, fmt.Errorf("%s: %w", origin, err)
 	}
 	return out, nil
+}
+
+// aliasesKey is where a manifest line names its types. The generators write it among the first
+// fields of a line.
+var aliasesKey = []byte(`"aliases":`)
+
+// declaresAny reports whether a manifest line declares one of the wanted type names. It decodes
+// only the aliases at the head of the line. A line whose aliases are not found there is taken as
+// wanted, so that it is decoded in full and nothing is lost.
+func declaresAny(line []byte, wanted map[string]bool) bool {
+	const head = 1024
+	at := bytes.Index(line, aliasesKey)
+	if at < 0 || at > head {
+		return true
+	}
+	var aliases map[string][]string
+	if err := json.NewDecoder(bytes.NewReader(line[at+len(aliasesKey):])).Decode(&aliases); err != nil {
+		return true
+	}
+	for _, names := range aliases {
+		for _, n := range names {
+			if wanted[n] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // LoadDir reads every *.yaml manifest below root in a file system.

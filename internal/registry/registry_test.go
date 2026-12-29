@@ -1,6 +1,9 @@
 package registry
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Eric-Jalal/upds/internal/manifest"
@@ -74,5 +77,89 @@ func TestCuratedMergedOnceAndSettlesGaps(t *testing.T) {
 				t.Errorf("%s: operation %s doubled", action, op.Call)
 			}
 		}
+	}
+}
+
+// Loading for a plan's own types gives the same answers as loading everything, and decodes far
+// fewer manifests.
+func TestLoadForTypesAgreesWithLoadingEverything(t *testing.T) {
+	all, err := Load(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	types := []string{"aws_s3_bucket", "google_pubsub_topic", "awscc_s3_bucket", "kubernetes_secret", "google_storage_bucket", "no_such_type"}
+	some, err := Load(Options{Types: types})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"terraform", "opentofu"} {
+		for _, typ := range types {
+			a, b := all.Lookup(tool, typ), some.Lookup(tool, typ)
+			if (a == nil) != (b == nil) {
+				t.Fatalf("%s %s: found in one registry only", tool, typ)
+			}
+			if a == nil {
+				continue
+			}
+			x, _ := json.Marshal(a)
+			y, _ := json.Marshal(b)
+			if string(x) != string(y) {
+				t.Errorf("%s %s: the two registries give different manifests", tool, typ)
+			}
+		}
+	}
+	if n, m := len(some.Manifests()), len(all.Manifests()); n >= m/10 {
+		t.Errorf("loading for %d types decoded %d manifests of %d", len(types), n, m)
+	}
+	// A type that only the generated catalog knows (the curated manifests are always loaded).
+	if all.Lookup("terraform", "aws_accessanalyzer_analyzer") == nil || some.Lookup("terraform", "aws_accessanalyzer_analyzer") != nil {
+		t.Error("a type that was not asked for was loaded")
+	}
+}
+
+// A manifest of the user's that names a catalog type and a second type merges with the catalog
+// manifest also when the plan only uses the second name.
+func TestLoadForTypesFollowsARefiningManifestsOtherNames(t *testing.T) {
+	dir := t.TempDir()
+	overlay := `upds: "1.1"
+resource: aws/s3/bucket
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_s3_bucket, acme_s3_bucket]
+actions:
+  create:
+    operations:
+      - call: acme:RegisterBucket
+        permissions: [acme:RegisterBucket]
+provenance:
+  method: documentation
+`
+	if err := os.WriteFile(filepath.Join(dir, "bucket.yaml"), []byte(overlay), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	all, err := Load(Options{UserDirs: []string{dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	some, err := Load(Options{UserDirs: []string{dir}, Types: []string{"acme_s3_bucket"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := all.Lookup("terraform", "acme_s3_bucket"), some.Lookup("terraform", "acme_s3_bucket")
+	if a == nil || b == nil {
+		t.Fatal("the user's type was not found")
+	}
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	if string(x) != string(y) {
+		t.Errorf("loading for the plan's type lost what the catalog declares for the type it refines:\nall:  %d permissions\nsome: %d permissions", len(a.AllPermissions()), len(b.AllPermissions()))
+	}
+	has := map[string]bool{}
+	for _, p := range b.AllPermissions() {
+		has[p] = true
+	}
+	if !has["acme:RegisterBucket"] || !has["s3:CreateBucket"] {
+		t.Errorf("the merged manifest lacks the user's or the catalog's permission: %v", len(has))
 	}
 }
