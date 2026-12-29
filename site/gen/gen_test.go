@@ -1,16 +1,20 @@
 package main
 
 import (
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func TestNumber(t *testing.T) {
-	for in, want := range map[float64]string{0: "0", 7: "7", 53: "53", 1000: "1,000", 14329: "14,329", 10316880: "10,316,880", 0.07: "0.07", 1.02: "1.02", 2.6: "2.6", 0.5: "0.5", -1200: "-1,200"} {
+	for in, want := range map[float64]string{0: "0", 7: "7", 53: "53", 1000: "1,000", 14329: "14,329", 10316880: "10,316,880", 0.07: "0.07", 1.02: "1.02", 2.6: "2.6", 0.5: "0.5", -1200: "-1,200",
+		2.999: "3", 0.996: "1", 149.997: "150", 999.999: "1,000", 0.004: "0", -0.001: "0", 19465.8: "19,465.8"} {
 		if got := number(in); got != want {
 			t.Errorf("number(%v) = %q, want %q", in, got, want)
 		}
@@ -57,6 +61,75 @@ func TestSiteBuilds(t *testing.T) {
 	}
 }
 
+// Two builds give the same bytes: nothing random or dated reaches a page.
+func TestBuildIsTheSameEveryTime(t *testing.T) {
+	repo, site := filepath.Join("..", ".."), filepath.Join("..", "..", "site")
+	a, b := filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")
+	for _, out := range []string{a, b} {
+		if err := build(repo, site, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range pages {
+		x, _ := os.ReadFile(filepath.Join(a, p.Slug+".html"))
+		y, _ := os.ReadFile(filepath.Join(b, p.Slug+".html"))
+		if len(x) == 0 || string(x) != string(y) {
+			t.Errorf("%s.html differs between two builds", p.Slug)
+		}
+	}
+}
+
+func TestBuildReplacesOnlyABuiltSite(t *testing.T) {
+	repo, site := filepath.Join("..", ".."), filepath.Join("..", "..", "site")
+	precious := t.TempDir()
+	keep := filepath.Join(precious, "keep.txt")
+	if err := os.WriteFile(keep, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := build(repo, site, precious); err == nil {
+		t.Fatal("a directory that is not a built site was replaced")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal("the refused build deleted a file")
+	}
+	out := filepath.Join(t.TempDir(), "dist")
+	for i := 0; i < 2; i++ { // the second build replaces the first
+		if err := build(repo, site, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(out), ".site-build-*"))
+	if len(left) != 0 {
+		t.Errorf("the build left %v behind", left)
+	}
+}
+
+// Every label of every figure lies inside its drawing.
+func TestFigureLabelsAreInsideTheirDrawings(t *testing.T) {
+	f, err := newFigures(filepath.Join("..", ".."), filepath.Join("..", "..", "site", "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := regexp.MustCompile(`viewBox="0 0 (\d+) (\d+)"`)
+	text := regexp.MustCompile(`<text x="([0-9.]+)" y="([0-9.]+)"`)
+	for name, fig := range map[string]func() template.HTML{"month": f.month, "field": f.fieldFigure, "run": f.run, "coverage": f.coverage, "ceiling": f.ceiling, "raster": f.raster, "planes": f.planes} {
+		svg := string(fig())
+		m := box.FindStringSubmatch(svg)
+		if m == nil {
+			t.Fatalf("%s: no viewBox", name)
+		}
+		w, _ := strconv.ParseFloat(m[1], 64)
+		h, _ := strconv.ParseFloat(m[2], 64)
+		for _, tx := range text.FindAllStringSubmatch(svg, -1) {
+			x, _ := strconv.ParseFloat(tx[1], 64)
+			y, _ := strconv.ParseFloat(tx[2], 64)
+			if x < 0 || x > w || y < 8 || y > h-2 {
+				t.Errorf("%s: a label at %v,%v is outside the %vx%v drawing", name, x, y, w, h)
+			}
+		}
+	}
+}
+
 func TestEveryFactHasASource(t *testing.T) {
 	f, err := newFigures(filepath.Join("..", ".."), filepath.Join("..", "..", "site", "data"))
 	if err != nil {
@@ -92,5 +165,30 @@ func TestCleanURLs(t *testing.T) {
 	}
 	if resp, _ := http.Get(srv.URL + "/missing"); resp.StatusCode != 404 {
 		t.Errorf("GET /missing = %d, want 404", resp.StatusCode)
+	}
+}
+
+// The server gives out files of the site only, however the path is written.
+func TestCleanURLsStaysInsideTheSite(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dist")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret.html"), []byte("not part of the site"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("front"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := cleanURLs(dir)
+	for _, p := range []string{"/../secret", "/../../secret", "/a/../../secret", "/..%2fsecret", "/%2e%2e/secret"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "http://site.test/", nil)
+		req.URL.Path = p // as a client that sends the path as it is would
+		h.ServeHTTP(rec, req)
+		if strings.Contains(rec.Body.String(), "not part of the site") {
+			t.Errorf("GET %s returned a file outside the site", p)
+		}
 	}
 }

@@ -133,7 +133,8 @@ upds done</pre>
 <p class="at">Minute 11</p>
 <h2>The grant ends</h2>
 <p>When the apply finishes, the binding is removed. If the run died and nobody removed it, the condition
-in the binding does: after 10:35 UTC the binding grants nothing, and the next sweep deletes it.</p>
+in the binding does: after {{n "example_grant_expiry"}} the binding grants nothing, and the next sweep
+deletes it.</p>
 <ol class="ledger wide">
   {{- range calls "gcp" "end"}}
   <li><div class="req"><b>{{.Method}}</b>{{.URL}}</div><div class="why">{{.Note}}</div></li>

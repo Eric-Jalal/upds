@@ -17,9 +17,9 @@ func (f *figures) run() template.HTML {
 		xBreak = 1088.0 // where the axis jumps to the expiry
 		xEnd   = 1168.0 // the expiry
 	)
-	grant := f.facts["default_grant_minutes"].Value
-	needed := number(f.facts["example_needed"].Value)
-	reads := number(f.facts["example_plan_reads"].Value)
+	grant := f.v("default_grant_minutes")
+	needed := number(f.v("example_needed"))
+	reads := number(f.v("example_plan_reads"))
 	const (
 		tPlan, tAsk, tApprove, tInEffect, tDone = 0.4, 2.0, 5.0, 5.9, 11.0
 	)

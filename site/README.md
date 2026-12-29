@@ -45,7 +45,14 @@ go run ./site/gen
 FIREBASE_TOKEN=<access token> go run ./site/deploy -project <project> -site <site> [-noindex]
 ```
 
-The token is read from the environment only. `-n` lists what would be sent and sends nothing.
+The token is read from the environment only and never printed. Its identity needs the Firebase
+Hosting Admin role, and the Service Usage Consumer role when requests are counted against the
+project, which a person's token requires (`-quota-project ""` leaves that out for a service
+account). `-n` lists what would be sent and sends nothing.
+
+The build writes the site next to `site/dist` and moves it into place only when every page was
+built. It replaces `site/dist` only if a previous build left its marker file there, so a wrong
+`-out` cannot delete anything else.
 
 ## Fonts
 

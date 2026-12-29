@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/Eric-Jalal/upds/internal/broker"
 	"github.com/Eric-Jalal/upds/internal/derive"
 )
 
@@ -45,47 +47,84 @@ type figures struct {
 	rasterRuns [][]float64 // per target, the minutes at which its runs start
 }
 
-func newFigures(repo, dataDir string) (*figures, error) {
-	f := &figures{}
+// v returns a fact's number. An unknown key is a mistake in a page or in this program, never
+// zero: it stops the build.
+func (f *figures) v(key string) float64 {
+	fc, ok := f.facts[key]
+	if !ok {
+		panic(fmt.Sprintf("no fact %q", key))
+	}
+	return fc.Value
+}
+
+func newFigures(repo, dataDir string) (f *figures, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			f, err = nil, fmt.Errorf("site: %v", r)
+		}
+	}()
+	f = &figures{}
 	if err := readJSON(filepath.Join(dataDir, "facts.json"), &f.facts); err != nil {
 		return nil, err
 	}
-	for k, v := range f.facts {
-		if strings.TrimSpace(v.Source) == "" {
+	for k, fc := range f.facts {
+		if strings.TrimSpace(fc.Source) == "" {
 			return nil, fmt.Errorf("fact %q has no source", k)
 		}
 	}
 	if err := readJSON(filepath.Join(dataDir, "field.json"), &f.field); err != nil {
 		return nil, err
 	}
-	if got := f.facts["owner_permissions"].Value; int(got) != f.field.RolePermissions {
-		return nil, fmt.Errorf("facts.json says the role holds %v permissions, field.json says %d", got, f.field.RolePermissions)
-	}
 	f.derive()
-	var err error
-	if f.ex, err = loadExample(repo); err != nil {
+	ttl := time.Duration(f.v("default_grant_minutes")) * time.Minute
+	if f.ex, err = loadExample(repo, ttl); err != nil {
 		return nil, err
 	}
 	f.facts["aws_example_actions"] = fact{Value: float64(len(f.ex.AWS.Permissions["aws"])), Source: "upds permissions examples/aws-localstack/plan-create.json, computed when the site is built"}
 	f.facts["aws_example_policy_chars"] = fact{Value: float64(f.ex.AWSPolicySize), Source: "the size of the exact policy for examples/aws-localstack/plan-create.json as the tool counts it for AWS's limits, computed when the site is built"}
+	f.facts["example_grant_expiry"] = fact{Text: exampleNow.Add(ttl).Format("15:04") + " UTC", Source: "the fixed time of the recorded example plus the grant length"}
 	return f, f.agree()
 }
 
-// agree compares the facts the pages quote about the example with what the tool computes for
-// it now. A page can then not go on quoting a number the tool no longer produces.
+// agree compares what the pages quote with what the tool computes now and with the data behind
+// the figures. A page can then not go on quoting a number that is no longer true.
 func (f *figures) agree() error {
 	sum := f.ex.GCP.Summary
-	created := sum.Changes["create"]
 	for key, got := range map[string]int{
-		"example_needed":       sum.Permissions,
-		"example_needed_write": sum.Write,
-		"example_needed_read":  sum.Permissions - sum.Write,
-		"example_needed_risky": sum.Risky,
-		"example_resources":    created,
-		"example_plan_reads":   len(f.ex.GCP.ReadOnly["gcp"]),
+		"example_needed":               sum.Permissions,
+		"example_needed_write":         sum.Write,
+		"example_needed_read":          sum.Permissions - sum.Write,
+		"example_needed_risky":         sum.Risky,
+		"example_resources":            sum.Changes["create"],
+		"example_plan_reads":           len(f.ex.GCP.ReadOnly["gcp"]),
+		"default_grant_minutes":        int(broker.DefaultTTL / time.Minute),
+		"owner_permissions":            f.field.RolePermissions,
+		"example_needed_in_owner":      len(f.field.Lit),
+		"example_needed_outside_owner": len(f.field.Outside),
 	} {
-		if want := int(f.facts[key].Value); want != got {
-			return fmt.Errorf("facts.json says %s is %d, the tool says %d for examples/gcp-app/plan-create.json", key, want, got)
+		if want := int(f.v(key)); want != got {
+			return fmt.Errorf("facts.json says %s is %d, the tool and the figure data say %d", key, want, got)
+		}
+	}
+	// The field marks exactly the permissions the tool derives for the example.
+	derived := map[string]bool{}
+	for _, p := range f.ex.GCP.Permissions["gcp"] {
+		derived[p] = true
+	}
+	if f.field.Needed != len(derived) || f.field.NeededInRole != len(f.field.Lit) || len(f.field.Lit)+len(f.field.Outside) != len(derived) {
+		return fmt.Errorf("field.json counts %d needed, %d marked and %d outside the role, the tool derives %d", f.field.Needed, len(f.field.Lit), len(f.field.Outside), len(derived))
+	}
+	for _, l := range f.field.Lit {
+		if !derived[l.Permission] {
+			return fmt.Errorf("field.json marks %s, which the tool does not derive for the example", l.Permission)
+		}
+		if l.Index < 0 || l.Index >= f.field.RolePermissions {
+			return fmt.Errorf("field.json places %s at %d, outside the role's %d permissions", l.Permission, l.Index, f.field.RolePermissions)
+		}
+	}
+	for _, p := range f.field.Outside {
+		if !derived[p] {
+			return fmt.Errorf("field.json lists %s as needed, which the tool does not derive for the example", p)
 		}
 	}
 	return nil
@@ -95,10 +134,10 @@ func (f *figures) agree() error {
 // product or a ratio that could drift from its inputs.
 func (f *figures) derive() {
 	const hours = 30 * 24
-	owner := f.facts["owner_permissions"].Value
-	needed := f.facts["example_needed"].Value
-	grant := f.facts["default_grant_minutes"].Value
-	runs := f.facts["example_runs_per_month"].Value
+	owner := f.v("owner_permissions")
+	needed := f.v("example_needed")
+	grant := f.v("default_grant_minutes")
+	runs := f.v("example_runs_per_month")
 	today := owner * hours
 	with := needed * grant / 60 * runs
 	set := func(key string, v float64, how string) {
@@ -112,8 +151,8 @@ func (f *figures) derive() {
 	set("grant_share_of_month_percent", math.Round(grant/(hours*60)*10000)/100, "grant length as a share of a month")
 
 	// The organisation of the scale page: a model, drawn once.
-	targets := int(f.facts["scale_targets"].Value)
-	f.rasterRuns = rasterModel(targets, f.facts["scale_runs_per_target_per_working_day"].Value)
+	targets := int(f.v("scale_targets"))
+	f.rasterRuns = rasterModel(targets, f.v("scale_runs_per_target_per_working_day"))
 	drawn := 0
 	for _, row := range f.rasterRuns {
 		drawn += len(row)
@@ -124,9 +163,9 @@ func (f *figures) derive() {
 	set("scale_share_percent", math.Round(float64(drawn)*grant/60/(float64(targets)*hours)*10000)/100, "the two sums divided")
 
 	// What a central approver team would see, from a published figure.
-	perWeek := f.facts["mercari_applies_per_day"].Value * 5 / f.facts["central_approvers"].Value
+	perWeek := f.v("mercari_applies_per_day") * 5 / f.v("central_approvers")
 	set("central_prompts_per_week", perWeek, "applies a day × 5 working days ÷ approvers")
-	set("central_prompts_factor", math.Floor(perWeek/f.facts["google_reviews_per_week"].Value), "prompts a week ÷ the median number of reviews a week, rounded down")
+	set("central_prompts_factor", math.Floor(perWeek/f.v("google_reviews_per_week")), "prompts a week ÷ the median number of reviews a week, rounded down")
 }
 
 func readJSON(file string, into any) error {
@@ -233,15 +272,17 @@ func (f *figures) funcs() template.FuncMap {
 	}
 }
 
-// number formats 14329 as 14,329 and keeps up to two decimals when there are any.
+// number formats 14329 as 14,329 and keeps up to two decimals when there are any. It rounds to
+// two decimals first, so that 2.999 is 3 and not 2.
 func number(v float64) string {
 	neg := v < 0
 	if neg {
 		v = -v
 	}
-	whole := int64(v)
-	frac := v - float64(whole)
-	s := fmt.Sprintf("%d", whole)
+	v = math.Round(v*100) / 100
+	whole := math.Floor(v)
+	cents := int(math.Round((v - whole) * 100))
+	s := fmt.Sprintf("%.0f", whole)
 	var out []byte
 	for i, c := range []byte(s) {
 		if i > 0 && (len(s)-i)%3 == 0 {
@@ -250,10 +291,10 @@ func number(v float64) string {
 		out = append(out, c)
 	}
 	res := string(out)
-	if frac > 0.004 {
-		res += strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", frac)[1:], "0"), ".")
+	if cents > 0 {
+		res += strings.TrimRight(fmt.Sprintf(".%02d", cents), "0")
 	}
-	if neg {
+	if neg && res != "0" {
 		res = "-" + res
 	}
 	return res
@@ -290,15 +331,15 @@ func (f *figures) month() template.HTML {
 		{9, 10, 45}, {9, 16, 5}, {10, 11, 30}, {11, 15, 15}, {12, 9, 40}, {15, 10, 20}, {16, 14, 50},
 		{17, 11, 10}, {18, 16, 30}, {19, 10, 5}, {22, 13, 35}, {24, 10, 50}, {29, 15, 0},
 	}
-	if want := int(f.facts["example_runs_per_month"].Value); want != len(runs) {
+	if want := int(f.v("example_runs_per_month")); want != len(runs) {
 		panic(fmt.Sprintf("the month figure draws %d runs, facts.json says %d", len(runs), want))
 	}
-	grant := f.facts["default_grant_minutes"].Value
+	grant := f.v("default_grant_minutes")
 	px := func(min float64) float64 { return x0 + (x1-x0)*min/minutes }
 
 	var c canvas
 	c.open(w, h, fmt.Sprintf("Two traces over thirty days. Today the deploy identity holds %s permissions the whole month. With UPDS it holds nothing, except for %d grants of %s minutes each.",
-		number(f.facts["owner_permissions"].Value), len(runs), number(grant)))
+		number(f.v("owner_permissions")), len(runs), number(grant)))
 	c.f(`<defs><pattern id="month-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" class="s-held" stroke-width="2.2"/></pattern></defs>`)
 
 	// Weekends, as a tone step behind both traces.
@@ -314,7 +355,7 @@ func (f *figures) month() template.HTML {
 	c.f(`<line x1="%.1f" y1="%.0f" x2="%.1f" y2="%.0f" class="s-rule"/>`, x0, aLo, x1, aLo)
 	c.f(`<text x="0" y="%.0f" class="t-b">TODAY</text>`, aHigh+14)
 	c.f(`<text x="0" y="%.0f" class="t c-ink2">a broad role, always bound</text>`, aHigh+33)
-	c.f(`<text x="0" y="%.0f" class="t c-held">%s permissions</text>`, aHigh+52, number(f.facts["owner_permissions"].Value))
+	c.f(`<text x="0" y="%.0f" class="t c-held">%s permissions</text>`, aHigh+52, number(f.v("owner_permissions")))
 
 	// Trace B: low, with one pulse per run.
 	c.f(`<line x1="%.1f" y1="%.0f" x2="%.1f" y2="%.0f" class="s-grant" stroke-width="2"/>`, x0, bLo, x1, bLo)
@@ -324,7 +365,7 @@ func (f *figures) month() template.HTML {
 	}
 	c.f(`<text x="0" y="%.0f" class="t-b">WITH UPDS</text>`, bHigh+14)
 	c.f(`<text x="0" y="%.0f" class="t c-ink2">nothing bound at rest</text>`, bHigh+33)
-	c.f(`<text x="0" y="%.0f" class="t c-grant">%s permissions for %s min a run</text>`, bHigh+52, number(f.facts["example_needed"].Value), number(grant))
+	c.f(`<text x="0" y="%.0f" class="t c-grant">%s permissions for %s min a run</text>`, bHigh+52, number(f.v("example_needed")), number(grant))
 
 	// High and low marks at the left edge of each trace.
 	for _, y := range [][2]float64{{aHigh, aLo}, {bHigh, bLo}} {
@@ -365,49 +406,57 @@ func (f *figures) fieldFigure() template.HTML {
 	total := f.field.RolePermissions
 	rows := (total + cols - 1) / cols
 	fullRows := total / cols
-	h := rows*ch + 6
 
-	var c canvas
-	c.open(w, h, fmt.Sprintf("%s ticks, one for each permission of the %s role. %d of them are marked: the ones a twelve-resource change needs.",
-		number(float64(total)), f.field.Role, f.field.NeededInRole))
-	c.f(`<defs><pattern id="field-tick" width="%d" height="%d" patternUnits="userSpaceOnUse"><rect x="1" y="1" width="%d" height="%d" class="f-tick"/></pattern></defs>`, cw, ch, cw-2, ch-2)
-	c.f(`<rect x="0" y="0" width="%d" height="%d" fill="url(#field-tick)"/>`, plotW, fullRows*ch)
-	if rest := total - fullRows*cols; rest > 0 {
-		c.f(`<rect x="0" y="%d" width="%d" height="%d" fill="url(#field-tick)"/>`, fullRows*ch, rest*cw, ch)
-	}
-
-	// Lit ticks, and the first row of each service that has one.
+	// The first row of each service that has a marked tick, and how many it has.
 	type cluster struct {
-		name  string
-		count int
-		y     float64 // row of its first lit tick
+		name   string
+		count  int
+		y      float64 // the row of its first marked tick
+		labelY float64 // where its label is drawn
 	}
 	var clusters []*cluster
 	seen := map[string]*cluster{}
 	for _, l := range f.field.Lit {
-		col, row := l.Index%cols, l.Index/cols
-		c.f(`<rect x="%d" y="%d" width="%d" height="%d" class="f-grant"><title>%s</title></rect>`, col*cw-1, row*ch-1, cw+2, ch+2, template.HTMLEscapeString(l.Permission))
 		svc, _, _ := strings.Cut(l.Permission, ".")
 		cl := seen[svc]
 		if cl == nil {
-			cl = &cluster{name: svc, y: float64(row*ch) + float64(ch)/2}
+			cl = &cluster{name: svc, y: float64(l.Index/cols*ch) + float64(ch)/2}
 			seen[svc] = cl
 			clusters = append(clusters, cl)
 		}
 		cl.count++
 	}
 	sort.Slice(clusters, func(i, j int) bool { return clusters[i].y < clusters[j].y })
-
-	// Labels to the right, pushed apart where their rows are close.
+	// Labels sit at the right, pushed apart where their rows are close. The drawing is as tall as
+	// the lowest of them needs.
+	h := float64(rows*ch + 6)
 	last := -1000.0
 	for _, cl := range clusters {
-		y := cl.y
-		if y < last+minLabelStep {
-			y = last + minLabelStep
+		cl.labelY = cl.y
+		if cl.labelY < last+minLabelStep {
+			cl.labelY = last + minLabelStep
 		}
-		last = y
-		c.f(`<polyline points="%d,%.1f %d,%.1f %d,%.1f" class="s-lead" fill="none"/>`, plotW+2, cl.y, plotW+10, cl.y, labelX-4, y)
-		c.f(`<text x="%d" y="%.1f" class="t-m c-ink">%s <tspan class="c-grant t-b">%d</tspan></text>`, labelX, y+4, cl.name, cl.count)
+		last = cl.labelY
+		if bottom := cl.labelY + 12; bottom > h {
+			h = bottom
+		}
+	}
+
+	var c canvas
+	c.open(w, int(math.Ceil(h)), fmt.Sprintf("%s ticks, one for each permission of the %s role. %d of them are marked: the ones a twelve-resource change needs.",
+		number(float64(total)), f.field.Role, f.field.NeededInRole))
+	c.f(`<defs><pattern id="field-tick" width="%d" height="%d" patternUnits="userSpaceOnUse"><rect x="1" y="1" width="%d" height="%d" class="f-tick"/></pattern></defs>`, cw, ch, cw-2, ch-2)
+	c.f(`<rect x="0" y="0" width="%d" height="%d" fill="url(#field-tick)"/>`, plotW, fullRows*ch)
+	if rest := total - fullRows*cols; rest > 0 {
+		c.f(`<rect x="0" y="%d" width="%d" height="%d" fill="url(#field-tick)"/>`, fullRows*ch, rest*cw, ch)
+	}
+	for _, l := range f.field.Lit {
+		col, row := l.Index%cols, l.Index/cols
+		c.f(`<rect x="%d" y="%d" width="%d" height="%d" class="f-grant"><title>%s</title></rect>`, col*cw-1, row*ch-1, cw+2, ch+2, template.HTMLEscapeString(l.Permission))
+	}
+	for _, cl := range clusters {
+		c.f(`<polyline points="%d,%.1f %d,%.1f %d,%.1f" class="s-lead" fill="none"/>`, plotW+2, cl.y, plotW+10, cl.y, labelX-4, cl.labelY)
+		c.f(`<text x="%d" y="%.1f" class="t-m c-ink">%s <tspan class="c-grant t-b">%d</tspan></text>`, labelX, cl.labelY+4, cl.name, cl.count)
 	}
 	return c.done()
 }

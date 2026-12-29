@@ -42,7 +42,7 @@ func (f *figures) coverage() template.HTML {
 		x0, x1 = 268.0, 980.0
 		max    = 1800.0
 	)
-	v := func(key string) float64 { return f.facts[key].Value }
+	v := f.v
 	px := func(n float64) float64 { return x0 + (x1-x0)*n/max }
 	rows := []struct {
 		name, sub             string
@@ -143,7 +143,7 @@ func (f *figures) raster() template.HTML {
 		minutes = days * 24 * 60
 	)
 	targets := len(f.rasterRuns)
-	grant := f.facts["default_grant_minutes"].Value
+	grant := f.v("default_grant_minutes")
 	bottom := top + float64(targets)*rowH
 
 	var c canvas

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +31,41 @@ func TestCollectNamesFilesAndSkipsLocalHelpers(t *testing.T) {
 		if len(hash) != 64 || len(bodies[hash]) == 0 {
 			t.Errorf("%s: hash %q, %d bytes", path, hash, len(bodies[hash]))
 		}
+	}
+}
+
+func TestQuotaProjectHeader(t *testing.T) {
+	for _, tc := range []struct{ quota, want string }{{"p", "p"}, {"", ""}} {
+		var got string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = r.Header.Get("X-Goog-User-Project")
+			if r.Header.Get("Authorization") != "Bearer t" {
+				t.Error("the token was not sent")
+			}
+		}))
+		c := &client{token: "t", quotaProject: tc.quota, http: srv.Client()}
+		if err := c.call(http.MethodPost, srv.URL+"/x", map[string]any{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+		if got != tc.want {
+			t.Errorf("quota project %q: header %q, want %q", tc.quota, got, tc.want)
+		}
+	}
+}
+
+func TestErrorsNeverHoldTheToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "denied for "+r.Header.Get("Authorization"), http.StatusForbidden)
+	}))
+	defer srv.Close()
+	c := &client{token: "very-secret", http: srv.Client()}
+	err := c.call(http.MethodPost, srv.URL+"/x", map[string]any{}, nil)
+	if err == nil {
+		t.Fatal("a refused request gave no error")
+	}
+	if strings.Contains(err.Error(), "very-secret") {
+		t.Errorf("the error holds the token: %v", err)
 	}
 }
 

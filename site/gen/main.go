@@ -1,7 +1,7 @@
 // Command gen builds the documentation site.
 //
 //	go run ./site/gen                 # writes site/dist
-//	go run ./site/gen -serve :8787    # builds, then serves it the way the host does (clean URLs)
+//	go run ./site/gen -serve 127.0.0.1:8787    # builds, then serves it the way the host does (clean URLs)
 //
 // Every page is a template in site/pages. Figures are drawn here from data, so a number in a
 // picture is the number in the data file or in the tool's own output.
@@ -12,10 +12,12 @@ import (
 	"flag"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -70,11 +72,13 @@ func main() {
 	log.Fatal(http.ListenAndServe(*serve, cleanURLs(*out)))
 }
 
+// marker is a file every built site holds. A directory without it is never deleted.
+const marker = ".upds-site"
+
+// build writes the whole site next to out and puts it in place only when every page was built,
+// so that out never holds half a site. It replaces out only if out is a previous build.
 func build(repo, root, out string) error {
-	if err := os.RemoveAll(out); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(out, 0o755); err != nil {
+	if err := replaceable(out); err != nil {
 		return err
 	}
 	figs, err := newFigures(repo, filepath.Join(root, "data"))
@@ -85,6 +89,14 @@ func build(repo, root, out string) error {
 	if err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(out), ".site-build-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp) // a no-op once tmp has been moved into place
 	for _, p := range pages {
 		src, err := os.ReadFile(filepath.Join(root, "pages", p.Slug+".html"))
 		if err != nil {
@@ -101,11 +113,40 @@ func build(repo, root, out string) error {
 		if err := t.ExecuteTemplate(&buf, "layout", view{Page: p, Pages: pages}); err != nil {
 			return fmt.Errorf("%s: %w", p.Slug, err)
 		}
-		if err := os.WriteFile(filepath.Join(out, p.Slug+".html"), buf.Bytes(), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, p.Slug+".html"), buf.Bytes(), 0o644); err != nil {
 			return err
 		}
 	}
-	return copyTree(filepath.Join(root, "static"), filepath.Join(out, "static"))
+	if err := copyTree(filepath.Join(root, "static"), filepath.Join(tmp, "static")); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, marker), []byte("built by site/gen\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(out); err != nil {
+		return err
+	}
+	return os.Rename(tmp, out)
+}
+
+// replaceable reports whether out may be replaced: it does not exist, it is empty, or a
+// previous build left its marker in it. Anything else, such as the repository or the site's own
+// sources, is refused.
+func replaceable(out string) error {
+	entries, err := os.ReadDir(out)
+	if os.IsNotExist(err) || (err == nil && len(entries) == 0) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(out, marker)); err != nil {
+		return fmt.Errorf("site: %s exists and is not a built site (it has no %s file): not replacing it", out, marker)
+	}
+	return nil
 }
 
 func copyTree(from, to string) error {
@@ -129,23 +170,28 @@ func copyTree(from, to string) error {
 	})
 }
 
-// cleanURLs serves a built site the way the host does: /how is how.html, / is index.html.
+// cleanURLs serves a built site the way the host does: /how is how.html, / is index.html. It
+// serves files of the site only: the path is cleaned first, and opened through http.Dir, which
+// refuses to leave its directory.
 func cleanURLs(dir string) http.Handler {
-	files := http.FileServer(http.Dir(dir))
+	site := http.Dir(dir)
+	files := http.FileServer(site)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := strings.TrimSuffix(r.URL.Path, "/")
-		if p == "" {
+		p := path.Clean("/" + r.URL.Path)
+		if p == "/" {
 			p = "/index"
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		if filepath.Ext(p) == "" {
+		if path.Ext(p) == "" {
 			// Served directly: the file server would redirect index.html back to the directory.
-			if b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)+".html")); err == nil {
+			if f, err := site.Open(p + ".html"); err == nil {
+				defer f.Close()
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				_, _ = w.Write(b)
+				_, _ = io.Copy(w, f)
 				return
 			}
 		}
+		r.URL.Path = p
 		files.ServeHTTP(w, r)
 	})
 }

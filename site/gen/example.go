@@ -49,7 +49,20 @@ type example struct {
 // The instant the examples are granted at, fixed so that the site builds the same every time.
 var exampleNow = time.Date(2027, 1, 12, 10, 5, 0, 0, time.UTC)
 
-func loadExample(repo string) (*example, error) {
+// fixedID stands in for a grant's random id in what the pages print.
+const fixedID = "7f3c2a9e"
+
+// steady replaces a grant's id, and the random part of it that AWS statement ids carry, so that
+// the site is the same on every build.
+func steady(body, id string) string {
+	body = strings.ReplaceAll(body, id, fixedID)
+	if _, random, found := strings.Cut(id, "-"); found {
+		body = strings.ReplaceAll(body, random, fixedID)
+	}
+	return body
+}
+
+func loadExample(repo string, ttl time.Duration) (*example, error) {
 	ex := &example{}
 	var err error
 	if ex.GCP, err = deriveExample(repo + "/examples/gcp-app/plan-create.json"); err != nil {
@@ -58,10 +71,10 @@ func loadExample(repo string) (*example, error) {
 	if ex.AWS, err = deriveExample(repo + "/examples/aws-localstack/plan-create.json"); err != nil {
 		return nil, err
 	}
-	if ex.GCPCalls, err = recordGCP(ex.GCP.Permissions["gcp"]); err != nil {
+	if ex.GCPCalls, err = recordGCP(ex.GCP.Permissions["gcp"], ttl); err != nil {
 		return nil, fmt.Errorf("recording the Google Cloud grant: %w", err)
 	}
-	if ex.AWSCalls, err = recordAWS(ex.AWS.Permissions["aws"]); err != nil {
+	if ex.AWSCalls, err = recordAWS(ex.AWS.Permissions["aws"], ttl); err != nil {
 		return nil, fmt.Errorf("recording the AWS grant: %w", err)
 	}
 	exact, _, err := policy.NewAWSPolicy(ex.AWS.Permissions["aws"], policy.AWSOptions{})
@@ -91,7 +104,7 @@ func deriveExample(file string) (*report.Doc, error) {
 
 // recordGCP grants and ends the example on a stand-in for Google Cloud's IAM and Resource
 // Manager APIs.
-func recordGCP(perms []string) ([]call, error) {
+func recordGCP(perms []string, ttl time.Duration) ([]call, error) {
 	var (
 		calls  []call
 		step   = "grant"
@@ -144,7 +157,7 @@ func recordGCP(perms []string) ([]call, error) {
 	g := &grant.GCP{Client: srv.Client(), IAMBase: srv.URL + "/iam/v1/", CRMBase: srv.URL + "/crm/v1/", Now: func() time.Time { return exampleNow }}
 	rec, err := g.Grant(context.Background(), grant.GCPRequest{
 		Project: "example-project", Member: "serviceAccount:terraform-apply@example-project.iam.gserviceaccount.com",
-		RoleID: "upds_prod", Permissions: perms, TTL: 30 * time.Minute, Reason: "run 4711 of acme/infra",
+		RoleID: "upds_prod", Permissions: perms, TTL: ttl, Reason: "run 4711 of acme/infra",
 	})
 	if err != nil {
 		return nil, err
@@ -157,8 +170,7 @@ func recordGCP(perms []string) ([]call, error) {
 		if calls[i].Note == "unexpected" {
 			return nil, fmt.Errorf("the grant code sent a request this recorder does not know: %s %s", calls[i].Method, calls[i].URL)
 		}
-		// The grant's random id is replaced, so the page is the same on every build.
-		calls[i].Body = strings.ReplaceAll(calls[i].Body, rec.ID, "7f3c2a9e")
+		calls[i].Body = steady(calls[i].Body, rec.ID)
 	}
 	return calls, nil
 }
@@ -197,10 +209,10 @@ func (r *recordingIAM) DeleteRolePolicy(_ context.Context, in *iam.DeleteRolePol
 	return &iam.DeleteRolePolicyOutput{}, nil
 }
 
-func recordAWS(actions []string) ([]call, error) {
+func recordAWS(actions []string, ttl time.Duration) ([]call, error) {
 	rec := &recordingIAM{step: "grant"}
 	a := &grant.AWS{IAM: rec, Now: func() time.Time { return exampleNow }}
-	g, err := a.Grant(context.Background(), grant.AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: actions, TTL: 30 * time.Minute, Reason: "run 4711 of acme/infra"})
+	g, err := a.Grant(context.Background(), grant.AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: actions, TTL: ttl, Reason: "run 4711 of acme/infra"})
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +221,7 @@ func recordAWS(actions []string) ([]call, error) {
 		return nil, err
 	}
 	for i := range rec.calls {
-		rec.calls[i].Body = strings.ReplaceAll(rec.calls[i].Body, g.ID, "7f3c2a9e")
+		rec.calls[i].Body = steady(rec.calls[i].Body, g.ID)
 	}
 	return rec.calls, nil
 }

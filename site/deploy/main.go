@@ -2,9 +2,12 @@
 //
 //	FIREBASE_TOKEN=<an access token> go run ./site/deploy -project upds-spec -site upds-spec
 //
-// The token is read from the environment only, never from a flag, and is never printed. It needs
-// the Firebase Hosting Admin role on the project. With -noindex every answer carries a header
-// that keeps search engines from listing the site.
+// The token is read from the environment only, never from a flag, and is never printed. Its
+// identity needs the Firebase Hosting Admin role on the project. Requests name the project as the
+// one to count them against, which a person's token requires and which needs the Service Usage
+// Consumer role as well (an owner or editor has both). A service account's token can do without:
+// pass -quota-project "" then. With -noindex every answer carries a header that keeps search
+// engines from listing the site.
 package main
 
 import (
@@ -40,6 +43,7 @@ func main() {
 	project := flag.String("project", "", "the Google Cloud project that holds the Hosting site")
 	site := flag.String("site", "", "the Hosting site id (default: the project)")
 	dir := flag.String("dir", "site/dist", "the built site")
+	quota := flag.String("quota-project", "\x00", "the project requests are counted against (default: the project, empty: none)")
 	noindex := flag.Bool("noindex", false, "tell search engines not to list the site")
 	dry := flag.Bool("n", false, "list what would be sent, send nothing")
 	flag.Parse()
@@ -53,8 +57,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if _, ok := files["/index.html"]; !ok {
-		log.Fatalf("deploy: %s has no index.html: build the site first (go run ./site/gen)", *dir)
+	if *quota == "\x00" {
+		*quota = *project
+	}
+	for _, must := range []string{"/index.html", "/404.html", "/static/site.css"} {
+		if _, ok := files[must]; !ok {
+			log.Fatalf("deploy: %s has no %s: build the site first (go run ./site/gen)", *dir, must)
+		}
 	}
 	config := map[string]any{"headers": headers(*noindex), "cleanUrls": true, "trailingSlashBehavior": "REMOVE"}
 	if *dry {
@@ -69,7 +78,7 @@ func main() {
 	if token == "" {
 		log.Fatal("deploy: FIREBASE_TOKEN is not set")
 	}
-	c := &client{token: token, project: *project, http: &http.Client{Timeout: 2 * time.Minute}}
+	c := &client{token: token, quotaProject: *quota, http: &http.Client{Timeout: 2 * time.Minute}}
 
 	var version struct {
 		Name string `json:"name"`
@@ -172,8 +181,8 @@ func sortedPaths(m map[string]string) []string {
 }
 
 type client struct {
-	token, project string
-	http           *http.Client
+	token, quotaProject string
+	http                *http.Client
 }
 
 func (c *client) call(method, url string, body, into any) error {
@@ -200,7 +209,9 @@ func (c *client) upload(url string, gz []byte) error {
 
 func (c *client) do(req *http.Request, into any) error {
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("X-Goog-User-Project", c.project)
+	if c.quotaProject != "" {
+		req.Header.Set("X-Goog-User-Project", c.quotaProject)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// The error of the HTTP client holds the URL, never the token.
@@ -209,7 +220,9 @@ func (c *client) do(req *http.Request, into any) error {
 	defer resp.Body.Close()
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("deploy: %s %s: HTTP %d: %s", req.Method, req.URL.Path, resp.StatusCode, strings.TrimSpace(string(answer)))
+		// An answer is printed, so the token is taken out of it should a server ever echo it.
+		text := strings.ReplaceAll(strings.TrimSpace(string(answer)), c.token, "[token]")
+		return fmt.Errorf("deploy: %s %s: HTTP %d: %s", req.Method, req.URL.Path, resp.StatusCode, text)
 	}
 	if into == nil || len(answer) == 0 {
 		return nil

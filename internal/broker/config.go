@@ -218,6 +218,9 @@ var (
 	identityClaims = []string{"sub", "repository", "repository_id", "repository_owner", "repository_owner_id", "project_path", "project_id", "namespace_path", "namespace_id", "organization_slug", "pipeline_slug"}
 )
 
+// DefaultTTL is how long a grant lasts when the target does not say.
+const DefaultTTL = 30 * time.Minute
+
 // LoadConfig reads and checks a configuration file.
 func LoadConfig(file string) (*Config, error) {
 	raw, err := os.ReadFile(file)
@@ -507,7 +510,7 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 		return fmt.Errorf("claims: %w", err)
 	}
 	if t.TTL == 0 {
-		t.TTL = Duration(30 * time.Minute)
+		t.TTL = Duration(DefaultTTL)
 	}
 	if t.MaxTTL == 0 {
 		t.MaxTTL = Duration(time.Hour)
