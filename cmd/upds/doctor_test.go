@@ -49,8 +49,8 @@ func TestPrintDoctor(t *testing.T) {
 	out.Reset()
 	err := printDoctor(&out, broken, true)
 	var ec exitCode
-	if !errors.As(err, &ec) || ec.code != 1 {
-		t.Errorf("a broken rule gave %v, want exit status 1", err)
+	if !errors.As(err, &ec) || ec.code != exitBroken || exitBroken == 1 {
+		t.Errorf("a broken rule gave %v, want an exit status of its own", err)
 	}
 	var back doctor.Report
 	if err := json.Unmarshal(out.Bytes(), &back); err != nil || len(back.Checks) != 1 || back.Checks[0].Status != doctor.Fail {

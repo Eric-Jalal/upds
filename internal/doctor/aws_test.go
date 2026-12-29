@@ -251,7 +251,31 @@ func TestAWSGrantOnTheRole(t *testing.T) {
 		t.Errorf("a grant was counted as a standing policy:\n%s", text(r))
 	}
 
+	// A grant is known by its shape. upds grant writes one under another name.
+	api = goodAccount()
+	api.roles["terraform-apply"].inline["upds-grant"] = grantDoc("2027-01-12T10:35:00Z")
+	// A policy that only denies gives the role nothing, so it is no standing right.
+	api.roles["terraform-apply"].inline["guard"] = `{"Statement":[{"Effect":"Deny","Action":"s3:DeleteBucket","Resource":"*"}]}`
+	r = diagnose(t, api)
+	if !r.Healthy() || len(checks(r, PartEmpty, OK)) != 1 || !strings.Contains(text(r), "live until 2027-01-12T10:35:00Z (inline policy upds-grant)") {
+		t.Errorf("a grant under another name, and a policy that only denies, reported as:\n%s", text(r))
+	}
+
+	// A policy that ends decades from now is a standing right with a date on it.
+	api = goodAccount()
+	api.roles["terraform-apply"].inline["upds-terraform-apply"] = grantDoc("2099-01-01T00:00:00Z")
+	r = diagnose(t, api)
+	if far := checks(r, PartEnds, Fail); len(far) != 1 || !strings.Contains(far[0].What, "No grant upds writes lasts longer than 12h0m0s") {
+		t.Errorf("a grant that ends in 2099 was not reported:\n%s", text(r))
+	}
+	// The longest grant upds writes is still a grant.
+	api.roles["terraform-apply"].inline["upds-terraform-apply"] = grantDoc("2027-01-12T22:05:00Z")
+	if r = diagnose(t, api); !r.Healthy() {
+		t.Errorf("a grant of the longest length was reported as a fault:\n%s", text(r))
+	}
+
 	// A policy under the grant's name whose statement has no end is a standing right.
+	api = goodAccount()
 	api.roles["terraform-apply"].inline["upds-terraform-apply"] = `{"Statement":[{"Sid":"Forever","Effect":"Allow","Action":"s3:*","Resource":"*"}]}`
 	r = diagnose(t, api)
 	bad := checks(r, PartEnds, Fail)
@@ -355,7 +379,31 @@ func TestAWSCeilingThatCanBeLifted(t *testing.T) {
 		"any role may be passed to a service": {
 			`{"Statement":[{"Effect":"Allow","Action":["lambda:*","iam:PassRole"],"Resource":"*"},
 				{"Effect":"Deny","Action":"iam:*","Resource":["` + deployARN + `","` + ceilingARN + `"]}]}`,
-			"pass any role of the account"},
+			"no ceiling can limit iam:PassRole on *"},
+		// A denial that is narrower than the permission must not hide it.
+		"a narrow denial under a wide permission": {
+			`{"Statement":[{"Effect":"Allow","Action":["s3:*","iam:*"],"Resource":"*"},
+				{"Effect":"Deny","Action":"iam:*","Resource":["` + account + `:role/upds*","` + account + `:policy/upds*"]}]}`,
+			"carry no ceiling"},
+		// Users are judged as users: a denial on every role says nothing about them.
+		"users without the ceiling may be made": {
+			`{"Statement":[{"Effect":"Allow","Action":["iam:CreateUser","iam:AttachUserPolicy"],"Resource":"` + account + `:user/*"},
+				{"Effect":"Deny","Action":"iam:*","Resource":["` + account + `:role/*","` + account + `:policy/*"]}]}`,
+			"iam:CreateUser, iam:AttachUserPolicy"},
+		// Everything it makes carries the ceiling, and it may take the ceiling off again.
+		"the ceiling can be taken off what the role made": {
+			`{"Statement":[{"Effect":"Allow","Action":"iam:*","Resource":"` + account + `:role/shop/*"},
+				{"Effect":"Deny","Action":"iam:*","Resource":["` + account + `:role/upds/*","` + account + `:policy/upds/*"]},
+				{"Effect":"Deny","Action":["iam:CreateRole","iam:CreateUser","iam:PutRolePermissionsBoundary","iam:PutUserPermissionsBoundary","iam:UpdateAssumeRolePolicy","iam:PutRolePolicy","iam:AttachRolePolicy","iam:PutUserPolicy","iam:AttachUserPolicy"],"Resource":"*","Condition":{"StringNotEquals":{"iam:PermissionsBoundary":"` + ceilingARN + `"}}}]}`,
+			"step into it (iam:DeleteRolePermissionsBoundary, iam:DeleteUserPermissionsBoundary)"},
+		"keys for any user": {
+			`{"Statement":[{"Effect":"Allow","Action":["s3:*","iam:CreateAccessKey"],"Resource":"` + account + `:user/*"},
+				{"Effect":"Deny","Action":"iam:*","Resource":["` + deployARN + `","` + ceilingARN + `"]}]}`,
+			"no ceiling can limit iam:CreateAccessKey on " + account + ":user/*"},
+		"any role that trusts the account may be assumed": {
+			`{"Statement":[{"Effect":"Allow","Action":["s3:*","sts:AssumeRole"],"Resource":"*"},
+				{"Effect":"Deny","Action":"iam:*","Resource":["` + deployARN + `","` + ceilingARN + `"]}]}`,
+			"no ceiling can limit sts:AssumeRole on *"},
 	} {
 		api := goodAccount()
 		api.policies[ceilingARN] = c.ceiling

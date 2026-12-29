@@ -11,13 +11,15 @@ import (
 	"testing"
 )
 
-// fakeGCP answers the doctor's three reads from a made-up project and writes down every request.
+// fakeGCP answers the doctor's reads from a made-up project and writes down every request.
 type fakeGCP struct {
-	mu       sync.Mutex
-	project  map[string]any // the project's allow policy
-	account  map[string]any // the deploy service account's allow policy
-	keys     []map[string]any
-	requests []string
+	mu      sync.Mutex
+	project map[string]any // the project's allow policy
+	account map[string]any // the deploy service account's allow policy
+	keys    []map[string]any
+	// providers of the pool upds-ci. nil: the caller may not list them.
+	providers []map[string]any
+	requests  []string
 }
 
 func (f *fakeGCP) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -37,6 +39,12 @@ func (f *fakeGCP) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		answer = f.account
 	case req.Method == http.MethodGet && req.URL.Path == "/iam/projects/-/serviceAccounts/terraform-apply@shop-prod.iam.gserviceaccount.com/keys":
 		answer = map[string]any{"keys": f.keys}
+	case req.Method == http.MethodGet && req.URL.Path == "/iam/projects/774/locations/global/workloadIdentityPools/upds-ci/providers":
+		if f.providers == nil {
+			http.Error(w, `{"error":{"message":"Permission 'iam.workloadIdentityPoolProviders.list' denied"}}`, http.StatusForbidden)
+			return
+		}
+		answer = map[string]any{"workloadIdentityPoolProviders": f.providers}
 	default:
 		http.Error(w, `{"error":{"message":"not a call the doctor makes"}}`, http.StatusNotFound)
 		return
@@ -67,7 +75,22 @@ func goodProject() *fakeGCP {
 			binding("roles/iam.roleAdmin", "", gcpBroker),
 			binding("roles/resourcemanager.projectIamAdmin", gcpOnly, gcpBroker),
 		}},
-		account: map[string]any{"bindings": []any{binding("roles/iam.workloadIdentityUser", "", gcpPipes)}},
+		account:   map[string]any{"bindings": []any{binding("roles/iam.workloadIdentityUser", "", gcpPipes)}},
+		providers: []map[string]any{provider("github", "assertion.repository == 'acme/infra' && assertion.workflow_ref == 'acme/infra/.github/workflows/deploy.yml@refs/heads/main'")},
+	}
+}
+
+// provider is a pool provider for GitHub's tokens, as deploy/gcp-cloud-run makes it.
+func provider(id, condition string) map[string]any {
+	return map[string]any{
+		"name":               "projects/774/locations/global/workloadIdentityPools/upds-ci/providers/" + id,
+		"state":              "ACTIVE",
+		"attributeCondition": condition,
+		"attributeMapping": map[string]any{
+			"google.subject": "assertion.sub", "attribute.repository": "assertion.repository",
+			"attribute.workflow_ref": "assertion.workflow_ref", "attribute.run_id": "assertion.run_id",
+		},
+		"oidc": map[string]any{"issuerUri": "https://token.actions.githubusercontent.com"},
 	}
 }
 
@@ -127,8 +150,11 @@ func TestGCPSetupOfTheModuleIsHealthy(t *testing.T) {
 			t.Errorf("the doctor made a call that is not a read: %s", req)
 		}
 	}
-	if len(f.requests) != 3 {
-		t.Errorf("the doctor made %d requests, want 3: %v", len(f.requests), f.requests)
+	if len(f.requests) != 4 {
+		t.Errorf("the doctor made %d requests, want 4: %v", len(f.requests), f.requests)
+	}
+	if !has(r, PartBecome, OK, "the provider github of the pool upds-ci admits tokens of https://token.actions.githubusercontent.com under the condition: assertion.repository == 'acme/infra'") {
+		t.Errorf("the pool's provider is not reported:\n%s", text(r))
 	}
 }
 
@@ -151,8 +177,22 @@ func TestGCPGrants(t *testing.T) {
 	if !has(r, PartEnds, Fail, "with no end") {
 		t.Errorf("a grant role bound with no end was not reported:\n%s", text(r))
 	}
+
 	if !has(r, PartCeiling, Fail, "upds_prod_1 to user:eve@example.com") {
 		t.Errorf("a grant role bound to someone else was not reported:\n%s", text(r))
+	}
+
+	// An end time joined with something else ends nothing, and an end decades away is no grant.
+	for condition, want := range map[string]string{
+		`request.time < timestamp("2020-01-01T00:00:00Z") || true`: "not an end time alone",
+		`request.time < timestamp("2099-01-01T00:00:00Z")`:         "No grant upds writes lasts longer than 12h0m0s",
+	} {
+		f = goodProject()
+		f.add(binding("projects/shop-prod/roles/upds_prod", condition, gcpApply))
+		r = diagnoseGCP(t, f, gcpApply)
+		if !has(r, PartEnds, Fail, want) || len(checks(r, PartEnds, OK)) != 0 {
+			t.Errorf("a binding under %q reported as:\n%s", condition, text(r))
+		}
 	}
 }
 
@@ -177,7 +217,8 @@ func TestGCPStandingRightsAndWaysIn(t *testing.T) {
 		{PartBecome, Fail, "user:eve@example.com holds roles/iam.serviceAccountTokenCreator"},
 		{PartBecome, Fail, "1 long-lived key(s)"},
 		{PartBecome, Warn, "no pipeline can become"},
-		{PartBecome, Warn, "group:platform@example.com (roles/iam.serviceAccountTokenCreator)"},
+		{PartBecome, Fail, "without the pipeline: group:platform@example.com (roles/iam.serviceAccountTokenCreator)"},
+		{PartBecome, Warn, "Editors of the project can run workloads as its service accounts, the deploy identity included: user:bob@example.com"},
 		{PartBecome, Unknown, "user:carol@example.com holds projects/shop-prod/roles/odd"},
 		{PartGrantor, Fail, "the grantor holds roles/iam.serviceAccountUser on the deploy identity"},
 	} {
@@ -242,8 +283,64 @@ func TestGCPGrantToTheRunItself(t *testing.T) {
 	if !r.Healthy() || !has(r, PartOneRun, OK, "a grant names the run") || !has(r, PartEnds, OK, "live until") {
 		t.Errorf("a grant to one run reported as:\n%s", text(r))
 	}
-	if len(f.requests) != 1 {
-		t.Errorf("with no service account there is one read to make, got %v", f.requests)
+	if len(f.requests) != 2 {
+		t.Errorf("with no service account there are two reads to make, got %v", f.requests)
+	}
+	if !has(r, PartBecome, OK, "the provider github of the pool upds-ci admits tokens") {
+		t.Errorf("the pool's provider is not reported:\n%s", text(r))
+	}
+
+	// A grant to the whole pool goes to every identity in it.
+	r = diagnoseGCP(t, goodProject(), "principalSet://iam.googleapis.com/projects/774/locations/global/workloadIdentityPools/upds-ci/*")
+	if !has(r, PartBecome, Fail, "a grant goes to every identity of the pool upds-ci") {
+		t.Errorf("a grant to a whole pool was not reported:\n%s", text(r))
+	}
+}
+
+func TestGCPPoolProviders(t *testing.T) {
+	// A provider with no condition admits every customer of the issuer.
+	f := goodProject()
+	f.providers = []map[string]any{provider("github", "")}
+	r := diagnoseGCP(t, f, gcpApply)
+	if r.Healthy() || !has(r, PartBecome, Fail, "the provider github of the pool upds-ci admits every token of https://token.actions.githubusercontent.com") {
+		t.Errorf("a provider with no attribute condition reported as:\n%s", text(r))
+	}
+
+	// A caller who may not list providers gets a report that says so, not an error and not an ok.
+	f = goodProject()
+	f.providers = nil
+	r = diagnoseGCP(t, f, gcpApply)
+	if !has(r, PartBecome, Unknown, "the providers of the pool upds-ci could not be read") || !has(r, PartEmpty, OK, "holds no role") {
+		t.Errorf("unreadable providers reported as:\n%s", text(r))
+	}
+
+	// A disabled provider admits nothing, and a pool with no other has no way in.
+	f = goodProject()
+	off := provider("github", "")
+	off["disabled"] = true
+	f.providers = []map[string]any{off}
+	r = diagnoseGCP(t, f, gcpApply)
+	if !r.Healthy() || !has(r, PartBecome, Warn, "the pool upds-ci has no active provider") {
+		t.Errorf("a pool with only a disabled provider reported as:\n%s", text(r))
+	}
+
+	// An attribute taken from somewhere else than the token's repository claim is not judged.
+	f = goodProject()
+	odd := provider("github", "assertion.repository_owner == 'acme'")
+	odd["attributeMapping"] = map[string]any{"google.subject": "assertion.sub", "attribute.repository": "assertion.actor"}
+	f.providers = []map[string]any{odd}
+	r = diagnoseGCP(t, f, gcpApply)
+	if !has(r, PartBecome, Unknown, "takes attribute.repository from assertion.actor") {
+		t.Errorf("an odd attribute mapping reported as:\n%s", text(r))
+	}
+
+	// A member that names an organisation, not a repository, is wider than it should be.
+	f = goodProject()
+	f.account["bindings"] = []any{binding("roles/iam.workloadIdentityUser", "",
+		"principalSet://iam.googleapis.com/projects/774/locations/global/workloadIdentityPools/upds-ci/attribute.repository_owner/acme")}
+	r = diagnoseGCP(t, f, gcpApply)
+	if !has(r, PartBecome, Warn, "attribute.repository_owner/acme can become the deploy identity, which is wider than one repository") {
+		t.Errorf("a member wider than one repository reported as:\n%s", text(r))
 	}
 }
 

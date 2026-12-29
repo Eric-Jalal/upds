@@ -23,7 +23,7 @@ const doctorUsage = `doctor: read a real setup and say which rule of zero standi
 It only reads. Run it as someone who may read IAM, not as the pipeline:
   AWS:          ` + "%s" + `
   Google Cloud: ` + "%s" + `
-The exit status is 1 when a rule is broken.`
+The exit status is 5 when a rule is broken, and 1 when the setup could not be read.`
 
 // cmdDoctor checks a deploy identity, its ceiling and its grantor on the platform itself.
 func cmdDoctor(args []string, stdout io.Writer) error {
@@ -82,7 +82,8 @@ func cmdDoctor(args []string, stdout io.Writer) error {
 	return printDoctor(stdout, report, *asJSON)
 }
 
-// printDoctor writes the report and turns a broken rule into exit status 1.
+// printDoctor writes the report and turns a broken rule into an exit status of its own, so that
+// a scheduled check can tell a broken setup from a doctor that could not read it.
 func printDoctor(stdout io.Writer, report *doctor.Report, asJSON bool) error {
 	if asJSON {
 		enc := json.NewEncoder(stdout)
@@ -94,7 +95,7 @@ func printDoctor(stdout io.Writer, report *doctor.Report, asJSON bool) error {
 		report.Write(stdout)
 	}
 	if !report.Healthy() {
-		return exitCode{1, ""}
+		return exitCode{exitBroken, ""}
 	}
 	return nil
 }

@@ -438,8 +438,8 @@ Only the pipeline can become the deploy identity
   ok    only repo:acme/infra:environment:production can become the role, through token.actions.githubusercontent.com, and only in the workflow acme/infra/.github/workflows/deploy.yml@refs/heads/main
 
 A ceiling that people set
-  warn  under the boundary the role may pass roles to services: arn:aws:iam::111122223333:role/shop/*
-        Fix: Check that these patterns cover only roles the stack owns.
+  warn  under the boundary the role may use actions that no ceiling limits, on named resources: iam:PassRole on arn:aws:iam::111122223333:role/shop/*
+        Fix: Check that these patterns cover only what the stack owns.
   ok    the role is under the boundary arn:aws:iam::111122223333:policy/upds/terraform-apply-ceiling: a grant cannot let it change itself, lift the ceiling, or make or change what is not under it
 
 The grantor cannot use what it grants
@@ -463,7 +463,7 @@ Not seen from here
 | It reports | When |
 |---|---|
 | `ok` | the rule holds, as far as the platform shows |
-| `FAIL` | the rule is broken. The exit status is 1 |
+| `FAIL` | the rule is broken. The exit status is 5, so a scheduled check can tell a broken setup from one that could not be read (status 1) |
 | `warn` | not broken, and weaker than it could be |
 | `?` | it could not be judged from here. A rule is never reported as kept when it was not checked |
 
@@ -472,21 +472,28 @@ What it looks for:
 | Part | AWS | Google Cloud |
 |---|---|---|
 | The deploy identity holds nothing between runs | no managed policy, no inline policy other than a grant | no role on the project other than a grant role |
-| Only the pipeline can become it | the trust policy names one repository with one branch or environment, with `StringEquals`. No account, role, service or sign-in provider is trusted | the service account is bound to the pipeline's pool with one repository named. Nobody holds a role that lets them act as it, and it has no key |
-| A ceiling that people set | a permissions boundary that does not allow everything, that the role cannot lift, and under which it cannot make, change or pass roles outside the ceiling | not read yet: the ceiling there is an organisation policy |
+| Only the pipeline can become it | the trust policy names one repository with one branch or environment, with `StringEquals`. No account, role, service or sign-in provider is trusted | the service account is bound to the pipeline's pool with one repository named, and the pool's providers have an attribute condition. Nobody holds a role that lets them act as it, on the account or on the project, and it has no key |
+| A ceiling that people set | a permissions boundary that does not allow everything and that the role cannot lift. Under it, whatever the role makes or changes carries the ceiling, no ceiling can be taken off, and the actions AWS cannot tie to a ceiling (passing or assuming a role, keys and passwords of users, versions of policies, groups) are allowed on named resources only | not read yet: the ceiling there is an organisation policy |
 | The grantor cannot use what it grants | it can write a grant onto the deploy role and cannot change the role's trust, the ceiling, or itself | it may bind the grant roles only, and holds no role that lets it act as a service account |
-| Every grant ends by itself | every statement of a grant carries an end time | every binding of a grant role carries an end time |
+| Every grant ends by itself | every statement of a grant carries an end time, no further away than the longest grant upds writes | every binding of a grant role carries an end time as its only condition, no further away than that |
 | A grant belongs to one run | not possible on AWS, and said so | the member names the run (direct federation) |
 
 It only reads, and it should not run as the pipeline or as an administrator. It needs
 `iam:GetRole`, `iam:ListAttachedRolePolicies`, `iam:ListRolePolicies`, `iam:GetRolePolicy`,
 `iam:GetPolicy` and `iam:GetPolicyVersion` on AWS, and `resourcemanager.projects.getIamPolicy`,
-`iam.serviceAccounts.getIamPolicy` and `iam.serviceAccountKeys.list` on Google Cloud. `--json`
-prints the report for a scheduled check.
+`iam.serviceAccounts.getIamPolicy`, `iam.serviceAccountKeys.list` and
+`iam.workloadIdentityPoolProviders.list` on Google Cloud. `--json` prints the report for a
+scheduled check.
+
+A grant is known by its shape, whatever its name: everything it gives ends at a time. So a
+grant that `upds grant` wrote by hand is read as a grant, and a policy with no end is read as a
+standing right even under a grant's name.
 
 Conditions in IAM policies are not evaluated. Where an answer depends on one, the doctor says
 that it could not judge, with one exception: a denial that holds unless a role carries the
-boundary, which is how a ceiling is tied to what a stack creates.
+boundary, which is how a ceiling is tied to what a stack creates. A ceiling is judged pattern
+against pattern: a denial closes a permission only when it covers every resource the permission
+names, so a narrow denial cannot hide a wide permission.
 
 The checks are tested against made-up accounts and projects that answer the way the platforms'
 APIs are documented to. The command has not been run against a real account or project yet.

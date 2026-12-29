@@ -83,42 +83,108 @@ func TestDecide(t *testing.T) {
 			t.Errorf("decide(%s on %s) = %v, want %v", c.action, c.resource, got, c.want)
 		}
 	}
-	if !onlyUnder(docs, "iam:CreateRole", "arn:aws:iam::1:role/x", "arn:aws:iam::1:policy/ceiling") {
-		t.Error("creating a role is tied to the ceiling, and that was not seen")
+}
+
+func TestConditionValuesOfAnyKind(t *testing.T) {
+	// IAM accepts true and numbers as condition values. A policy with one must still be read.
+	d := mustPolicy(t, `{"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*","Condition":{
+		"Bool":{"aws:SecureTransport":true},
+		"NumericLessThan":{"aws:MultiFactorAuthAge":3600},
+		"StringEquals":{"aws:RequestedRegion":["eu-north-1","eu-west-1"]}}}]}`)
+	c := d.Statement[0].Condition
+	if got := c["Bool"]["aws:SecureTransport"]; len(got) != 1 || got[0] != "true" {
+		t.Errorf("a boolean read as %v", got)
 	}
-	if onlyUnder(docs, "iam:CreateRole", "arn:aws:iam::1:role/x", "arn:aws:iam::1:policy/another") {
-		t.Error("a tie to one boundary was read as a tie to another")
+	if got := c["NumericLessThan"]["aws:MultiFactorAuthAge"]; len(got) != 1 || got[0] != "3600" {
+		t.Errorf("a number read as %v", got)
 	}
-	if onlyUnder(docs, "iam:PassRole", "arn:aws:iam::1:role/shop/web", "arn:aws:iam::1:policy/ceiling") {
-		t.Error("passing a role was read as tied to the ceiling")
+	if got := c["StringEquals"]["aws:RequestedRegion"]; len(got) != 2 {
+		t.Errorf("a list read as %v", got)
+	}
+	if _, err := parsePolicy(`{"Statement":[{"Effect":"Allow","Action":{"not":"an action"},"Resource":"*"}]}`); err == nil {
+		t.Error("an object where a name belongs was accepted")
 	}
 }
 
-func TestOnlyUnderWantsTheConditionAlone(t *testing.T) {
-	// A deny with a second condition applies only when both hold, so it does not tie the action
-	// to the boundary.
-	docs := []*document{mustPolicy(t, `{"Statement":[{"Effect":"Deny","Action":"iam:CreateRole","Resource":"*","Condition":{
-		"StringNotEquals":{"iam:PermissionsBoundary":"arn:aws:iam::1:policy/ceiling"},
-		"StringEquals":{"aws:RequestedRegion":"eu-north-1"}}}]}`)}
-	if onlyUnder(docs, "iam:CreateRole", "arn:aws:iam::1:role/x", "arn:aws:iam::1:policy/ceiling") {
-		t.Error("a deny with two conditions was read as the tie to the boundary")
+func TestWithin(t *testing.T) {
+	for _, c := range []struct {
+		inner, outer string
+		want         bool
+	}{
+		{"arn:aws:iam::1:role/shop/*", "*", true},
+		{"arn:aws:iam::1:role/shop/*", "arn:aws:iam::1:role/*", true},
+		{"arn:aws:iam::1:role/shop/*", "arn:aws:iam::1:role/shop/*", true},
+		{"arn:aws:iam::1:role/shop/web", "arn:aws:iam::1:role/shop/*", true},
+		{"arn:aws:iam::1:role/shop/web", "arn:aws:iam::1:role/shop/we?", true},
+		// A narrow denial does not hold a wide permission.
+		{"*", "arn:aws:iam::1:role/upds*", false},
+		{"arn:aws:iam::1:role/*", "arn:aws:iam::1:role/upds/*", false},
+		{"arn:aws:iam::1:role/*", "arn:aws:iam::1:role/?", false},
+		{"arn:aws:iam::1:user/*", "arn:aws:iam::1:role/*", false},
+		{"arn:aws:iam::1:role/shop/*", "arn:aws:iam::1:role/shop/a*", false},
+		{"", "*", true},
+		{"x", "", false},
+	} {
+		if got := within(c.inner, c.outer); got != c.want {
+			t.Errorf("within(%q, %q) = %v, want %v", c.inner, c.outer, got, c.want)
+		}
 	}
 }
 
-func TestReach(t *testing.T) {
+func TestOpen(t *testing.T) {
+	const ceiling = "arn:aws:iam::1:policy/ceiling"
 	docs := []*document{mustPolicy(t, `{"Statement":[
-		{"Effect":"Allow","Action":"iam:*","Resource":["arn:aws:iam::1:role/shop/*","arn:aws:iam::1:policy/shop-?"]},
+		{"Effect":"Allow","Action":"iam:*","Resource":["arn:aws:iam::1:role/shop/*","arn:aws:iam::1:user/*"]},
 		{"Effect":"Allow","Action":"iam:CreateRole","Resource":"*"},
-		{"Effect":"Deny","Action":"iam:CreateRole","Resource":"arn:aws:iam::1:role/never/*"}
+		{"Effect":"Allow","NotAction":"s3:*","NotResource":"arn:aws:kms:*"},
+		{"Effect":"Deny","Action":"iam:PassRole","Resource":"arn:aws:iam::1:role/shop/*"},
+		{"Effect":"Deny","Action":"iam:CreateRole","Resource":"arn:aws:iam::1:role/upds*"},
+		{"Effect":"Deny","Action":"iam:PutRolePolicy","Resource":"*","Condition":{"StringNotEquals":{"iam:PermissionsBoundary":"`+ceiling+`"}}},
+		{"Effect":"Deny","Action":"iam:PutUserPolicy","Resource":"*","Condition":{"StringNotEquals":{"iam:PermissionsBoundary":"`+ceiling+`"},"Bool":{"aws:SecureTransport":true}}}
 	]}`)}
-	got := reach(docs, "iam:CreateRole", "ANY", "probe")
-	want := []string{"arn:aws:iam::1:role/shop/probe", "arn:aws:iam::1:policy/shop-x", "ANY"}
-	if len(got) != len(want) {
-		t.Fatalf("reach = %v, want %v", got, want)
+	all := []string{"arn:aws:iam::1:role/shop/*", "arn:aws:iam::1:user/*", "*"}
+	for _, c := range []struct {
+		action, boundary string
+		want             []string
+	}{
+		// The denial on role/shop/* closes that pattern and not the two wider ones.
+		{"iam:PassRole", "", []string{"arn:aws:iam::1:user/*", "*"}},
+		// A denial on role/upds* closes nothing that is allowed on every resource.
+		{"iam:CreateRole", ceiling, all},
+		// A denial tied to the ceiling closes everything, when the ceiling is the one asked about.
+		{"iam:PutRolePolicy", ceiling, nil},
+		{"iam:PutRolePolicy", "arn:aws:iam::1:policy/another", all},
+		{"iam:PutRolePolicy", "", all},
+		// A denial with a second condition holds only when both do, so it closes nothing.
+		{"iam:PutUserPolicy", ceiling, all},
+		{"s3:GetObject", "", nil},
+	} {
+		got := open(docs, c.action, c.boundary)
+		if len(got) != len(c.want) {
+			t.Errorf("open(%s, %q) = %v, want %v", c.action, c.boundary, got, c.want)
+			continue
+		}
+		for i := range c.want {
+			if got[i] != c.want[i] {
+				t.Errorf("open(%s, %q)[%d] = %q, want %q", c.action, c.boundary, i, got[i], c.want[i])
+			}
+		}
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("reach[%d] = %q, want %q", i, got[i], want[i])
+}
+
+func TestWide(t *testing.T) {
+	for pattern, want := range map[string]bool{
+		"*":                              true,
+		"arn:aws:iam::1:role/*":          true,
+		"arn:aws:iam::*:user/*":          true,
+		"arn:aws:iam::1:*":               true,
+		"arn:aws:iam::1:role/shop/*":     false,
+		"arn:aws:iam::1:role/shop-*":     false,
+		"arn:aws:iam::1:role/web":        false,
+		"arn:aws:iam::1:policy/shop/app": false,
+	} {
+		if got := wide(pattern); got != want {
+			t.Errorf("wide(%q) = %v, want %v", pattern, got, want)
 		}
 	}
 }

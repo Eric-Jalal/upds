@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Eric-Jalal/upds/internal/grant"
 )
 
 // GCPReader reads from the IAM and Resource Manager APIs. Every call is a read.
@@ -43,6 +45,7 @@ type GCPSetup struct {
 // GCPReads are the permissions a caller of GCP needs.
 var GCPReads = []string{
 	"resourcemanager.projects.getIamPolicy", "iam.serviceAccounts.getIamPolicy", "iam.serviceAccountKeys.list",
+	"iam.workloadIdentityPoolProviders.list",
 }
 
 type gcpBinding struct {
@@ -91,9 +94,12 @@ var grantorMust = map[string]string{
 }
 
 var (
-	gcpExpiry     = regexp.MustCompile(`request\.time\s*<\s*timestamp\(\s*["']([^"']+)["']\s*\)`)
+	// The end of a grant, as upds writes it. It has to be the whole expression: joined with
+	// another by || it would end nothing.
+	gcpExpiry     = regexp.MustCompile(`^request\.time < timestamp\("([^"]+)"\)$`)
 	gcpGrantsOnly = regexp.MustCompile(`^api\.getAttribute\(\s*['"]iam\.googleapis\.com/modifiedGrantsByRole['"]\s*,\s*\[\s*\]\s*\)\s*\.hasOnly\(\s*(\[[^\]]*\])\s*\)$`)
-	gcpPool       = regexp.MustCompile(`^principal(Set)?://iam\.googleapis\.com/projects/[^/]+/locations/global/workloadIdentityPools/([^/]+)/(.+)$`)
+	gcpPool       = regexp.MustCompile(`^principal(Set)?://iam\.googleapis\.com/(projects/[^/]+/locations/global/workloadIdentityPools/([^/]+))/(.+)$`)
+	gcpOneRepo    = regexp.MustCompile(`^attribute\.repository/[^/*]+/[^/*]+$`)
 )
 
 // GCP reads the project's allow policy and the deploy service account, and reports which rules
@@ -161,9 +167,16 @@ func gcpEmpty(r *Report, policy gcpPolicy, s GCPSetup, isGrantRole, isDeploy fun
 				grants++
 				end, ok := expiry(b.expression())
 				switch {
-				case !ok:
+				case !ok && b.expression() == "":
 					r.fail(PartEnds, "Remove the binding. A grant upds binds carries a time condition.",
 						"the grant role %s is bound to the deploy identity with no end, so it is a standing right under a grant's name", b.Role)
+				case !ok:
+					r.fail(PartEnds, "Remove the binding. A grant upds binds carries one condition, its end time.",
+						"the grant role %s is bound to the deploy identity under a condition that is not an end time alone, so it may never end: %s", b.Role, b.expression())
+				case end.After(s.Now.Add(grant.MaxTTL)):
+					r.fail(PartEnds, "Remove the binding. What a run needs comes from its grant.",
+						"the grant role %s is bound to the deploy identity until %s. No grant upds writes lasts longer than %s, so this is a standing right with a date on it",
+						b.Role, end.UTC().Format(time.RFC3339), grant.MaxTTL)
 				case end.After(s.Now):
 					r.ok(PartEnds, "a grant is live until %s (role %s), and Google Cloud ends it then", end.UTC().Format(time.RFC3339), b.Role)
 				default:
@@ -202,13 +215,19 @@ func expiry(expression string) (time.Time, bool) {
 // gcpBecome: who can become the deploy identity.
 func gcpBecome(ctx context.Context, api *GCPReader, r *Report, policy gcpPolicy, s GCPSetup) error {
 	if m := gcpPool.FindStringSubmatch(s.Member); m != nil {
-		r.ok(PartBecome, "the deploy identity is the pipeline's own identity in the pool %s, so there is no account to become", m[2])
-		if strings.Contains(m[3], "attribute.run_id/") {
+		// Direct federation: the deploy identity is the pipeline's own identity in a pool.
+		switch tail := m[4]; {
+		case tail == "*":
+			r.fail(PartBecome, "Name the run or one repository in the member.",
+				"a grant goes to every identity of the pool %s", m[3])
+			r.warn(PartOneRun, "Name the run in the member (attribute.run_id/{run_id}).", "a grant goes to the whole pool, not to a run")
+		case strings.HasPrefix(tail, "attribute.run_id/"):
 			r.ok(PartOneRun, "a grant names the run: another run of the same repository holds nothing, even while the grant is live")
-		} else {
+		default:
 			r.warn(PartOneRun, "Name the run in the member (attribute.run_id/{run_id}).",
-				"a grant goes to %s, which more than one run can be", m[3])
+				"a grant goes to %s, which more than one run can be", tail)
 		}
+		gcpProviders(ctx, api, r, m[2], m[3])
 		return nil
 	}
 	email, isAccount := strings.CutPrefix(s.Member, "serviceAccount:")
@@ -232,16 +251,23 @@ func gcpBecome(ctx context.Context, api *GCPReader, r *Report, policy gcpPolicy,
 	}
 
 	pipelines := 0
+	pools := map[string]string{} // pool resource name to its id
 	for _, b := range own.Bindings {
 		for _, m := range b.Members {
 			pool := gcpPool.FindStringSubmatch(m)
 			switch {
-			case b.Role == "roles/iam.workloadIdentityUser" && pool != nil && pool[3] == "*":
+			case b.Role == "roles/iam.workloadIdentityUser" && pool != nil && pool[4] == "*":
 				r.fail(PartBecome, "Name one repository in the member (attribute.repository/<owner>/<name>).",
-					"every identity of the pool %s can become the deploy identity", pool[2])
+					"every identity of the pool %s can become the deploy identity", pool[3])
+			case b.Role == "roles/iam.workloadIdentityUser" && pool != nil && (gcpOneRepo.MatchString(pool[4]) || strings.HasPrefix(pool[4], "subject/")):
+				pipelines++
+				pools[pool[2]] = pool[3]
+				r.ok(PartBecome, "pipelines of the pool %s with %s can become the deploy identity", pool[3], pool[4])
 			case b.Role == "roles/iam.workloadIdentityUser" && pool != nil:
 				pipelines++
-				r.ok(PartBecome, "pipelines of the pool %s with %s can become the deploy identity", pool[2], pool[3])
+				pools[pool[2]] = pool[3]
+				r.warn(PartBecome, "Name one repository in the member (attribute.repository/<owner>/<name>).",
+					"pipelines of the pool %s with %s can become the deploy identity, which is wider than one repository", pool[3], pool[4])
 			case m == s.Grantor && s.Grantor != "":
 				r.fail(PartGrantor, "Remove the binding from the service account.",
 					"the grantor holds %s on the deploy identity: it could use what it grants", b.Role)
@@ -270,27 +296,92 @@ func gcpBecome(ctx context.Context, api *GCPReader, r *Report, policy gcpPolicy,
 
 	// Roles on the project reach every service account in it.
 	if strings.HasSuffix(email, "@"+s.Project+".iam.gserviceaccount.com") {
-		var reach []string
+		var acts, edits []string
 		for _, b := range policy.Bindings {
-			if actsAs[b.Role] == "" || b.Role == "roles/owner" || b.Role == "roles/editor" {
-				continue // owners and editors are the people who set the ceiling
+			if actsAs[b.Role] == "" || b.Role == "roles/owner" {
+				continue // owners are the people who set the ceiling
 			}
 			for _, m := range b.Members {
-				if m != s.Grantor {
-					reach = append(reach, fmt.Sprintf("%s (%s)", m, b.Role))
+				switch {
+				case m == s.Grantor:
+					// reported with the grantor
+				case m == s.Member:
+					// the deploy identity's own roles are reported as standing roles
+				case b.Role == "roles/editor":
+					edits = append(edits, m)
+				default:
+					acts = append(acts, fmt.Sprintf("%s (%s)", m, b.Role))
 				}
 			}
 		}
-		if len(reach) > 0 {
-			r.warn(PartBecome, "Bind these roles on single service accounts, not on the project.",
-				"these members can act as every service account of the project, the deploy identity included: %s", list(reach))
+		if len(acts) > 0 {
+			r.fail(PartBecome, "Bind these roles on single service accounts, never on the project.",
+				"these members can act as every service account of the project, the deploy identity included, without the pipeline: %s", list(acts))
+		}
+		if len(edits) > 0 {
+			r.warn(PartBecome, "Give people narrower roles than Editor in a project that holds a deploy identity.",
+				"Editors of the project can run workloads as its service accounts, the deploy identity included: %s", list(edits))
 		}
 	} else {
 		r.NotSeen = append(r.NotSeen, "The IAM policy of the project the deploy identity lives in: members with service account roles there can become it.")
 	}
+	ids := make([]string, 0, len(pools))
+	for pool := range pools {
+		ids = append(ids, pool)
+	}
+	sort.Strings(ids)
+	for _, pool := range ids {
+		gcpProviders(ctx, api, r, pool, pools[pool])
+	}
 	r.warn(PartOneRun, "Use direct workload identity federation with the run id in the member where the services allow it.",
 		"a grant to a service account is held by every run that can become the account while the grant is live")
 	return nil
+}
+
+// gcpProviders: which tokens a workload identity pool admits. A member names an attribute, and
+// the pool's providers decide where that attribute comes from and which tokens get in at all.
+// A failed read is reported as not judged. It is not a reason to drop the rest of the report.
+func gcpProviders(ctx context.Context, api *GCPReader, r *Report, pool, id string) {
+	var list struct {
+		Providers []struct {
+			Name      string            `json:"name"`
+			State     string            `json:"state"`
+			Disabled  bool              `json:"disabled"`
+			Mapping   map[string]string `json:"attributeMapping"`
+			Condition string            `json:"attributeCondition"`
+			OIDC      *struct {
+				Issuer string `json:"issuerUri"`
+			} `json:"oidc"`
+		} `json:"workloadIdentityPoolProviders"`
+	}
+	if err := api.call(ctx, http.MethodGet, api.IAMBase+pool+"/providers?pageSize=100", nil, &list); err != nil {
+		r.unknown(PartBecome, "the providers of the pool %s could not be read (%v), so which tokens the pool admits was not judged", id, err)
+		return
+	}
+	active := 0
+	for _, p := range list.Providers {
+		if p.Disabled || (p.State != "" && p.State != "ACTIVE") {
+			continue
+		}
+		active++
+		name := p.Name[strings.LastIndex(p.Name, "/")+1:]
+		issuer := "an issuer that is not OpenID Connect"
+		if p.OIDC != nil {
+			issuer = p.OIDC.Issuer
+		}
+		if strings.TrimSpace(p.Condition) == "" {
+			r.fail(PartBecome, "Give the provider an attribute condition that names the repository, as deploy/gcp-cloud-run does.",
+				"the provider %s of the pool %s admits every token of %s: it has no attribute condition, so the issuer's other customers get an identity in the pool", name, id, issuer)
+		} else {
+			r.ok(PartBecome, "the provider %s of the pool %s admits tokens of %s under the condition: %s", name, id, issuer, p.Condition)
+		}
+		if from, mapped := p.Mapping["attribute.repository"]; mapped && from != "assertion.repository" {
+			r.unknown(PartBecome, "the provider %s takes attribute.repository from %s, not from the token's repository claim, which was not judged", name, from)
+		}
+	}
+	if active == 0 {
+		r.warn(PartBecome, "Add a provider for the pipeline's issuer.", "the pool %s has no active provider, so no pipeline gets an identity in it", id)
+	}
 }
 
 // gcpGrantor: what the grantor can do in the project.

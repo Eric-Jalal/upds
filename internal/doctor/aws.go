@@ -10,6 +10,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+
+	"github.com/Eric-Jalal/upds/internal/grant"
 )
 
 // IAMReader is the part of the IAM client the doctor uses. Every call is a read.
@@ -172,18 +174,40 @@ func managedPolicy(ctx context.Context, api IAMReader, arn string) (*document, e
 	return doc, nil
 }
 
-// awsEmpty: the role holds nothing of its own, and what a grant wrote ends by itself.
+// awsEmpty: the role holds nothing of its own, and what a grant wrote ends by itself. A grant
+// is known by its shape, whatever its name: everything it gives ends at a time.
 func awsEmpty(r *Report, role *awsRole, grants *regexp.Regexp, now time.Time) {
-	var own, granted []string
+	names := make([]string, 0, len(role.inline))
 	for name := range role.inline {
-		if grants.MatchString(name) {
-			granted = append(granted, name)
-		} else {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var own []string
+	written := 0
+	for _, name := range names {
+		end, unending, gives := grantEnd(role.inline[name])
+		switch {
+		case !gives && !grants.MatchString(name):
+			// A policy that only denies gives the role nothing.
+		case gives && len(unending) == 0 && end.After(now.Add(grant.MaxTTL)):
+			written++
+			r.fail(PartEnds, "Remove the policy. What a run needs comes from its grant.",
+				"the inline policy %s gives rights until %s. No grant upds writes lasts longer than %s, so this is a standing right with a date on it",
+				name, end.UTC().Format(time.RFC3339), grant.MaxTTL)
+		case gives && len(unending) == 0 && end.After(now):
+			written++
+			r.ok(PartEnds, "a grant is live until %s (inline policy %s), and AWS ends it then", end.UTC().Format(time.RFC3339), name)
+		case gives && len(unending) == 0:
+			written++
+			r.ok(PartEnds, "the grant in inline policy %s ended at %s and allows nothing now", name, end.UTC().Format(time.RFC3339))
+		case grants.MatchString(name):
+			written++
+			r.fail(PartEnds, "Remove the policy. A grant upds writes ends at a time in every statement.",
+				"the inline policy %s has statements with no end (%s), so it is a standing right under a grant's name", name, list(unending))
+		default:
 			own = append(own, name)
 		}
 	}
-	sort.Strings(own)
-	sort.Strings(granted)
 	switch {
 	case len(role.attached) == 0 && len(own) == 0:
 		r.ok(PartEmpty, "the role has no managed policy and no inline policy of its own")
@@ -198,31 +222,22 @@ func awsEmpty(r *Report, role *awsRole, grants *regexp.Regexp, now time.Time) {
 		r.fail(PartEmpty, "Remove them. What a run needs comes from its grant.",
 			"the role holds standing policies (%s)", strings.Join(what, ". "))
 	}
-	if len(granted) == 0 {
+	if written == 0 {
 		r.ok(PartEnds, "no grant is written on the role now")
-	}
-	for _, name := range granted {
-		end, open := grantEnd(role.inline[name])
-		switch {
-		case len(open) > 0:
-			r.fail(PartEnds, "Remove the policy. A grant upds writes ends at a time in every statement.",
-				"the inline policy %s has statements with no end (%s), so it is a standing right under a grant's name", name, list(open))
-		case end.After(now):
-			r.ok(PartEnds, "a grant is live until %s (inline policy %s), and AWS ends it then", end.UTC().Format(time.RFC3339), name)
-		default:
-			r.ok(PartEnds, "the grant in inline policy %s ended at %s and allows nothing now", name, end.UTC().Format(time.RFC3339))
-		}
 	}
 }
 
-// grantEnd returns when the last statement of a grant ends, and the statements that never end.
-func grantEnd(doc *document) (end time.Time, open []string) {
+// grantEnd returns when the last statement of a policy ends, the statements that never end, and
+// whether the policy gives anything at all.
+func grantEnd(doc *document) (end time.Time, unending []string, gives bool) {
 	for i, s := range doc.Statement {
-		if strings.EqualFold(s.Effect, "Deny") {
+		if !strings.EqualFold(s.Effect, "Allow") {
 			continue // a deny gives nothing
 		}
+		gives = true
 		var t time.Time
-		var err error = fmt.Errorf("no end")
+		err := fmt.Errorf("no end")
+		// The end has to be the statement's only condition on time, as upds writes it.
 		if v := s.condition("aws:CurrentTime", "DateLessThan", "DateLessThanEquals"); len(v) == 1 {
 			t, err = time.Parse(time.RFC3339, v[0])
 		}
@@ -231,14 +246,14 @@ func grantEnd(doc *document) (end time.Time, open []string) {
 			if name == "" {
 				name = fmt.Sprintf("statement %d", i+1)
 			}
-			open = append(open, name)
+			unending = append(unending, name)
 			continue
 		}
 		if t.After(end) {
 			end = t
 		}
 	}
-	return end, open
+	return end, unending, gives
 }
 
 var oidcProvider = regexp.MustCompile(`:oidc-provider/(.+)$`)
@@ -352,8 +367,6 @@ func awsCeiling(ctx context.Context, api IAMReader, r *Report, role *awsRole) er
 		return err
 	}
 	docs := []*document{doc}
-	base := role.arn[:strings.LastIndex(role.arn, ":")] // arn:aws:iam::123456789012
-	anyRole := base + ":role/upds-doctor-probe"
 	sound := true
 
 	if decide(docs, "upds-doctor:AnyAction", "*") != no {
@@ -382,46 +395,70 @@ func awsCeiling(ctx context.Context, api IAMReader, r *Report, role *awsRole) er
 			"under the boundary a grant could let the role change itself or lift its own ceiling (%s)", list(self))
 	}
 
-	// What the role creates must be under the ceiling too, and what is not under it must be
-	// left alone.
+	// What the role makes or changes must be under the ceiling too. AWS tells a policy which
+	// boundary a role or user carries for these actions, so a denial can be tied to it. Each
+	// place the boundary allows one of them has to be closed that way, or outright.
 	var escapes []string
-	for _, action := range []string{"iam:CreateRole", "iam:CreateUser", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:PutUserPolicy", "iam:AttachUserPolicy"} {
-		for _, target := range reach(docs, action, anyRole, "upds-doctor-probe") {
-			if target == role.arn || decide(docs, action, target) == no || onlyUnder(docs, action, target, role.boundaryARN) {
-				continue
-			}
+	for _, action := range []string{
+		"iam:CreateRole", "iam:CreateUser", "iam:PutRolePermissionsBoundary", "iam:PutUserPermissionsBoundary",
+		"iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:PutUserPolicy", "iam:AttachUserPolicy",
+	} {
+		if len(besides(open(docs, action, role.boundaryARN), role.arn)) > 0 {
 			escapes = append(escapes, action)
-			break
+		}
+	}
+	// Taking a boundary off is tied to nothing: a role under the ceiling is exactly the one
+	// that must keep it.
+	for _, action := range []string{"iam:DeleteRolePermissionsBoundary", "iam:DeleteUserPermissionsBoundary"} {
+		if len(besides(open(docs, action, ""), role.arn)) > 0 {
+			escapes = append(escapes, action)
 		}
 	}
 	if len(escapes) > 0 {
 		sound = false
-		r.fail(PartCeiling, "Deny these unless iam:PermissionsBoundary is the boundary, as deploy/aws-target does.",
-			"under the boundary a grant could let the role make or change roles and users that carry no ceiling, and step into them (%s)", list(escapes))
+		r.fail(PartCeiling, "Deny these unless iam:PermissionsBoundary is the boundary, and deny taking a boundary off, as deploy/aws-target does.",
+			"under the boundary a grant could let the role make or change roles and users that carry no ceiling, or take the ceiling off one, and step into it (%s)", list(escapes))
 	}
 
-	// Passing a role to a service cannot be tied to a boundary, so it has to be tied to names.
-	var passes []string
-	everyRole := false
-	for _, p := range patternsFor(docs, "iam:PassRole") {
-		passes = append(passes, p)
-		if p == "*" || strings.HasSuffix(p, ":role/*") || strings.HasPrefix(p, "everything but") {
-			everyRole = true
+	// AWS cannot tie these to a boundary at all, so they have to be tied to names: on every
+	// role, user, group or policy they are a way out, on a path the stack owns they are not.
+	var anywhere, named []string
+	for _, action := range []string{
+		"iam:PassRole", "sts:AssumeRole", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
+		"iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:PutGroupPolicy", "iam:AttachGroupPolicy", "iam:AddUserToGroup",
+	} {
+		for _, pattern := range open(docs, action, "") {
+			if wide(pattern) {
+				anywhere = append(anywhere, action+" on "+pattern)
+			} else {
+				named = append(named, action+" on "+pattern)
+			}
 		}
 	}
-	switch {
-	case everyRole && decide(docs, "iam:PassRole", anyRole) != no:
+	if len(anywhere) > 0 {
 		sound = false
-		r.fail(PartCeiling, "Allow iam:PassRole only on the roles the stack owns, by path.",
-			"under the boundary a grant could let the role pass any role of the account to a service and act as it (iam:PassRole on %s)", list(passes))
-	case len(passes) > 0:
-		r.warn(PartCeiling, "Check that these patterns cover only roles the stack owns.",
-			"under the boundary the role may pass roles to services: %s", list(passes))
+		r.fail(PartCeiling, "Allow these only on what the stack owns, by path.",
+			"under the boundary a grant could let the role act as, or rewrite, what the stack does not own: no ceiling can limit %s", list(anywhere))
+	}
+	if len(named) > 0 {
+		r.warn(PartCeiling, "Check that these patterns cover only what the stack owns.",
+			"under the boundary the role may use actions that no ceiling limits, on named resources: %s", list(named))
 	}
 	if sound {
 		r.ok(PartCeiling, "the role is under the boundary %s: a grant cannot let it change itself, lift the ceiling, or make or change what is not under it", role.boundaryARN)
 	}
 	return nil
+}
+
+// besides returns the patterns other than the one that is exactly this resource.
+func besides(patterns []string, self string) []string {
+	var out []string
+	for _, p := range patterns {
+		if p != self {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // awsGrantor: what the grantor can do to the deploy role, to the ceiling and to itself.
@@ -437,8 +474,6 @@ func awsGrantor(ctx context.Context, api IAMReader, r *Report, role, grantor *aw
 		}
 		docs = append(docs, d)
 	}
-	base := role.arn[:strings.LastIndex(role.arn, ":")]
-
 	var lacks, unsure []string
 	for _, action := range []string{"iam:GetRolePolicy", "iam:PutRolePolicy", "iam:DeleteRolePolicy"} {
 		switch decide(docs, action, role.arn) {
@@ -482,12 +517,9 @@ func awsGrantor(ctx context.Context, api IAMReader, r *Report, role, grantor *aw
 			"the grantor %s can do more than write a grant: %s", grantor.arn, list(can))
 	}
 	// Every place the grantor's policies let a policy be written, other than the deploy role.
-	for _, target := range reach(docs, "iam:PutRolePolicy", base+":role/upds-doctor-probe", "upds-doctor-probe") {
-		if target != role.arn && target != grantor.arn && decide(docs, "iam:PutRolePolicy", target) != no {
-			r.warn(PartGrantor, "Name the deploy role as the only resource of the grantor's policy.",
-				"the grantor can write policies onto roles other than the deploy role")
-			break
-		}
+	if len(besides(open(docs, "iam:PutRolePolicy", ""), role.arn)) > 0 {
+		r.warn(PartGrantor, "Name the deploy role as the only resource of the grantor's policy.",
+			"the grantor can write policies onto roles other than the deploy role")
 	}
 	if len(unsure) > 0 {
 		r.unknown(PartGrantor, "whether the grantor holds %s depends on a condition in its policies, which was not evaluated", list(unsure))

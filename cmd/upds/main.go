@@ -44,6 +44,7 @@ const (
 	exitUsage      = 2
 	exitIncomplete = 3 // --fail-closed and a resource has no declaration
 	exitRisky      = 4 // --fail-on-risk and a risky permission is needed
+	exitBroken     = 5 // doctor: the setup breaks a rule
 )
 
 var commands = map[string]func(args []string, stdout io.Writer) error{

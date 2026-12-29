@@ -1,26 +1,43 @@
 package doctor
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
-// strs is a JSON value that IAM writes as one string or as a list of strings.
+// strs is a JSON value that IAM writes as one value or as a list of values. In a condition a
+// value may also be a boolean or a number ("aws:SecureTransport": true), kept here as its text.
 type strs []string
 
 func (s *strs) UnmarshalJSON(b []byte) error {
-	var one string
-	if err := json.Unmarshal(b, &one); err == nil {
-		*s = strs{one}
-		return nil
-	}
-	var many []string
-	if err := json.Unmarshal(b, &many); err != nil {
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
 		return err
 	}
-	*s = many
+	items, isList := v.([]any)
+	if !isList {
+		items = []any{v}
+	}
+	out := make(strs, 0, len(items))
+	for _, item := range items {
+		switch x := item.(type) {
+		case string:
+			out = append(out, x)
+		case bool:
+			out = append(out, strconv.FormatBool(x))
+		case json.Number:
+			out = append(out, x.String())
+		default:
+			return fmt.Errorf("a value that is neither text, a number nor true or false: %s", string(b))
+		}
+	}
+	*s = out
 	return nil
 }
 
@@ -193,96 +210,134 @@ func decide(docs []*document, action, resource string) verdict {
 	return no
 }
 
-// onlyUnder reports whether the documents deny the action on the resource unless the role or
-// user it touches carries the boundary: a Deny whose one condition is that iam:PermissionsBoundary
-// is not that policy.
-func onlyUnder(docs []*document, action, resource, boundary string) bool {
-	for _, d := range docs {
-		for _, s := range d.Statement {
-			if !strings.EqualFold(s.Effect, "Deny") || !s.covers(action, resource) || len(s.Condition) != 1 {
-				continue
-			}
-			for op, keys := range s.Condition {
-				switch strings.ToLower(op) {
-				case "stringnotequals", "arnnotequals", "stringnotlike", "arnnotlike":
-				default:
-					continue
-				}
-				if len(keys) != 1 {
-					continue
-				}
-				for key, values := range keys {
-					if strings.EqualFold(key, "iam:PermissionsBoundary") && len(values) == 1 && values[0] == boundary {
-						return true
-					}
-				}
+// tiedTo reports whether the statement's one condition is that the role or user it touches
+// does not carry the boundary: the way a denial is tied to a ceiling.
+func (s statement) tiedTo(boundary string) bool {
+	if len(s.Condition) != 1 {
+		return false
+	}
+	for op, keys := range s.Condition {
+		switch strings.ToLower(op) {
+		case "stringnotequals", "arnnotequals", "stringnotlike", "arnnotlike":
+		default:
+			return false
+		}
+		if len(keys) != 1 {
+			return false
+		}
+		for key, values := range keys {
+			if strings.EqualFold(key, "iam:PermissionsBoundary") && len(values) == 1 && values[0] == boundary {
+				return true
 			}
 		}
 	}
 	return false
 }
 
-// reach returns one made-up resource for every resource pattern under which the documents
-// allow the action, so that the doctor can ask about each place the action could land. A
-// pattern's wildcards are filled with the filler.
-func reach(docs []*document, action, anything, filler string) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(r string) {
-		if !seen[r] {
-			seen[r] = true
-			out = append(out, r)
-		}
+// speaksOf reports whether the statement's Action or NotAction covers the action.
+func (s statement) speaksOf(action string) bool {
+	if len(s.Action) > 0 {
+		return anyLike(s.Action, action, true)
 	}
+	return len(s.NotAction) > 0 && !anyLike(s.NotAction, action, true)
+}
+
+// within reports whether every name the inner pattern can stand for is also covered by the
+// outer pattern. It errs towards "no": a star of the inner pattern is only ever covered by a
+// star of the outer one, since it may stand for anything.
+func within(inner, outer string) bool {
+	var match func(o, i int) bool
+	match = func(o, i int) bool {
+		for o < len(outer) {
+			switch outer[o] {
+			case '*':
+				for k := i; k <= len(inner); k++ {
+					if match(o+1, k) {
+						return true
+					}
+				}
+				return false
+			case '?':
+				if i >= len(inner) || inner[i] == '*' {
+					return false
+				}
+			default:
+				if i >= len(inner) || inner[i] != outer[o] {
+					return false
+				}
+			}
+			o++
+			i++
+		}
+		return i == len(inner)
+	}
+	return match(0, 0)
+}
+
+// anyResource is how a statement with NotResource is counted: it may reach anything.
+const anyResource = "*"
+
+// open returns the resource patterns under which the documents allow the action and which no
+// denial closes as a whole. A denial closes a pattern when it speaks of the action, has no
+// condition, and one of its resource patterns holds the whole pattern. With a boundary, a
+// denial tied to that boundary closes a pattern too: what is left then lies under the ceiling.
+//
+// Judging pattern against pattern is what keeps a narrow denial from hiding a wide permission:
+// a denial on role/upds* does not close a permission on every role.
+func open(docs []*document, action, boundary string) []string {
+	var allowed []string
+	seen := map[string]bool{}
 	for _, d := range docs {
 		for _, s := range d.Statement {
-			if !strings.EqualFold(s.Effect, "Allow") {
+			if !strings.EqualFold(s.Effect, "Allow") || !s.speaksOf(action) {
 				continue
 			}
-			if len(s.Action) > 0 && !anyLike(s.Action, action, true) {
-				continue
-			}
-			if len(s.Action) == 0 && (len(s.NotAction) == 0 || anyLike(s.NotAction, action, true)) {
-				continue
-			}
+			patterns := []string(s.Resource)
 			if len(s.NotResource) > 0 {
-				add(anything)
-				continue
+				patterns = []string{anyResource}
 			}
-			for _, r := range s.Resource {
-				if r == "*" {
-					add(anything)
+			for _, p := range patterns {
+				if !seen[p] {
+					seen[p] = true
+					allowed = append(allowed, p)
+				}
+			}
+		}
+	}
+	var out []string
+	for _, p := range allowed {
+		closed := false
+		for _, d := range docs {
+			for _, s := range d.Statement {
+				if !strings.EqualFold(s.Effect, "Deny") || !s.speaksOf(action) || len(s.NotResource) > 0 {
 					continue
 				}
-				add(strings.NewReplacer("*", filler, "?", "x").Replace(r))
+				if len(s.Condition) > 0 && (boundary == "" || !s.tiedTo(boundary)) {
+					continue
+				}
+				for _, deny := range s.Resource {
+					if within(p, deny) {
+						closed = true
+					}
+				}
 			}
+		}
+		if !closed {
+			out = append(out, p)
 		}
 	}
 	return out
 }
 
-// patternsFor returns the resource patterns under which the documents allow the action.
-func patternsFor(docs []*document, action string) []string {
-	var out []string
-	for _, d := range docs {
-		for _, s := range d.Statement {
-			if !strings.EqualFold(s.Effect, "Allow") {
-				continue
-			}
-			if len(s.Action) > 0 && !anyLike(s.Action, action, true) {
-				continue
-			}
-			if len(s.Action) == 0 && (len(s.NotAction) == 0 || anyLike(s.NotAction, action, true)) {
-				continue
-			}
-			if len(s.NotResource) > 0 {
-				out = append(out, "everything but "+strings.Join(s.NotResource, ", "))
-				continue
-			}
-			out = append(out, s.Resource...)
-		}
+// wide reports whether a resource pattern stands for every resource, or for every resource of
+// one kind (every role, every user), and so cannot be "what a stack owns".
+func wide(pattern string) bool {
+	if pattern == anyResource {
+		return true
 	}
-	return out
+	name := pattern[strings.LastIndex(pattern, ":")+1:]
+	_, rest, typed := strings.Cut(name, "/")
+	return name == "*" || (typed && rest == "*")
 }
 
 // principals returns who a trust statement names, by kind: AWS, Federated, Service. A statement
