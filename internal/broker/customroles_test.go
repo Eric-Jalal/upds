@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Eric-Jalal/upds/internal/grant"
 )
 
 // planWith makes a plan document that creates one resource of each given type.
@@ -36,7 +38,7 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	// A GKE hub fleet needs gkehub.fleet.create, which Google's table marks as not supported.
 	_, _, err := f.svc.Create(ctx, f.token(nil), planWith(t, "google_gke_hub_fleet", "google_pubsub_topic"))
 	if status(err) != 422 || !strings.Contains(err.Error(), "cannot be held by a custom role") || !strings.Contains(err.Error(), "gkehub.fleet.create") ||
-		!strings.Contains(err.Error(), "Google's table, read 2026-12-29") {
+		!strings.Contains(err.Error(), "Google's table, read "+grant.GCPSupportRead()) {
 		t.Fatalf("a plan with a permission a custom role cannot hold: %v", err)
 	}
 	if len(f.notes) != 0 {
@@ -55,7 +57,7 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	for _, want := range []string{"not in Google's list of permissions", "Google's list was read on 2026-12-29", "Google refuses the whole grant after the approval", "<code>run.domainmappings.create</code>"} {
+	for _, want := range []string{"not in Google's list of permissions", "Google's list was read on " + grant.GCPSupportRead(), "Google refuses the whole grant after the approval", "<code>run.domainmappings.create</code>"} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("the page does not say %q", want)
 		}
@@ -67,6 +69,11 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	pool, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "3", "actor": "carol"}), planWith(t, "google_iam_workload_identity_pool"))
 	if err != nil || !slices.Contains(pool.Permissions, "iam.googleapis.com/workloadIdentityPools.create") || len(pool.Unlisted) != 0 {
 		t.Fatalf("a workload identity pool: %v, permissions %v, unlisted %v", err, pool.Permissions, pool.Unlisted)
+	}
+	// A pool lets identities from outside in. It is a risky change under Google's name for it
+	// as under the common one, and needs the two approvals a risky change needs here.
+	if pool.Risky == 0 || pool.Needed != 2 {
+		t.Errorf("a workload identity pool: %d risky permission(s), %d approval(s) needed", pool.Risky, pool.Needed)
 	}
 	for _, name := range []string{"bob", "alice"} {
 		if pool.Status == StatusPending {
@@ -84,6 +91,13 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	org, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "4"}), planWith(t, "google_project_organization_policy", "google_pubsub_topic"))
 	if err != nil || org.Status != StatusPending {
 		t.Errorf("a plan with a permission above the project: %v", err)
+	}
+
+	// A workforce pool belongs to an organization. Its permissions are not what a project's
+	// grant can give: the request is made, and they are among what is left out and reported.
+	force, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "5"}), planWith(t, "google_iam_workforce_pool", "google_pubsub_topic"))
+	if err != nil || force.Status != StatusPending || !slices.Contains(force.Permissions, "iam.googleapis.com/workforcePools.create") {
+		t.Errorf("a plan with a workforce pool: %v", err)
 	}
 
 	// A ceiling's pattern for the service speaks of these permissions too.

@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -59,9 +60,20 @@ func usage() {
 func runGCPCustomRoles(args []string) error {
 	fs := flag.NewFlagSet("gcp-custom-roles", flag.ExitOnError)
 	from := fs.String("from", "", "read the page from this file, not from Google")
-	read := fs.String("read", time.Now().UTC().Format("2006-01-02"), "the day the page was read")
+	read := fs.String("read", "", "the day the page was read (default: today, for a page read from Google now)")
 	out := fs.String("out", "internal/grant/gcp-custom-role-support.txt", "the file to write")
 	_ = fs.Parse(args)
+	switch {
+	case *read == "" && *from != "":
+		// The day goes into every refusal and onto the approval page. A page from a file was
+		// read some other day than today, and only whoever saved it knows which.
+		return errors.New("gcp-custom-roles: with -from, give -read: the day that page was read")
+	case *read == "":
+		*read = time.Now().UTC().Format("2006-01-02")
+	}
+	if _, err := time.Parse("2006-01-02", *read); err != nil {
+		return fmt.Errorf("gcp-custom-roles: -read %q is no day such as 2026-12-29", *read)
+	}
 	var table map[string]string
 	var err error
 	if *from != "" {

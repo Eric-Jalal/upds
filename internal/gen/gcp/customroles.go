@@ -15,6 +15,9 @@ const CustomRoleSupportURL = "https://cloud.google.com/iam/docs/custom-roles-per
 // One row of the table: the permission's name, then its level.
 var customRoleRow = regexp.MustCompile(`<td[^>]*>\s*<code[^>]*>([^<]+)</code>\s*</td>\s*<td[^>]*>\s*<code[^>]*>(SUPPORTED|TESTING|NOT_SUPPORTED)</code>\s*</td>`)
 
+// The first cell of a row of the table, however the rest of the row is written.
+var customRoleCell = regexp.MustCompile(`<td class="column1-class">`)
+
 // A permission's name as Google writes it: service.resource.verb, or for some services the
 // service's address and a slash before the resource (iam.googleapis.com/workloadIdentityPools.create).
 var listedPermission = regexp.MustCompile(`^([a-z0-9.-]+\.[a-z]{2,}/)?[A-Za-z][A-Za-z0-9]*(\.[A-Za-z0-9_]+)+$`)
@@ -32,8 +35,9 @@ func FetchCustomRoleSupport() (map[string]string, error) {
 // NOT_SUPPORTED. A page with far fewer rows than the table has is taken for a changed layout.
 func ParseCustomRoleSupport(page string) (map[string]string, error) {
 	table := map[string]string{}
-	for _, m := range customRoleRow.FindAllStringSubmatch(page, -1) {
-		name := strings.TrimSpace(strings.ReplaceAll(m[1], "​", ""))
+	matched := customRoleRow.FindAllStringSubmatch(page, -1)
+	for _, m := range matched {
+		name := strings.TrimSpace(strings.ReplaceAll(m[1], "\u200b", ""))
 		if !listedPermission.MatchString(name) {
 			return nil, fmt.Errorf("the table has a row that is no permission's name: %q", name)
 		}
@@ -44,6 +48,12 @@ func ParseCustomRoleSupport(page string) (map[string]string, error) {
 	}
 	if len(table) < 10000 {
 		return nil, fmt.Errorf("the page lists only %d permissions: has its layout changed?", len(table))
+	}
+	// Every row of the table has to have been read. A row that is written another way than
+	// this reader knows would otherwise drop out without a word, and a permission that a custom
+	// role cannot hold would pass for one the table does not have.
+	if rows := len(customRoleCell.FindAllStringIndex(page, -1)); rows != len(matched) {
+		return nil, fmt.Errorf("the table has %d rows and %d were read: has the way a row is written changed?", rows, len(matched))
 	}
 	return table, nil
 }

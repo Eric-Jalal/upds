@@ -22,6 +22,7 @@ const (
 // permIndex maps Google API methods to IAM permissions.
 type permIndex struct {
 	byMethod map[string][]string // method id -> documented permissions
+	nothing  map[string]bool     // method id -> the reference says it needs no permission
 	valid    map[string]bool     // every permission the platform knows
 	prefix   map[string]string   // method id prefix (sql) -> permission prefix (cloudsql)
 	ref      string              // dataset commit
@@ -48,7 +49,7 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		}
 		raw[name] = b
 	}
-	idx := &permIndex{byMethod: map[string][]string{}, valid: map[string]bool{}, prefix: map[string]string{}, ref: ref}
+	idx := &permIndex{byMethod: map[string][]string{}, nothing: map[string]bool{}, valid: map[string]bool{}, prefix: map[string]string{}, ref: ref}
 
 	var m struct {
 		API map[string]struct {
@@ -67,6 +68,12 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		for id, method := range api.Methods {
 			idPrefix, _, _ := strings.Cut(id, ".")
 			for _, p := range method.Permissions {
+				if needsNothing(p.Name) {
+					// Not a name, and not nothing either: the reference says the method
+					// needs no permission, which is knowledge and not a gap.
+					idx.nothing[id] = true
+					continue
+				}
 				name, ok := documentedName(p.Name)
 				if !ok {
 					continue
@@ -96,6 +103,11 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		idx.valid[p] = true
 	}
 	return idx, nil
+}
+
+// needsNothing reports whether the dataset's entry says that a method needs no permission.
+func needsNothing(name string) bool {
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(name), "."), "No permissions required")
 }
 
 // documentedName turns a permission's name as the dataset writes it into the name Google gives
@@ -156,6 +168,9 @@ var verbRules = map[string][]string{
 func (idx *permIndex) permissions(methodID string) ([]string, string) {
 	if ps := idx.byMethod[methodID]; len(ps) > 0 {
 		return ps, permDocumented
+	}
+	if idx.nothing[methodID] {
+		return nil, permDocumented // documented as needing none: no name is guessed for it
 	}
 	parts := strings.Split(methodID, ".")
 	if len(parts) < 3 {

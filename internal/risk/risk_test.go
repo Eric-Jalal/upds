@@ -43,3 +43,25 @@ func TestKubernetes(t *testing.T) {
 		}
 	}
 }
+
+// Google writes the permissions of workload identity pools with the service's address before a
+// slash. They are as risky under that name as under the common one.
+func TestGoogleNamesWithAServiceAddressAreClassified(t *testing.T) {
+	for permission, want := range map[string]string{
+		"iam.workloadIdentityPools.create":                        Impersonation,
+		"iam.googleapis.com/workloadIdentityPools.create":         Impersonation,
+		"iam.googleapis.com/workloadIdentityPoolProviders.update": Impersonation,
+		"iam.googleapis.com/workforcePools.setIamPolicy":          PermissionManagement,
+		"iam.googleapis.com/workloadIdentityPools.get":            "",
+		"cloudvolumesgcp-api.netapp.com/volumes.delete":           "",
+	} {
+		if got := Classify("gcp", permission); got != want {
+			t.Errorf("%s: %q, want %q", permission, got, want)
+		}
+	}
+	if GCPCommonName("iam.googleapis.com/workloadIdentityPools.create") != "iam.workloadIdentityPools.create" ||
+		GCPCommonName("cloudvolumesgcp-api.netapp.com/volumes.delete") != "cloudvolumesgcp-api.netapp.com/volumes.delete" ||
+		GCPCommonName("storage.buckets.get") != "storage.buckets.get" {
+		t.Error("the common name of a permission")
+	}
+}

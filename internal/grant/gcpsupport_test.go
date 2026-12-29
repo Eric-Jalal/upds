@@ -29,6 +29,28 @@ func TestGoogleTableOfCustomRoleSupport(t *testing.T) {
 	}
 }
 
+// Every name in Google's table is one the grant code takes: no supported permission is refused
+// for the way it is written.
+func TestEveryListedPermissionIsANameAGrantTakes(t *testing.T) {
+	GCPCustomRoleSupport("x.y.z") // loads the table
+	for name := range gcpSupport.level {
+		if !IsGCPPermission(name) {
+			t.Errorf("Google lists %s, and the grant code takes it for no permission", name)
+		}
+	}
+}
+
+// Workforce pools belong to an organization. Their permissions are left out of a project's grant
+// and reported, like the organization's own.
+func TestWorkforcePoolsAreAboveTheProject(t *testing.T) {
+	project, other := SplitProjectLevel([]string{"iam.googleapis.com/workforcePools.create", "iam.googleapis.com/workforcePoolProviders.get",
+		"iam.googleapis.com/workloadIdentityPools.create", "storage.buckets.get", "orgpolicy.policy.set"})
+	if !reflect.DeepEqual(project, []string{"iam.googleapis.com/workloadIdentityPools.create", "storage.buckets.get"}) ||
+		!reflect.DeepEqual(other, []string{"iam.googleapis.com/workforcePools.create", "iam.googleapis.com/workforcePoolProviders.get", "orgpolicy.policy.set"}) {
+		t.Errorf("in the project %v, above it %v", project, other)
+	}
+}
+
 // A permission's name may carry a service's address before a slash. Google writes the
 // permissions of workload identity pools that way, and a grant has to be able to name them.
 func TestGooglePermissionNames(t *testing.T) {
@@ -37,7 +59,7 @@ func TestGooglePermissionNames(t *testing.T) {
 			Permissions: []string{permission}, TTL: 30 * time.Minute}.Validate()
 	}
 	for _, good := range []string{"storage.buckets.create", "iam.googleapis.com/workloadIdentityPools.create", "iam.googleapis.com/workforcePools.getIamPolicy",
-		"cloudonefs.isiloncloud.com/clusters.get"} {
+		"cloudonefs.isiloncloud.com/clusters.get", "networkservices.route_views.get"} {
 		if err := request(good); err != nil {
 			t.Errorf("%s: %v", good, err)
 		}

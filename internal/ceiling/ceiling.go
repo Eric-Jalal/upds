@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Eric-Jalal/upds/internal/kube"
+	"github.com/Eric-Jalal/upds/internal/risk"
 )
 
 // Ceiling is the most that may ever be granted in one place. People set it. It is used twice:
@@ -155,12 +156,10 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 		for _, p := range list {
 			pattern := c.fold(platform, p)
 			for _, k := range known {
-				name := c.fold(platform, k)
-				if ok, _ := path.Match(pattern, name); ok {
-					continue patterns
-				}
-				if ok, _ := path.Match(pattern, shortName(platform, name)); ok {
-					continue patterns
+				for _, name := range otherNames(platform, c.fold(platform, k)) {
+					if ok, _ := path.Match(pattern, name); ok {
+						continue patterns
+					}
 				}
 			}
 			out = append(out, p)
@@ -170,21 +169,25 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 	return out
 }
 
-// shortName is a permission's name as a pattern is most likely to mean it. Google writes the
-// permissions of a few services with the service's address before a slash:
-// iam.googleapis.com/workloadIdentityPools.create. A pattern such as iam.* is meant to speak of
-// those too, and * does not reach across a slash. So such a permission is also held against a
-// pattern under the name it would have in the common shape: iam.workloadIdentityPools.create.
-// Either way a deny pattern refuses it, and an allow pattern lets it through.
-func shortName(platform, perm string) string {
-	if platform != "gcp" {
-		return perm
+// otherNames returns the names a permission is held against a pattern under: its own, and on
+// Google Cloud two more for a name that has a slash in it.
+//
+// Google writes the permissions of a few services, and of some partners, with an address before
+// a slash: iam.googleapis.com/workloadIdentityPools.create,
+// cloudvolumesgcp-api.netapp.com/volumes.delete. In a pattern * does not reach across a slash,
+// so "*.delete" or "iam.*" would not speak of them, and a deny pattern that does not speak of a
+// permission lets it through. So such a permission is also held against the patterns with a dot
+// in place of the slash, and one of Google's own services under its common name
+// (iam.workloadIdentityPools.create) too.
+func otherNames(platform, perm string) []string {
+	if platform != "gcp" || !strings.Contains(perm, "/") {
+		return []string{perm}
 	}
-	service, rest, ok := strings.Cut(perm, ".googleapis.com/")
-	if !ok || service == "" || rest == "" || strings.ContainsAny(service, "./") {
-		return perm
+	names := []string{perm, strings.ReplaceAll(perm, "/", ".")}
+	if common := risk.GCPCommonName(perm); common != perm {
+		names = append(names, common)
 	}
-	return service + "." + rest
+	return names
 }
 
 // fold makes names comparable: AWS ignores case in the names of actions.
@@ -209,14 +212,10 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 		return c.outsideKubernetes(perms)
 	}
 	matches := func(patterns []string, perm string) bool {
-		short := shortName(platform, perm)
 		for _, p := range patterns {
 			pattern := c.fold(platform, p)
-			if ok, _ := path.Match(pattern, perm); ok {
-				return true
-			}
-			if short != perm {
-				if ok, _ := path.Match(pattern, short); ok {
+			for _, name := range otherNames(platform, perm) {
+				if ok, _ := path.Match(pattern, name); ok {
 					return true
 				}
 			}

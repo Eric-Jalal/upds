@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -56,9 +55,6 @@ func gcpPermissions(t *testing.T) map[string]bool {
 	return perms
 }
 
-// A permission's name as Google writes it.
-var gcpName = regexp.MustCompile(`^([a-z][a-z0-9-]*(\.[a-z0-9-]+)+/)?[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z0-9_]+)+$`)
-
 // Every permission the Google catalog names has the shape of one, and is in Google's own table
 // of permissions, except the ones written down as known to be missing there. A grant is a custom
 // role that names these permissions, and Google refuses a role that names something else.
@@ -79,7 +75,9 @@ func TestGoogleCatalogNamesRealPermissions(t *testing.T) {
 	}
 	var odd, unlisted, fixed []string
 	for p := range perms {
-		if !gcpName.MatchString(p) {
+		// By the grant code's own rule: a name the catalog holds and a grant refuses would
+		// fail every request that needs it.
+		if !grant.IsGCPPermission(p) {
 			odd = append(odd, p)
 		}
 		if grant.GCPCustomRoleSupport(p) == grant.Unlisted && !known[p] {

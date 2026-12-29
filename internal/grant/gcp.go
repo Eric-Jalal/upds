@@ -56,7 +56,8 @@ var (
 	memberPattern = regexp.MustCompile(`^(serviceAccount:[a-z0-9-]+@[a-z0-9.-]+\.iam\.gserviceaccount\.com|principal://[^\s]+|principalSet://[^\s]+)$`)
 	// service.resource.verb, or for some services the service's address and a slash before the
 	// resource: iam.googleapis.com/workloadIdentityPools.create is such a permission's name.
-	permPattern = regexp.MustCompile(`^([a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+){2,}|[a-z][a-z0-9-]*(\.[a-z0-9-]+)+/[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+)+)$`)
+	// Google's own list has names with an underscore in a part (networkservices.route_views.get).
+	permPattern = regexp.MustCompile(`^([a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9_]+){2,}|[a-z][a-z0-9-]*(\.[a-z0-9-]+)+/[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z0-9_]+)+)$`)
 )
 
 // GCP talks to the IAM and Resource Manager APIs.
@@ -236,12 +237,19 @@ func dropExpired(v any, role string, now time.Time) []any {
 	return kept
 }
 
+// IsGCPPermission reports whether text has the shape of a Google Cloud permission's name, as a
+// grant takes it.
+func IsGCPPermission(text string) bool { return permPattern.MatchString(text) }
+
 // SplitProjectLevel separates permissions a project custom role can hold from those that only
 // apply at organization, folder or billing-account level.
 func SplitProjectLevel(perms []string) (project, other []string) {
 	for _, p := range perms {
+		// Workforce pools belong to an organization, like its folders and policies: a role bound
+		// in a project gives no access to one.
 		if strings.HasPrefix(p, "resourcemanager.organizations.") || strings.HasPrefix(p, "resourcemanager.folders.") ||
-			strings.HasPrefix(p, "billing.") || strings.HasPrefix(p, "orgpolicy.") {
+			strings.HasPrefix(p, "billing.") || strings.HasPrefix(p, "orgpolicy.") ||
+			strings.HasPrefix(p, "iam.googleapis.com/workforcePool") || strings.HasPrefix(p, "iam.workforcePool") {
 			other = append(other, p)
 			continue
 		}

@@ -174,6 +174,15 @@ func TestDocumentedName(t *testing.T) {
 			t.Errorf("%q was taken for a permission: %q", none, got)
 		}
 	}
+	// "No permissions required." is no name, and it is knowledge: such a method is documented
+	// as needing nothing, and no name is made up for it by the naming rule.
+	if !needsNothing("No permissions required.") || needsNothing("CALLBACK") || needsNothing("storage.buckets.get") {
+		t.Error("which entries say that a method needs nothing")
+	}
+	idx := &permIndex{byMethod: map[string][]string{}, nothing: map[string]bool{"storage.things.peek": true}, valid: map[string]bool{"storage.things.peek": true}, prefix: map[string]string{}}
+	if ps, source := idx.permissions("storage.things.peek"); len(ps) != 0 || source != permDocumented {
+		t.Errorf("a method documented as needing nothing: %v, %s", ps, source)
+	}
 }
 
 // Google's role pages give a permission's name in data-text where its id cannot hold it.
@@ -233,6 +242,12 @@ func TestCustomRoleSupportTable(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("the file lacks %q", want)
 		}
+	}
+	// A row written another way than the reader knows is not passed over: the count of rows
+	// and the count of what was read have to agree.
+	odd := `<tr><td class="column1-class"><code translate="no" dir="ltr">gkehub.<wbr>fleet.<wbr>delete</code></td><td class="column2-class"><code>NOT_SUPPORTED</code></td></tr>`
+	if _, err := ParseCustomRoleSupport(page.String() + odd); err == nil || !strings.Contains(err.Error(), "10004 rows and 10003 were read") {
+		t.Errorf("a row the reader cannot read: %v", err)
 	}
 	// A page that has lost most of its rows, or holds something that is no name, is refused.
 	if _, err := ParseCustomRoleSupport(row("storage.buckets.get", "SUPPORTED")); err == nil {

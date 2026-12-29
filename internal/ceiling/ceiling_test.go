@@ -178,8 +178,29 @@ func TestGoogleNamesWithAServiceAddress(t *testing.T) {
 	if got := c.Unmatched("gcp", []string{pool}); !reflect.DeepEqual(got, []string{"iam.workloadIdentityPool.*"}) {
 		t.Errorf("unmatched %v", got)
 	}
+	// A partner's permission, with the partner's address before the slash. A pattern for a verb
+	// speaks of it, and so does one for everything: a deny pattern must not miss it, and an
+	// allow pattern for everything must not refuse it.
+	partner := "cloudvolumesgcp-api.netapp.com/volumes.delete"
+	for name, c := range map[string]struct {
+		ceiling *Ceiling
+		outside bool
+	}{
+		"denied by a pattern for the verb":   {&Ceiling{Deny: []string{"*.delete"}}, true},
+		"denied under its full name":         {&Ceiling{Deny: []string{"cloudvolumesgcp-api.netapp.com/*"}}, true},
+		"allowed by a pattern for all":       {&Ceiling{Allow: []string{"*"}}, false},
+		"not allowed by Google's service's":  {&Ceiling{Allow: []string{"storage.*"}}, true},
+		"not denied by a pattern for others": {&Ceiling{Deny: []string{"*.create"}}, false},
+	} {
+		if got := len(c.ceiling.Outside("gcp", []string{partner})) == 1; got != c.outside {
+			t.Errorf("a partner's permission, %s: outside %v, want %v", name, got, c.outside)
+		}
+	}
 	// On another platform a name is what it is.
-	if shortName("aws", "iam.googleapis.com/x.y") != "iam.googleapis.com/x.y" || shortName("gcp", "cloudonefs.isiloncloud.com/clusters.get") != "cloudonefs.isiloncloud.com/clusters.get" {
-		t.Error("a name was shortened that is not Google's own service")
+	if got := otherNames("aws", "iam.googleapis.com/x.y"); !reflect.DeepEqual(got, []string{"iam.googleapis.com/x.y"}) {
+		t.Errorf("on AWS: %v", got)
+	}
+	if got := otherNames("gcp", "storage.buckets.get"); !reflect.DeepEqual(got, []string{"storage.buckets.get"}) {
+		t.Errorf("a name with no slash: %v", got)
 	}
 }
