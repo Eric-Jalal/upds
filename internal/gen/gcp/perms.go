@@ -121,6 +121,12 @@ func forMethod(methodID, name string) string {
 	return name
 }
 
+// known reports whether a method with no permissions is known to need none, by the reference
+// or by what kind of method it is. Such a method is no gap in what the catalog knows.
+func (idx *permIndex) known(methodID string) bool {
+	return idx.nothing[methodID] || needsNoPermission(methodID)
+}
+
 // needsNothing reports whether the dataset's entry says that a method needs no permission.
 func needsNothing(name string) bool {
 	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(name), "."), "No permissions required")
@@ -192,7 +198,10 @@ func (idx *permIndex) permissions(methodID string) ([]string, string) {
 		return ps, permDocumented
 	}
 	if idx.nothing[methodID] {
-		return nil, permDocumented // documented as needing none: no name is guessed for it
+		// Documented as needing none. No name is made up for it by the naming rule. It is
+		// written as an operation with no permissions, which the format takes only with the
+		// source "none", and it is no gap (see known).
+		return nil, permNone
 	}
 	parts := strings.Split(methodID, ".")
 	if len(parts) < 3 {

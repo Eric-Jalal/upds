@@ -248,7 +248,7 @@ func buildManifest(r *resourceOps, meta resourceMeta, disc *discovery, perms *pe
 			}
 			cov.Methods++
 			cov.MethodsByPerm[source]++
-			if source == permNone && !needsNoPermission(id) {
+			if source == permNone && !perms.known(id) {
 				addGap("no permission known for method", id)
 			}
 			act.Operations = append(act.Operations, &manifest.Operation{

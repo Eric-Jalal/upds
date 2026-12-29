@@ -459,7 +459,9 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 		}
 		// A name the table does not have may be a new permission, or no permission at all.
 		// It is shown to the approver, with what follows if it is none.
-		r.Unlisted = unlisted
+		if r.Unlisted = unlisted; len(unlisted) > 0 {
+			r.UnlistedRead = grant.GCPSupportRead()
+		}
 	}
 	switch {
 	case len(r.Permissions) == 0:

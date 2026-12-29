@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/risk"
 )
@@ -156,7 +157,7 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 		for _, p := range list {
 			pattern := c.fold(platform, p)
 			for _, k := range known {
-				for _, name := range otherNames(platform, c.fold(platform, k), i == 1) {
+				for _, name := range otherNames(platform, c.fold(platform, k), pattern, i == 1) {
 					if ok, _ := path.Match(pattern, name); ok {
 						continue patterns
 					}
@@ -180,23 +181,36 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 // in place of the slash, and one of Google's own services under its common name
 // (iam.workloadIdentityPools.create) too.
 //
-// Google's list has some permissions under both names. A deny pattern that is written with the
-// address (iam.googleapis.com/workloadIdentityPools.*) therefore speaks of the permission under
-// its common name as well. That holds for deny alone: what a ceiling allows is read narrowly,
-// and an allow pattern written with the address allows the names written with it and no others.
-func otherNames(platform, perm string, deny bool) []string {
+// A deny pattern speaks of more: of every name Google's list knows the permission's service
+// under. The list has the BigQuery reservation permissions with the address
+// bigqueryreservation.googleapis.com and as bigquery.reservations.*, and a pattern that denies
+// one spelling denies the other. That goes both ways, with one exception: a pattern whose own
+// address has a wildcard (*.googleapis.com/*) is about the names written with an address, and
+// is not held against the plain ones, or it would deny everything.
+//
+// An allow pattern is read narrowly. Written with an address, it allows the names written with
+// that address and no others. Written for a service, it allows the names of that service's own
+// address, and not those of another address that Google's list pairs with the service.
+func otherNames(platform, perm, pattern string, deny bool) []string {
 	if platform != "gcp" {
 		return []string{perm}
 	}
-	if !strings.Contains(perm, "/") {
-		if service, rest, ok := strings.Cut(perm, "."); deny && ok && service != "" && rest != "" {
-			return []string{perm, service + ".googleapis.com/" + rest}
+	names := []string{perm}
+	if strings.Contains(perm, "/") {
+		names = append(names, strings.ReplaceAll(perm, "/", "."))
+		if common := risk.GCPCommonName(perm); common != perm {
+			names = append(names, common)
 		}
-		return []string{perm}
+		if deny {
+			names = append(names, grant.GCPOtherNames(perm)...)
+		}
+		return names
 	}
-	names := []string{perm, strings.ReplaceAll(perm, "/", ".")}
-	if common := risk.GCPCommonName(perm); common != perm {
-		names = append(names, common)
+	if address, _, ok := strings.Cut(pattern, "/"); deny && ok && !strings.ContainsAny(address, "*?[") {
+		if service, rest, ok := strings.Cut(perm, "."); ok && service != "" && rest != "" {
+			names = append(names, service+".googleapis.com/"+rest)
+		}
+		names = append(names, grant.GCPOtherNames(perm)...)
 	}
 	return names
 }
@@ -225,7 +239,7 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 	matches := func(patterns []string, perm string, deny bool) bool {
 		for _, p := range patterns {
 			pattern := c.fold(platform, p)
-			for _, name := range otherNames(platform, perm, deny) {
+			for _, name := range otherNames(platform, perm, pattern, deny) {
 				if ok, _ := path.Match(pattern, name); ok {
 					return true
 				}

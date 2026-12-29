@@ -630,9 +630,14 @@ Cloud reads it as intended is not verified.
   a slash, such as `iam.googleapis.com/workloadIdentityPools.create`. The rules that are written
   for the common shape hold for them: creating a workload identity pool is a risky change under
   either name, and in a ceiling a pattern for the service (`iam.*`) or for a verb (`*.delete`)
-  speaks of them too. Google's list has some permissions under both names. A deny pattern that
-  is written with the address speaks of the common name as well. An allow pattern that is
-  written with the address is read narrowly: it allows the names written with it and no others.
+  speaks of them too. Google's list has some permissions under both names, and the address is
+  not always the service's name: the BigQuery reservation permissions are written with
+  `bigqueryreservation.googleapis.com` and as `bigquery.reservations.*`. A deny pattern speaks
+  of a permission under every name the list knows its service by, whichever spelling the
+  pattern has. A deny pattern whose own address has a wildcard (`*.googleapis.com/*`) is about
+  the names written with an address, and not about the plain ones. An allow pattern is read
+  narrowly: written with an address, it allows the names written with that address and no
+  others.
 * IAM changes take seconds to a few minutes to apply. `upds request` waits on Google Cloud. On
   AWS it waits 10 seconds.
 * At most `slots` runs per target hold a grant at the same time.

@@ -55,6 +55,30 @@ func usage() {
 	os.Exit(2)
 }
 
+// readDay is the day a page of Google's was read. The day goes into every refusal and onto the
+// approval page, so it has to be the true one. A page fetched now was read today, and no other
+// day is taken for it. A page from a file was read some other day, which only whoever saved it
+// knows: it has to be given, and cannot lie in the future.
+func readDay(from, read string, now time.Time) (string, error) {
+	today := now.Format("2006-01-02")
+	switch {
+	case from == "" && read != "" && read != today:
+		return "", fmt.Errorf("gcp-custom-roles: a page fetched now was read today, %s: -read goes with -from", today)
+	case from == "":
+		return today, nil
+	case read == "":
+		return "", errors.New("gcp-custom-roles: with -from, give -read: the day that page was read")
+	}
+	day, err := time.Parse("2006-01-02", read)
+	if err != nil {
+		return "", fmt.Errorf("gcp-custom-roles: -read %q is no day such as 2026-12-29", read)
+	}
+	if day.After(now) {
+		return "", fmt.Errorf("gcp-custom-roles: -read %s is a day that has not come yet", read)
+	}
+	return read, nil
+}
+
 // runGCPCustomRoles writes Google's table of which permissions a custom role can hold, as the
 // file the grant code carries.
 func runGCPCustomRoles(args []string) error {
@@ -63,19 +87,12 @@ func runGCPCustomRoles(args []string) error {
 	read := fs.String("read", "", "the day the page was read (default: today, for a page read from Google now)")
 	out := fs.String("out", "internal/grant/gcp-custom-role-support.txt", "the file to write")
 	_ = fs.Parse(args)
-	switch {
-	case *read == "" && *from != "":
-		// The day goes into every refusal and onto the approval page. A page from a file was
-		// read some other day than today, and only whoever saved it knows which.
-		return errors.New("gcp-custom-roles: with -from, give -read: the day that page was read")
-	case *read == "":
-		*read = time.Now().UTC().Format("2006-01-02")
+	day, err := readDay(*from, *read, time.Now().UTC())
+	if err != nil {
+		return err
 	}
-	if _, err := time.Parse("2006-01-02", *read); err != nil {
-		return fmt.Errorf("gcp-custom-roles: -read %q is no day such as 2026-12-29", *read)
-	}
+	*read = day
 	var table map[string]string
-	var err error
 	if *from != "" {
 		var page []byte
 		if page, err = os.ReadFile(*from); err == nil {

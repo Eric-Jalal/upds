@@ -210,11 +210,35 @@ func TestGoogleNamesWithAServiceAddress(t *testing.T) {
 	if slips := (&Ceiling{Deny: []string{"iam.googleapis.com/roles.*"}, Allow: []string{"storage.googleapis.com/*"}}).Unmatched("gcp", []string{"iam.roles.create", "storage.buckets.get"}); !reflect.DeepEqual(slips, []string{"storage.googleapis.com/*"}) {
 		t.Errorf("patterns that match nothing: %v", slips)
 	}
+	// Google's list has the BigQuery reservation permissions under an address that is not the
+	// service's name, and under the service's name. A deny pattern for either spelling denies
+	// the other.
+	reservation, plainReservation := "bigqueryreservation.googleapis.com/reservations.setIamPolicy", "bigquery.reservations.create"
+	if out := (&Ceiling{Deny: []string{"bigquery.*"}}).Outside("gcp", []string{reservation, "storage.buckets.get"}); !reflect.DeepEqual(out, []string{reservation}) {
+		t.Errorf("deny bigquery.*, and a reservation permission written with its address: outside %v", out)
+	}
+	if out := (&Ceiling{Deny: []string{"bigqueryreservation.googleapis.com/*"}}).Outside("gcp", []string{plainReservation, "bigquery.datasets.get"}); !reflect.DeepEqual(out, []string{"bigquery.datasets.get", plainReservation}) {
+		// The pattern is for a service's address: it speaks of the plain names of that service,
+		// all of them, since Google's list does not say which belong to the address.
+		t.Errorf("deny the reservation address, and the plain names: outside %v", out)
+	}
+	// An allow pattern is read narrowly: for a service, it allows the names of that service's
+	// own address, and not those of another address that the list pairs with it.
+	if out := (&Ceiling{Allow: []string{"bigquery.*"}}).Outside("gcp", []string{reservation, plainReservation}); !reflect.DeepEqual(out, []string{reservation}) {
+		t.Errorf("allow bigquery.*: outside %v", out)
+	}
+	// A deny pattern whose own address has a wildcard is about the names written with an
+	// address. It is not held against the plain names, or it would deny everything.
+	for _, wide := range []string{"*.googleapis.com/*", "*/*"} {
+		if out := (&Ceiling{Deny: []string{wide}}).Outside("gcp", []string{"storage.buckets.get", "iam.googleapis.com/workloadIdentityPools.get", "pubsub.topics.create"}); !reflect.DeepEqual(out, []string{"iam.googleapis.com/workloadIdentityPools.get"}) {
+			t.Errorf("deny %s: outside %v", wide, out)
+		}
+	}
 	// On another platform a name is what it is.
-	if got := otherNames("aws", "iam.googleapis.com/x.y", true); !reflect.DeepEqual(got, []string{"iam.googleapis.com/x.y"}) {
+	if got := otherNames("aws", "iam.googleapis.com/x.y", "iam.googleapis.com/*", true); !reflect.DeepEqual(got, []string{"iam.googleapis.com/x.y"}) {
 		t.Errorf("on AWS: %v", got)
 	}
-	if got := otherNames("gcp", "storage.buckets.get", false); !reflect.DeepEqual(got, []string{"storage.buckets.get"}) {
+	if got := otherNames("gcp", "storage.buckets.get", "storage.googleapis.com/*", false); !reflect.DeepEqual(got, []string{"storage.buckets.get"}) {
 		t.Errorf("a name with no slash, for an allow pattern: %v", got)
 	}
 }

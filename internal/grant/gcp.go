@@ -23,6 +23,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Eric-Jalal/upds/internal/policy"
 )
 
 // MaxTTL is the longest grant upds makes.
@@ -245,11 +247,7 @@ func IsGCPPermission(text string) bool { return permPattern.MatchString(text) }
 // apply at organization, folder or billing-account level.
 func SplitProjectLevel(perms []string) (project, other []string) {
 	for _, p := range perms {
-		// Workforce pools belong to an organization, like its folders and policies: a role bound
-		// in a project gives no access to one.
-		if strings.HasPrefix(p, "resourcemanager.organizations.") || strings.HasPrefix(p, "resourcemanager.folders.") ||
-			strings.HasPrefix(p, "billing.") || strings.HasPrefix(p, "orgpolicy.") ||
-			strings.HasPrefix(p, "iam.googleapis.com/workforcePool") || strings.HasPrefix(p, "iam.workforcePool") {
+		if policy.AboveGCPProject(p) {
 			other = append(other, p)
 			continue
 		}

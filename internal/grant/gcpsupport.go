@@ -33,10 +33,93 @@ var gcpSupport struct {
 	once  sync.Once
 	level map[string]Support
 	read  string
+	// plain is, for an address Google writes before a slash, the service its permissions
+	// have in their plain names, and addresses the other way round.
+	plain     map[string]string
+	addresses map[string][]string
 }
 
 func loadGCPSupport() {
 	gcpSupport.level, gcpSupport.read = parseGCPSupport(gcpSupportText)
+	names := make([]string, 0, len(gcpSupport.level))
+	for name := range gcpSupport.level {
+		names = append(names, name)
+	}
+	gcpSupport.plain = plainServices(names)
+	gcpSupport.addresses = map[string][]string{}
+	for address, service := range gcpSupport.plain {
+		gcpSupport.addresses[service] = append(gcpSupport.addresses[service], address)
+	}
+	for _, list := range gcpSupport.addresses {
+		sort.Strings(list)
+	}
+}
+
+// plainServices works out, from a list of permissions, which service's plain names stand for
+// the names written with an address. Google's table has the BigQuery reservation permissions as
+// bigqueryreservation.googleapis.com/reservations.create and as bigquery.reservations.create:
+// the address is not the service's name there. For each address, the service is the one under
+// which most of the address's names are in the list a second time, if that is more than half
+// of them and no other service has as many. An address with no such service has none.
+func plainServices(names []string) map[string]string {
+	listed := make(map[string]bool, len(names))
+	rests := map[string][]string{}    // address -> what follows the slash
+	services := map[string][]string{} // what follows the first dot -> the services before it
+	for _, name := range names {
+		listed[name] = true
+		if address, rest, ok := strings.Cut(name, "/"); ok {
+			rests[address] = append(rests[address], rest)
+		} else if service, rest, ok := strings.Cut(name, "."); ok {
+			services[rest] = append(services[rest], service)
+		}
+	}
+	out := map[string]string{}
+	for address, list := range rests {
+		votes := map[string]int{}
+		for _, rest := range list {
+			for _, service := range services[rest] {
+				votes[service]++
+			}
+		}
+		best, most, tied := "", 0, false
+		for service, n := range votes {
+			switch {
+			case n > most:
+				best, most, tied = service, n, false
+			case n == most:
+				tied = true
+			}
+		}
+		if best != "" && !tied && 2*most > len(list) {
+			out[address] = best
+		}
+	}
+	return out
+}
+
+// GCPOtherNames returns the other names Google's table knows a permission's service under. For
+// a name written with an address, that is the plain name of the same thing
+// (bigqueryreservation.googleapis.com/reservations.create: bigquery.reservations.create). For a
+// plain name, it is the name under each address of its service. Whether Google has the other
+// name as a permission of its own is not looked at: this is for holding a permission against
+// a pattern that was written for the other spelling.
+func GCPOtherNames(permission string) []string {
+	gcpSupport.once.Do(loadGCPSupport)
+	if address, rest, ok := strings.Cut(permission, "/"); ok {
+		if service := gcpSupport.plain[address]; service != "" {
+			return []string{service + "." + rest}
+		}
+		return nil
+	}
+	service, rest, ok := strings.Cut(permission, ".")
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, address := range gcpSupport.addresses[service] {
+		out = append(out, address+"/"+rest)
+	}
+	return out
 }
 
 // parseGCPSupport reads the table's file: a line "# Read: <day>", and a line per permission with

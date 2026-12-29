@@ -119,6 +119,10 @@ On 2026-12-29 that check found 25 names that were no permissions, and they were 
 | `iam.permissions.none` | a placeholder that stands where no permission is written down for a method, and not in Google's table. The naming rule is asked instead: the agent gateway's methods get `networkservices.agentGateways.create` and the like, which the table has |
 | workload identity pool providers given `workforcePoolProviders.update`, and workforce pool providers given `workloadIdentityPoolProviders.update` | each kind of pool its own: the dataset has the two patch methods the wrong way round |
 
+A method the reference marks as needing no permission is written with no permissions, and is no
+gap. On the three workforce pool IAM types and the agent gateway, the mark for a permission of
+another service went away with the names that had caused it.
+
 The catalog was corrected line by line, not generated anew: 11 of its lines changed. 34 names that
 the generator made by its naming rule are still not in Google's table and are listed in
 `gcp-unlisted.txt`. The approval service shows such a name to the approver, with what follows if

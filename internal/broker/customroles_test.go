@@ -3,7 +3,6 @@ package broker
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -48,33 +47,58 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	}
 
 	// A name Google's table does not have may be a new permission or none. The request is
-	// made, and the approver is shown the name and what follows if it is none.
-	r, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "2"}), planWith(t, "google_cloud_run_domain_mapping"))
-	if err != nil || r.Status != StatusPending || !slices.Contains(r.Unlisted, "run.domainmappings.create") {
+	// made, and the approver is shown the name and what follows if it is none. The name here is
+	// made up and comes with every grant of the target, so that this test does not need a real
+	// name to stay missing from Google's table.
+	u := newFixture(t, strings.Replace(testConfig, "extra: [storage.objects.get]", "extra: [storage.objects.get, storage.buckets.fly]", 1))
+	r, _, err := u.svc.Create(ctx, u.token(map[string]any{"run_id": "2"}), planWith(t, "google_pubsub_topic"))
+	if err != nil || r.Status != StatusPending || !reflect.DeepEqual(r.Unlisted, []string{"storage.buckets.fly"}) || r.UnlistedRead != grant.GCPSupportRead() {
 		t.Fatalf("a plan with a permission the table does not have: %v, %+v", err, r)
 	}
 	// The run and the approvers' channel are told too: if Google refuses the grant later, the
 	// run's own output and the announcement name the likely cause.
-	if doc := statusDoc(f.svc, r); !reflect.DeepEqual(doc["unlisted"], r.Unlisted) {
+	if doc := statusDoc(u.svc, r); !reflect.DeepEqual(doc["unlisted"], r.Unlisted) {
 		t.Errorf("what the run is told of the unlisted names: %v", doc["unlisted"])
 	}
-	if len(f.notes) != 1 || !strings.Contains(f.notes[0], fmt.Sprintf(", %d not in Google's list of permissions", len(r.Unlisted))) {
-		t.Errorf("the announcement: %v", f.notes)
+	if len(u.notes) != 1 || !strings.Contains(u.notes[0], ", 1 not in Google's list of permissions") {
+		t.Errorf("the announcement: %v", u.notes)
 	}
-	if doc := statusDoc(f.svc, &Request{ID: "x", Permissions: []string{"storage.buckets.get"}}); doc["unlisted"] != nil {
+	if doc := statusDoc(u.svc, &Request{ID: "x", Permissions: []string{"storage.buckets.get"}}); doc["unlisted"] != nil {
 		t.Errorf("a request with nothing unlisted says %v", doc["unlisted"])
 	}
-	resp, err := http.Get(newServerURL(t, f) + "/r/" + r.ID)
-	if err != nil {
-		t.Fatal(err)
+	page := func() string {
+		resp, err := http.Get(newServerURL(t, u) + "/r/" + r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
 	}
-	page, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	for _, want := range []string{"not in Google's list of permissions", "Google's list was read on " + grant.GCPSupportRead(), "Google refuses the whole grant after the approval", "<code>run.domainmappings.create</code>"} {
-		if !strings.Contains(string(page), want) {
+	for _, want := range []string{"not in Google's list of permissions", "Google's list was read on " + grant.GCPSupportRead(), "Google refuses the whole grant after the approval", "<code>storage.buckets.fly</code>"} {
+		if !strings.Contains(page(), want) {
 			t.Errorf("the page does not say %q", want)
 		}
 	}
+	// The day on the page is the day of the table the request was held against, also when the
+	// service has been given a newer table since.
+	var stored Request
+	ver, err := getJSON(ctx, u.svc.Store, "requests/"+r.ID+".json", &stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.UnlistedRead = "2020-02-02"
+	if _, err := putJSON(ctx, u.svc.Store, "requests/"+r.ID+".json", &stored, ver); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page(), "Google's list was read on 2020-02-02") {
+		t.Error("the page gives the day of the table the service carries now")
+	}
+	// A request with nothing unlisted keeps no day.
+	if plain, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "20"}), planWith(t, "google_pubsub_topic")); err != nil || plain.UnlistedRead != "" || len(plain.Unlisted) != 0 {
+		t.Errorf("a plan with listed permissions only: %v", err)
+	}
+	f.notes = nil
 
 	// A workload identity pool: Google writes its permissions with the service's address. The
 	// request names them as Google does, none of them is missing from the table, and the grant
@@ -133,7 +157,7 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	for extra, want := range map[string]string{
 		"gkehub.fleet.get":                      "extra: gkehub.fleet.get cannot be held by a custom role (Google's table, read " + grant.GCPSupportRead() + ")",
 		"storage.objects.get":                   "",
-		"run.domainmappings.create":             "", // not in the table: said by upds-broker check, not refused
+		"storage.buckets.fly":                   "", // not in the table: said by upds-broker check, not refused
 		"orgpolicy.policy.set":                  "", // above the project: left out of a grant anyway
 		"iam.googleapis.com/workforcePools.get": "",
 	} {

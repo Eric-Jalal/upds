@@ -23,8 +23,8 @@ func TestGoogleTableOfCustomRoleSupport(t *testing.T) {
 			t.Errorf("%s: %v, want %v", permission, got, want)
 		}
 	}
-	no, unlisted := GCPOutsideCustomRoles([]string{"storage.buckets.create", "gkehub.fleet.update", "run.domainmappings.create", "gkehub.fleet.create"})
-	if !reflect.DeepEqual(no, []string{"gkehub.fleet.create", "gkehub.fleet.update"}) || !reflect.DeepEqual(unlisted, []string{"run.domainmappings.create"}) {
+	no, unlisted := GCPOutsideCustomRoles([]string{"storage.buckets.create", "gkehub.fleet.update", "storage.buckets.fly", "gkehub.fleet.create"})
+	if !reflect.DeepEqual(no, []string{"gkehub.fleet.create", "gkehub.fleet.update"}) || !reflect.DeepEqual(unlisted, []string{"storage.buckets.fly"}) {
 		t.Errorf("not supported %v, unlisted %v", no, unlisted)
 	}
 }
@@ -79,6 +79,42 @@ func TestGooglePermissionNames(t *testing.T) {
 		"iam.googleapis.com/", "/workloadIdentityPools.create", "iam.googleapis.com/a/b.c", "storage.*", "https://iam.googleapis.com/x.y"} {
 		if err := request(bad); err == nil {
 			t.Errorf("%q was taken for a permission", bad)
+		}
+	}
+}
+
+// The names Google's list knows a permission's service under. The address before a slash is not
+// always the service's name: the list itself says which service an address belongs to, by
+// having most of the address's names a second time under that service.
+func TestTheOtherNamesOfAPermission(t *testing.T) {
+	services := plainServices([]string{
+		// every name of this address is there a second time under "big"
+		"bigres.example.com/reservations.create", "bigres.example.com/reservations.get", "bigres.example.com/assignments.list",
+		"big.reservations.create", "big.reservations.get", "big.assignments.list", "other.reservations.get",
+		// two of three: more than half
+		"vol.example.com/volumes.create", "vol.example.com/volumes.get", "vol.example.com/odd.thing", "net.volumes.create", "net.volumes.get",
+		// one of two is not more than half
+		"half.example.com/a.get", "half.example.com/b.get", "h.a.get",
+		// two services with as many: no telling which
+		"tie.example.com/clusters.get", "one.clusters.get", "two.clusters.get",
+		// nothing a second time
+		"alone.example.com/things.get",
+	})
+	if !reflect.DeepEqual(services, map[string]string{"bigres.example.com": "big", "vol.example.com": "net"}) {
+		t.Errorf("the services of the addresses: %v", services)
+	}
+	// In Google's own table, as it was read.
+	for permission, want := range map[string][]string{
+		"bigqueryreservation.googleapis.com/reservations.create": {"bigquery.reservations.create"},
+		"bigquery.reservations.create":                           {"bigqueryreservation.googleapis.com/reservations.create"},
+		"iam.googleapis.com/workloadIdentityPools.create":        {"iam.workloadIdentityPools.create"},
+		"iam.roles.get": {"iam.googleapis.com/roles.get"},
+		"cloudonefs.isiloncloud.com/clusters.get": nil, // a partner's address with no service in the list
+		"storage.buckets.get":                     nil,
+		"nodots":                                  nil,
+	} {
+		if got := GCPOtherNames(permission); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, want %v", permission, got, want)
 		}
 	}
 }

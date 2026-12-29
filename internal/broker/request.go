@@ -97,8 +97,11 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
-	// Unlisted are the permissions Google's table of permissions does not have (Google Cloud).
-	Unlisted []string `json:"unlisted,omitempty"`
+	// Unlisted are the permissions Google's table of permissions does not have (Google Cloud),
+	// and UnlistedRead the day that table was read: the table the request was held against
+	// when it was made, which a later version of the service may no longer carry.
+	Unlisted     []string `json:"unlisted,omitempty"`
+	UnlistedRead string   `json:"unlisted_read,omitempty"`
 	// Reported is what the runner said about the run and its token does not prove.
 	Reported map[string]string `json:"reported,omitempty"`
 	// ReportedDropped names the details the runner sent whose values were not taken.

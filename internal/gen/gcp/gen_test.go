@@ -82,6 +82,61 @@ func TestExtractResource(t *testing.T) {
 	}
 }
 
+// A manifest built from the fixture resource, with what is known of its methods' permissions
+// given by the test. A method that is documented to need none has no permissions and is no gap.
+// A method of which nothing is known has none either, and is a gap. The format takes both.
+func TestAMethodThatNeedsNothingIsNoGap(t *testing.T) {
+	src, err := loadSource("testdata/provider", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var widget *resourceOps
+	for _, r := range newWalker(src).extract() {
+		if r.name == "google_demo_widget" {
+			widget = r
+		}
+	}
+	if widget == nil {
+		t.Fatal("google_demo_widget not registered")
+	}
+	perms := &permIndex{
+		byMethod: map[string][]string{"demo.projects.widgets.create": {"demo.widgets.create"}, "demo.projects.widgets.get": {"demo.widgets.get"},
+			"demo.projects.widgets.patch": {"demo.widgets.update"}, "demo.projects.widgets.delete": {"demo.widgets.delete"}},
+		// The reference says setting labels needs no permission. The naming rule would make a
+		// name for it, and that name is even a real permission: it must not be used.
+		nothing: map[string]bool{"demo.projects.widgets.setLabels": true},
+		valid:   map[string]bool{"demo.widgets.setLabels": true},
+		prefix:  map[string]string{},
+	}
+	cov := &Coverage{MethodsByPerm: map[string]int{}, GapReasons: map[string]int{}}
+	m, gaps := buildManifest(widget, resourceMeta{}, newDiscovery("testdata/cache"), perms, Options{ProviderVersion: "test", Generated: "2026-12-30", IAMDatasetRef: "ref"}, cov)
+	found := map[string]*manifest.Operation{}
+	for _, a := range m.Actions {
+		for _, op := range a.Operations {
+			found[op.Call] = op
+		}
+	}
+	labels, transfer := found["demo.projects.widgets.setLabels"], found["demo.projects.widgets.transfer"]
+	if labels == nil || len(labels.Permissions) != 0 || labels.PermissionSource != permNone {
+		t.Fatalf("the method that needs nothing: %+v", labels)
+	}
+	if transfer == nil || len(transfer.Permissions) != 0 || transfer.PermissionSource != permNone {
+		t.Fatalf("the method of which nothing is known: %+v", transfer)
+	}
+	all := strings.Join(gaps, "\n")
+	if strings.Contains(all, "widgets.setLabels") {
+		t.Errorf("a method that is known to need nothing is called a gap:\n%s", all)
+	}
+	if !strings.Contains(all, "no permission known for method: demo.projects.widgets.transfer") {
+		t.Errorf("a method of which nothing is known is no gap:\n%s", all)
+	}
+	for _, problem := range manifest.Validate(m) {
+		if strings.Contains(problem, "no permissions") {
+			t.Errorf("the format refuses the generator's own manifest: %s", problem)
+		}
+	}
+}
+
 func TestExtractIAMResource(t *testing.T) {
 	got := extractDemo(t)["google_demo_widget_iam_member"]
 	if !has(got["read"], "demo.projects.widgets.getIamPolicy") {
@@ -201,8 +256,29 @@ func TestDocumentedName(t *testing.T) {
 		t.Error("which entries say that a method needs nothing")
 	}
 	idx := &permIndex{byMethod: map[string][]string{}, nothing: map[string]bool{"storage.things.peek": true}, valid: map[string]bool{"storage.things.peek": true}, prefix: map[string]string{}}
-	if ps, source := idx.permissions("storage.things.peek"); len(ps) != 0 || source != permDocumented {
+	// It is written with no permissions and the source "none", the one shape the format takes
+	// for an operation without permissions, and it is no gap: it is known to need none.
+	if ps, source := idx.permissions("storage.things.peek"); len(ps) != 0 || source != permNone || !idx.known("storage.things.peek") {
 		t.Errorf("a method documented as needing nothing: %v, %s", ps, source)
+	}
+	if idx.known("storage.things.poke") || !idx.known("storage.things.testIamPermissions") {
+		t.Error("which methods without permissions are known to need none")
+	}
+	op := &manifest.Operation{Call: "storage.things.peek", Permissions: []string{}, PermissionSource: permNone}
+	m := &manifest.Manifest{UPDS: "1.1", Resource: "gcp/storage/thing", Platform: "gcp", PermissionModel: "gcp-iam",
+		Actions: map[string]*manifest.Action{"read": {Operations: []*manifest.Operation{op}}}}
+	for _, problem := range manifest.Validate(m) {
+		if strings.Contains(problem, "no permissions") {
+			t.Errorf("the format refuses what the generator writes for such a method: %s", problem)
+		}
+	}
+	op.PermissionSource = permDocumented
+	refused := false
+	for _, problem := range manifest.Validate(m) {
+		refused = refused || strings.Contains(problem, "no permissions")
+	}
+	if !refused {
+		t.Error("the format takes an operation with no permissions under the source documented: this test no longer shows why the source is none")
 	}
 }
 
@@ -251,7 +327,7 @@ func TestPermissionIndexCorrectsTheDataset(t *testing.T) {
 		// Beside a real name the placeholder is dropped.
 		"dataplex.projects.locations.dataScans.get": {[]string{"dataplex.datascans.get"}, permDocumented},
 		// Documented as needing nothing: no name is made up, although the naming rule has one.
-		"storage.things.peek": {nil, permDocumented},
+		"storage.things.peek": {nil, permNone},
 		"storage.buckets.get": {[]string{"storage.buckets.get"}, permDocumented},
 	} {
 		got, source := idx.permissions(id)

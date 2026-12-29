@@ -389,42 +389,36 @@ func TestLockCommands(t *testing.T) {
 	}
 }
 
-// A plan that needs a permission Google's list does not have: the run's own output says so when
+// A request with a permission Google's list does not have: the run's own output says so when
 // the request is made. If Google refuses the grant after the approval, the cause stands there.
+// The name is made up and comes with every grant of the target.
 func TestRequestSaysWhatGooglesListDoesNotHave(t *testing.T) {
-	l := newLoop(t, false)
+	l := newLoopFor(t, false, loopTargets+"    extra: [storage.buckets.fly]\n")
 	dir := t.TempDir()
-	plan := filepath.Join(dir, "plan.json")
-	raw, _ := json.Marshal(map[string]any{"format_version": "1.2", "terraform_version": "1.9.8", "resource_changes": []map[string]any{{
-		"address": "google_cloud_run_domain_mapping.x", "mode": "managed", "type": "google_cloud_run_domain_mapping", "name": "x",
-		"provider_name": "registry.terraform.io/hashicorp/google",
-		"change":        map[string]any{"actions": []string{"create"}, "before": nil, "after": map[string]any{}},
-	}}})
-	os.WriteFile(plan, raw, 0o600)
 	planFile := filepath.Join(dir, "tf.plan")
 	os.WriteFile(planFile, []byte("a saved plan"), 0o600)
 	var out bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
-		done <- cmdRequest([]string{plan, "--broker", l.ts.URL, "--target", "prod", "--plan-file", planFile, "--wait", "2m", "--wait-iam", "0",
-			"-o", filepath.Join(dir, "r.json")}, &out)
+		done <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--broker", l.ts.URL, "--target", "prod", "--plan-file", planFile,
+			"--wait", "2m", "--wait-iam", "0", "-o", filepath.Join(dir, "r.json")}, &out)
 	}()
 	l.decide("deny", done)
 	<-done
-	if !strings.Contains(out.String(), "not in Google's list of permissions: ") || !strings.Contains(out.String(), "run.domainmappings.create") ||
-		!strings.Contains(out.String(), "Google refuses the whole grant after the approval") {
+	if !strings.Contains(out.String(), "upds: 1 permission(s) are not in Google's list of permissions: storage.buckets.fly. If one of them is no permission, Google refuses the whole grant after the approval") {
 		t.Errorf("the run's output:\n%s", out.String())
 	}
-	// A plan whose permissions are all in the list says nothing of it.
+	// A request whose permissions are all in the list says nothing of it.
+	plain := newLoop(t, false)
 	out.Reset()
 	again := make(chan error, 1)
 	go func() {
-		again <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--broker", l.ts.URL, "--target", "prod", "--plan-file", planFile,
+		again <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--broker", plain.ts.URL, "--target", "prod", "--plan-file", planFile,
 			"--wait", "2m", "--wait-iam", "0", "-o", filepath.Join(dir, "r2.json")}, &out)
 	}()
-	l.decide("deny", again)
+	plain.decide("deny", again)
 	<-again
 	if strings.Contains(out.String(), "Google's list") {
-		t.Errorf("a plan with listed permissions only:\n%s", out.String())
+		t.Errorf("a request with listed permissions only:\n%s", out.String())
 	}
 }
