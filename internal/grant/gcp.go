@@ -44,6 +44,9 @@ type Record struct {
 	Created     time.Time `json:"created"`
 	Expires     time.Time `json:"expires"`
 	Reason      string    `json:"reason,omitempty"`
+	// Grantor is the target whose own grantor wrote the grant on a grant order. Empty: whoever
+	// holds this record wrote the grant itself.
+	Grantor string `json:"grantor,omitempty"`
 }
 
 var (

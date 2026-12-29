@@ -144,6 +144,7 @@ func targetNotes(n *notes, o, t *Target) {
 		n.add(false, "%s: grants no longer carry %s", name, strings.Join(removed, ", "))
 	}
 	ceilingNotes(n, name, o.Ceiling, t.Ceiling)
+	grantorNotes(n, name, o.Grantor, t.Grantor)
 	listNotes(n, name+": approvers", o.Approvers, t.Approvers)
 	if t.Approvals != o.Approvals {
 		n.add(t.Approvals < o.Approvals, "%s: approvals %d → %d", name, o.Approvals, t.Approvals)
@@ -375,4 +376,26 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// grantorNotes describes a change to who writes a target's grants. A new key is someone new who
+// receives the target's orders and whose word that a grant was written is believed, so it
+// loosens the policy. So does taking the grantor away: the broker then writes the grants itself.
+func grantorNotes(n *notes, name string, old, next *GrantorRef) {
+	switch {
+	case old == nil && next == nil:
+		return
+	case next == nil:
+		n.add(true, "%s: the target's own grantor is removed: the broker writes the grants itself, with its own credentials", name)
+		return
+	case old == nil:
+		n.add(true, "%s: grants are written by the target's own grantor from now on (keys %s)", name, strings.Join(next.ids(), ", "))
+		return
+	}
+	if added := minus(next.ids(), old.ids()); len(added) > 0 {
+		n.add(true, "%s: the grantor has a new key (%s): its holder receives the target's orders, and its receipts are believed", name, strings.Join(added, ", "))
+	}
+	if removed := minus(old.ids(), next.ids()); len(removed) > 0 {
+		n.add(false, "%s: a key of the grantor is no longer trusted (%s)", name, strings.Join(removed, ", "))
+	}
 }

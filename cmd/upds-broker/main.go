@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"github.com/Eric-Jalal/upds/internal/github"
 	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/oidc"
+	"github.com/Eric-Jalal/upds/internal/order"
 	"github.com/Eric-Jalal/upds/internal/registry"
 	"github.com/Eric-Jalal/upds/sdk"
 )
@@ -47,8 +49,16 @@ writes the first version; after that a pipeline proposes changes (upds policy pr
 policy's admins approve them on their phones, with no restart. "policy set" writes a version
 without approvals, with your own access to the store: for when no admin can approve.
 
+  upds-broker order-key
+
+A target with "grantor:" in the policy is granted by its own grantor (upds-grantor), which runs
+beside the account, project or cluster. The broker then needs no credentials for that target: it
+signs a grant order and waits for the grantor's receipt. "order-key" prints the public key the
+orders are signed with.
+
 The broker key (32 random bytes, base64; openssl rand -base64 32) comes from UPDS_BROKER_KEY.
-It seals one-time code secrets and signs enrollment links.
+It seals one-time code secrets, signs enrollment links, and the key for grant orders follows
+from it.
 `
 
 func main() {
@@ -68,6 +78,8 @@ func main() {
 		err = check(os.Args[2:])
 	case "policy":
 		err = policyCmd(os.Args[2:])
+	case "order-key":
+		err = orderKey(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
@@ -230,7 +242,13 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 	for _, is := range cfg.Issuers {
 		verifiers[is.Issuer] = &oidc.Verifier{Issuer: is.Issuer, Audience: is.Audience, AllowHTTP: strings.HasPrefix(is.Issuer, "http://")}
 	}
-	svc := &broker.Service{Config: cfg, Store: store, Registry: reg, Granter: c, Verifiers: verifiers, Log: log}
+	// Targets with a grantor of their own get a signed grant order. The others are granted with
+	// the broker's own credentials, which are asked for only when such a target is used.
+	orders := &broker.OrderGranter{Cloud: c, Store: store, Issuer: cfg.PublicURL}
+	if k, err := keys(); err == nil {
+		orders.Key = k.OrderKey()
+	}
+	svc := &broker.Service{Config: cfg, Store: store, Registry: reg, Granter: orders, Verifiers: verifiers, Log: log}
 	if cfg.GitHub != nil {
 		app, err := githubApp(cfg.GitHub)
 		if err != nil {
@@ -365,14 +383,46 @@ func warnGitHubApp(ctx context.Context, cfg *broker.Config, svc *broker.Service,
 	}
 }
 
+// cloudsOf returns the broker's own cloud clients, behind the granter that issues grant orders.
+func cloudsOf(svc *broker.Service) *clouds {
+	switch g := svc.Granter.(type) {
+	case *clouds:
+		return g
+	case *broker.OrderGranter:
+		c, _ := g.Cloud.(*clouds)
+		return c
+	}
+	return nil
+}
+
+// orderKey prints the public key the broker signs grant orders with.
+func orderKey(args []string) error {
+	k, err := keys()
+	if err != nil {
+		return err
+	}
+	pub := k.OrderKey().Public().(ed25519.PublicKey)
+	fmt.Printf("%s\nkey id %s\n\nGive it to each grantor as broker_key. It follows from UPDS_BROKER_KEY and changes when that does.\n",
+		order.FormatPublic(pub), order.KeyID(pub))
+	return nil
+}
+
 // checkClouds makes the cloud clients the policy's targets need, so missing credentials show at
 // start.
 func checkClouds(svc *broker.Service, p *broker.Policy) error {
-	c, ok := svc.Granter.(*clouds)
-	if !ok {
+	c := cloudsOf(svc)
+	if c == nil {
 		return nil
 	}
 	for _, t := range p.Targets {
+		if t.Grantor != nil {
+			// The target's own grantor writes its grants. The broker needs a key to sign the
+			// orders with, and no credentials.
+			if og, ok := svc.Granter.(*broker.OrderGranter); ok && len(og.Key) == 0 {
+				return fmt.Errorf("target %s has a grantor, and UPDS_BROKER_KEY is not set: grant orders cannot be signed", t.Name)
+			}
+			continue
+		}
 		if _, err := c.granter(t.Platform); err != nil {
 			return fmt.Errorf("target %s: %w", t.Name, err)
 		}
@@ -384,13 +434,13 @@ func checkClouds(svc *broker.Service, p *broker.Policy) error {
 // can write custom roles (Google Cloud cannot limit that to some of them), so those roles are
 // within its reach.
 func warnCustomRoles(ctx context.Context, p *broker.Policy, svc *broker.Service, log *slog.Logger) {
-	c, ok := svc.Granter.(*clouds)
-	if !ok {
+	c := cloudsOf(svc)
+	if c == nil {
 		return
 	}
 	seen := map[string]bool{}
 	for _, t := range p.Targets {
-		if t.GCP == nil || seen[t.GCP.Project] {
+		if t.GCP == nil || t.Grantor != nil || seen[t.GCP.Project] {
 			continue
 		}
 		seen[t.GCP.Project] = true

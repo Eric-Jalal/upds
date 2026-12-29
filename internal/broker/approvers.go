@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -136,6 +137,12 @@ func NewKeys(encoded string) (*Keys, error) {
 		return nil, errors.New("the broker key must be at least 32 random bytes, base64 encoded (openssl rand -base64 32)")
 	}
 	return &Keys{master: raw}, nil
+}
+
+// OrderKey is the key the broker signs grant orders with. It follows from the broker key, so it
+// needs no secret of its own and changes when the broker key does.
+func (k *Keys) OrderKey() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(k.derive("grant-orders")[:ed25519.SeedSize])
 }
 
 func (k *Keys) derive(label string) []byte {

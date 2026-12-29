@@ -853,6 +853,9 @@ func (s *Service) Sweep(ctx context.Context) error {
 			s.Store.Delete(ctx, key)
 		}
 	}
+	if err := s.sweepOrders(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 

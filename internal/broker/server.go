@@ -115,6 +115,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/requests/{id}", s.apiStatus)
 	mux.HandleFunc("POST /api/v1/requests/{id}/done", s.apiDone)
 	mux.HandleFunc("POST /api/v1/policy/proposals", s.apiPropose)
+	mux.HandleFunc("POST /api/v1/grantor/orders", s.apiGrantorOrders)
+	mux.HandleFunc("POST /api/v1/grantor/receipts", s.apiGrantorReceipt)
 	mux.HandleFunc("GET /api/v1/locks/{target}", s.apiLock)
 	mux.HandleFunc("POST /api/v1/locks/{target}", s.apiLock)
 	mux.HandleFunc("POST /api/v1/locks/{target}/plan", s.apiPlanFile)
@@ -452,6 +454,38 @@ func (s *Server) apiDone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, statusDoc(s.Svc, req))
+}
+
+// apiGrantorOrders answers a grantor's signed poll with the orders that wait for it. There is no
+// token to present: the signature on the poll is the grantor's proof.
+func (s *Server) apiGrantorOrders(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		writeError(w, &Error{413, "the poll is too large"})
+		return
+	}
+	orders, err := s.Svc.GrantorOrders(r.Context(), body)
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"orders": orders})
+}
+
+// apiGrantorReceipt takes a grantor's signed receipt for one order.
+func (s *Server) apiGrantorReceipt(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	if err != nil {
+		writeError(w, &Error{413, "the receipt is too large"})
+		return
+	}
+	if err := s.Svc.GrantorReceipt(r.Context(), body); err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ceremony is a short-lived, single-use server-side session for a passkey or code exchange.
