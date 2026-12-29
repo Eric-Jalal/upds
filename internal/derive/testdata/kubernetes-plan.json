@@ -1,0 +1,206 @@
+{
+  "_note": "Written by hand in the shape terraform show -json prints, as a fixture for the tests. No Terraform run made it.",
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "resource_changes": [
+    {
+      "address": "kubernetes_secret_v1.token",
+      "mode": "managed",
+      "type": "kubernetes_secret_v1",
+      "name": "token",
+      "provider_name": "registry.terraform.io/hashicorp/kubernetes",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "metadata": [
+            {
+              "name": "token",
+              "namespace": "shop",
+              "labels": null,
+              "annotations": null,
+              "generate_name": null
+            }
+          ],
+          "type": "Opaque",
+          "wait_for_service_account_token": true,
+          "immutable": null
+        },
+        "after_unknown": {
+          "id": true,
+          "metadata": [
+            {
+              "generation": true,
+              "resource_version": true,
+              "uid": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "address": "kubernetes_secret_v1.generated",
+      "mode": "managed",
+      "type": "kubernetes_secret_v1",
+      "name": "generated",
+      "provider_name": "registry.terraform.io/hashicorp/kubernetes",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "metadata": [
+            {
+              "name": null,
+              "namespace": "shop",
+              "labels": null,
+              "annotations": null,
+              "generate_name": "session-"
+            }
+          ],
+          "type": "Opaque",
+          "wait_for_service_account_token": true,
+          "immutable": null
+        },
+        "after_unknown": {
+          "id": true,
+          "metadata": [
+            {
+              "name": true,
+              "generation": true,
+              "resource_version": true,
+              "uid": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "address": "kubernetes_deployment_v1.web",
+      "mode": "managed",
+      "type": "kubernetes_deployment_v1",
+      "name": "web",
+      "provider_name": "registry.terraform.io/hashicorp/kubernetes",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "metadata": [
+            {
+              "name": "web",
+              "namespace": "shop",
+              "labels": null,
+              "annotations": null,
+              "generate_name": null
+            }
+          ],
+          "wait_for_rollout": true,
+          "spec": [
+            {
+              "replicas": "2"
+            }
+          ]
+        },
+        "after": {
+          "metadata": [
+            {
+              "name": "web",
+              "namespace": "shop",
+              "labels": null,
+              "annotations": null,
+              "generate_name": null
+            }
+          ],
+          "wait_for_rollout": true,
+          "spec": [
+            {
+              "replicas": "2"
+            }
+          ]
+        },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "kubernetes_deployment_v1.old",
+      "mode": "managed",
+      "type": "kubernetes_deployment_v1",
+      "name": "old",
+      "provider_name": "registry.terraform.io/hashicorp/kubernetes",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "metadata": [
+            {
+              "name": "old",
+              "namespace": "shop",
+              "labels": null,
+              "annotations": null,
+              "generate_name": null
+            }
+          ],
+          "wait_for_rollout": true,
+          "spec": [
+            {
+              "replicas": "2"
+            }
+          ]
+        },
+        "after": null,
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "kubernetes_secret_v1.other",
+      "mode": "managed",
+      "type": "kubernetes_secret_v1",
+      "name": "other",
+      "provider_name": "registry.terraform.io/hashicorp/kubernetes",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "before": {
+          "metadata": [
+            {
+              "name": "key",
+              "namespace": "billing",
+              "labels": null,
+              "annotations": null,
+              "generate_name": null
+            }
+          ],
+          "type": "Opaque",
+          "wait_for_service_account_token": true,
+          "immutable": null
+        },
+        "after": {
+          "metadata": [
+            {
+              "name": "key",
+              "namespace": "billing",
+              "labels": null,
+              "annotations": null,
+              "generate_name": null
+            }
+          ],
+          "type": "Opaque",
+          "wait_for_service_account_token": true,
+          "immutable": null
+        },
+        "after_unknown": {}
+      }
+    }
+  ],
+  "configuration": {
+    "root_module": {
+      "resources": []
+    }
+  }
+}

@@ -1,0 +1,31 @@
+upds: "1.1"
+resource: kubernetes/core/persistentvolumeclaim
+platform: kubernetes
+permission_model: kubernetes-rbac
+aliases:
+  terraform: [kubernetes_persistent_volume_claim_v1]
+provider: {name: hashicorp/kubernetes, iac: terraform}
+actions:
+  create:
+    operations:
+      - call: core/persistentvolumeclaims:create
+        permissions: [core/persistentvolumeclaims:create]
+      - call: core/persistentvolumes:get
+        purpose: Read the volume the claim was bound to
+        permissions: [core/persistentvolumes:get]
+      - call: core/events:list
+        permissions: [core/events:list]
+  read:
+    operations:
+      - call: core/persistentvolumeclaims:get
+        permissions: [core/persistentvolumeclaims:get]
+  delete:
+    operations:
+      - call: core/persistentvolumeclaims:delete
+        permissions: [core/persistentvolumeclaims:delete]
+risk:
+  sensitive_permissions: [core/persistentvolumeclaims:delete]
+provenance:
+  method: documentation
+  sources: ["written for a test of how permissions are placed"]
+  last_reviewed: "2026-12-30"

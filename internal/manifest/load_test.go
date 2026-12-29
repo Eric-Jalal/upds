@@ -42,3 +42,24 @@ func TestParseJSONLForDecodesOnlyWantedLines(t *testing.T) {
 		t.Error("a full read accepted an unknown field")
 	}
 }
+
+// A manifest marks a permission as sensitive without a place. The mark holds for the same
+// permission once a plan has placed it.
+func TestSensitiveHoldsForAPlacedKubernetesPermission(t *testing.T) {
+	m := &Manifest{Platform: "kubernetes", Risk: &Risk{SensitivePermissions: []string{"apps/deployments:patch"}}}
+	for permission, want := range map[string]bool{
+		"apps/deployments:patch":          true,
+		"apps/deployments:patch@shop#web": true,
+		"apps/deployments:patch@shop":     true,
+		"apps/deployments:get@shop#web":   false,
+	} {
+		if got := m.Sensitive(permission); got != want {
+			t.Errorf("Sensitive(%q) = %v, want %v", permission, got, want)
+		}
+	}
+	// On another platform an @ or # is part of the name, if it ever holds one.
+	other := &Manifest{Platform: "aws", Risk: &Risk{SensitivePermissions: []string{"iam:PassRole"}}}
+	if other.Sensitive("iam:PassRole@x") {
+		t.Error("a place was read into a permission of a platform that has none")
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"os"
@@ -104,5 +105,53 @@ func TestDerivesAnAWSCCPlan(t *testing.T) {
 		if have[not] {
 			t.Errorf("a create asks for %s", not)
 		}
+	}
+}
+
+// On Kubernetes the role command writes a Role per namespace, with the objects' names in the
+// rules, from a plan that names every object.
+func TestRoleForKubernetes(t *testing.T) {
+	var out bytes.Buffer
+	if err := cmdRole([]string{"../../internal/derive/testdata/kubernetes-plan.json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"kind: Role", "namespace: shop", "namespace: billing", "name: upds-deployer",
+		"resourceNames: [web]", "verbs: [get, patch]", "resourceNames: [old]", "verbs: [delete, get]",
+		"resourceNames: [key]",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the roles lack %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "*") || strings.Contains(out.String(), "ClusterRole") {
+		t.Errorf("a wildcard or a cluster-wide role for a plan that needs neither:\n%s", out.String())
+	}
+	// The same as a JSON list that kubectl apply takes.
+	out.Reset()
+	if err := cmdRole([]string{"../../internal/derive/testdata/kubernetes-plan.json", "--format", "json", "--role-id", "ci_deploy"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Kind  string `json:"kind"`
+		Items []struct {
+			Kind     string `json:"kind"`
+			Metadata struct{ Name, Namespace string }
+			Rules    []struct {
+				Resources     []string `json:"resources"`
+				ResourceNames []string `json:"resourceNames"`
+			} `json:"rules"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &list); err != nil || list.Kind != "List" || len(list.Items) != 2 {
+		t.Fatalf("the JSON list: %v\n%s", err, out.String())
+	}
+	for _, item := range list.Items {
+		if item.Kind != "Role" || item.Metadata.Name != "ci-deploy" || item.Metadata.Namespace == "" || len(item.Rules) == 0 {
+			t.Errorf("an item of the list: %+v", item)
+		}
+	}
+	if err := cmdRole([]string{"../../internal/derive/testdata/kubernetes-plan.json", "--format", "terraform"}, &bytes.Buffer{}); err == nil {
+		t.Error("a format Kubernetes roles are not written in was accepted")
 	}
 }

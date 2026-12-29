@@ -150,7 +150,7 @@ The broker's container image is built from [Dockerfile.broker](Dockerfile.broker
 | Command | |
 |---|---|
 | `upds permissions plan.json` | report for a pull request (`--format json`, `--baseline`, `--fail-closed`, `--fail-on-risk`) |
-| `upds role plan.json` | Google Cloud custom role or AWS policy, for `--identity plan` or `apply` |
+| `upds role plan.json` | Google Cloud custom role, AWS policy or Kubernetes roles with the objects' names ([docs](docs/kubernetes.md)), for `--identity plan` or `apply` |
 | `upds request plan.json --plan-file tf.plan` | ask the broker for the apply's permissions; wait for the phone approval |
 | `upds request --phase plan` | ask for the reads a plan needs, before planning |
 | `upds done` | end the run's grant |
