@@ -81,7 +81,9 @@ scale: people who are asked three hundred times a day stop reading.
 **The repeat rule** is off unless a target sets `repeat_within`, to between one hour and thirty
 days. With it, an apply is granted without a person when all of this holds:
 
-* its permissions hold nothing risky, and its plan destroys nothing;
+* its permissions hold nothing risky, and its plan destroys nothing. The same goes for the
+  earlier request it rests on: an approval of a risky request does not stand, not even for the
+  plain part of it, because its page does not tell the approvers that it would;
 * every permission it asks for was in **one** earlier request of the same target, not gathered
   from several;
 * it comes from the same pipeline as that request: the same issuer and subject, the same
@@ -90,13 +92,18 @@ days. With it, an apply is granted without a person when all of this holds:
   differs from run to run (the run's id, the commit, who started it) is not part of that. A
   target that lets several repositories or branches ask does not let one of them rest on an
   approval given to another;
+* its grant goes to the same identity. A grantee that the target builds from the run's id is
+  that one run, of the same pipeline every time. A grantee built from anything else, such as
+  who started the run, has to be the same one that people approved for;
 * its grant lasts no longer than the one people approved;
 * people approved that request and its grant was made, within the time the target sets, and
   within the time the target had set when they approved. An approval given while the rule was
   off does not come to stand when the rule is turned on, and one given under a shorter time
   does not come to stand for a longer one;
 * nobody has denied a request of that pipeline since. A person who denies has seen something
-  they did not like, and what the pipeline was approved for before is then asked for again;
+  they did not like, and what the pipeline was approved for before is then asked for again. The
+  denial is recorded only once that has taken hold, and it goes by the pipeline's token alone,
+  whatever the runner reports about the run;
 * as many of those people as the target asks for today are still approvers of the target. On a
   target with `distinct_approver`, whoever started this run does not count among them, and a run
   whose starter cannot be told is never a repeat;

@@ -91,11 +91,15 @@ func keptKey(target string) string { return "approved/" + target + ".json" }
 var pipelineClaims = []string{"iss", "sub", "repository", "repository_id", "ref", "environment", "workflow_ref", "job_workflow_ref",
 	"event_name", "project_path", "project_id", "ref_path", "namespace_path", "pipeline_source"}
 
-// Claims that differ from run to run, or say which person started it. They are never part of
-// which pipeline asked: a target may restrict run_id so that a grant can go to one run.
-var runClaims = map[string]bool{"run_id": true, "run_number": true, "run_attempt": true, "sha": true, "jti": true, "iat": true, "exp": true,
-	"nbf": true, "pipeline_id": true, "job_id": true, "actor": true, "actor_id": true, "user_login": true, "user_id": true, "user_email": true,
-	"workflow_sha": true, "job_workflow_sha": true, "build_creator": true}
+// Claims that number a run: they differ for every run of a pipeline, and say nothing else. A
+// target may restrict run_id so that a grant can go to one run, and that run is then still a
+// run of the same pipeline.
+var countClaims = map[string]bool{"run_id": true, "run_number": true, "run_attempt": true, "sha": true, "jti": true, "iat": true, "exp": true,
+	"nbf": true, "pipeline_id": true, "job_id": true, "workflow_sha": true, "job_workflow_sha": true}
+
+// Claims that say which person started a run. Who starts a run of a pipeline does not make it
+// another pipeline, unless the grant itself goes to that person (see pipelineOf).
+var personClaims = map[string]bool{"actor": true, "actor_id": true, "user_login": true, "user_id": true, "user_email": true, "build_creator": true}
 
 // Details a runner reports that say which pipeline a run belongs to. They are the runner's word
 // and prove nothing. They only narrow: a repeat for another branch than the one people approved
@@ -111,8 +115,17 @@ func pipelineOf(t *Target, r *Request) map[string]string {
 		}
 	}
 	for claim := range t.Claims {
-		if !runClaims[claim] {
+		if !countClaims[claim] && !personClaims[claim] {
 			who[claim] = r.Run[claim]
+		}
+	}
+	// Who the grant goes to. A target may build the grantee from the run's claims. Built from
+	// the run's number, the grantee is that one run, which is the same pipeline every time.
+	// Built from anything else, such as who started the run, it is another identity each time,
+	// and what people approved for one must not go to another.
+	for _, claim := range granteeClaims(t) {
+		if !countClaims[claim] {
+			who["grantee:"+claim] = r.Run[claim]
 		}
 	}
 	for _, detail := range pipelineReported {
@@ -121,6 +134,22 @@ func pipelineOf(t *Target, r *Request) map[string]string {
 		}
 	}
 	return who
+}
+
+// granteeClaims are the claims a target builds the grantee from.
+func granteeClaims(t *Target) []string {
+	template := ""
+	switch {
+	case t.Platform == "gcp" && t.GCP != nil:
+		template = t.GCP.Member
+	case t.Platform == "kubernetes" && t.Kubernetes != nil:
+		template = t.Kubernetes.Subject
+	}
+	var claims []string
+	for _, m := range placeholderPattern.FindAllStringSubmatch(template, -1) {
+		claims = append(claims, m[1])
+	}
+	return claims
 }
 
 // pipelineKey is which pipeline asked, as one text.
@@ -136,16 +165,27 @@ func pipelineKey(who map[string]string) string {
 // forgetPipeline takes back what is kept of a pipeline's approvals for a target. A person who
 // denies a request of a pipeline has seen something they did not like. What the same pipeline
 // was approved for before must not go on being granted without a person after that.
-func (s *Service) forgetPipeline(ctx context.Context, t *Target, r *Request) {
-	who := pipelineOf(t, r)
-	err := s.changeKept(ctx, t.Name, func(k *kept) {
+//
+// The pipeline is told by its token's claims alone here. What a runner reports about a run is
+// the runner's choice: it may narrow a repeat, and it must not narrow a take-back.
+func (s *Service) forgetPipeline(ctx context.Context, t *Target, r *Request) error {
+	who := proven(pipelineOf(t, r))
+	return s.changeKept(ctx, t.Name, func(k *kept) {
 		for i := range k.Sets {
-			k.Sets[i].Approvals = slices.DeleteFunc(k.Sets[i].Approvals, func(a keptApproval) bool { return maps.Equal(a.Who, who) })
+			k.Sets[i].Approvals = slices.DeleteFunc(k.Sets[i].Approvals, func(a keptApproval) bool { return maps.Equal(proven(a.Who), who) })
 		}
 	})
-	if err != nil {
-		s.Log.Error("after a denial the pipeline's earlier approvals could not be taken back", "event", "repeat.kept_after_denial", "request", r.ID, "error", err.Error())
+}
+
+// proven is which pipeline asked without what its runner reported: what the token says.
+func proven(who map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range who {
+		if !strings.HasPrefix(k, "reported:") {
+			out[k] = v
+		}
 	}
+	return out
 }
 
 // people returns the approvers of a request who are persons.
@@ -168,10 +208,14 @@ func setDigest(sorted []string) string {
 // rule is not written down: a repeat must not stand in for an approval.
 func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 	names := people(r)
-	if r.Kind == KindPolicy || r.Phase != PhaseApply || len(names) == 0 {
+	if len(names) == 0 || !repeatable(r) {
+		// Only an approval of a request that could itself be a repeat stands: one with
+		// nothing risky and nothing destroyed. The approvers of such a request are told on the
+		// page that their yes stands. Those of a risky one are not, so theirs does not, not
+		// even for its plain part.
 		return
 	}
-	if r.RepeatCandidate {
+	if r.RepeatCandidate && t.RepeatWithin == 0 {
 		// With the rule off, a request that would have been a repeat is only counted. Kept as
 		// an approval it would make the next one a repeat too, without end, where the rule
 		// itself asks a person again when its time is up. The count would then say too much.
@@ -216,11 +260,12 @@ func (s *Service) changeKept(ctx context.Context, target string, change func(*ke
 		switch {
 		case len(k.Sets) == 0 && ver == "":
 			return nil // nothing was there and nothing is to be kept
-		case len(k.Sets) == 0:
-			return s.Store.Delete(ctx, keptKey(target)) // nothing is left of it
 		case string(before) == string(after):
 			return nil // nothing changed
 		}
+		// A record with nothing left in it is written as that, under the version that was
+		// read, like every other change. Removing it instead could remove what another writer
+		// put there in the same moment.
 		if _, err := putJSON(ctx, s.Store, keptKey(target), &k, ver); err == nil {
 			return nil
 		} else if !errors.Is(err, ErrConflict) {

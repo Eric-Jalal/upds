@@ -148,9 +148,41 @@ func TestRepeatRuleNeverForRiskyPermissions(t *testing.T) {
 	if r := f.ask(t, "2", "carol", risky); r.Status != StatusPending {
 		t.Errorf("the same risky set again: %s, repeat of %q", r.Status, r.RepeatOf)
 	}
-	// The plain part of it is a repeat: two people approved a request that held it.
-	if r := f.ask(t, "3", "carol", planOf(t, topic)); r.Status != StatusGranted || r.RepeatOf != first.ID {
+	// Its plain part is no repeat either. The page of a risky request does not tell its
+	// approvers that their yes stands, so it does not stand, for any part of it.
+	if r := f.ask(t, "3", "carol", planOf(t, topic)); r.Status != StatusPending || r.RepeatOf != "" {
 		t.Errorf("the plain part of an approved risky request: %s, repeat of %q", r.Status, r.RepeatOf)
+	}
+}
+
+// Who a grant goes to is part of what people approved. A target may build the grantee from the
+// run's claims. Built from the run's number it is that one run, of the same pipeline every time.
+// Built from who started the run it is another identity each time, and what was approved for
+// one person's run does not go to another's.
+func TestRepeatRuleIsForTheSameGrantee(t *testing.T) {
+	member := func(claim string) string {
+		c := strings.Replace(repeatConfig, "      member: serviceAccount:apply@my-project.iam.gserviceaccount.com",
+			"      member: \"principalSet://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/ci/attribute."+claim+"/{"+claim+"}\"", 1)
+		return strings.Replace(c, "      ref: refs/heads/*\n", "      ref: refs/heads/*\n      "+claim+": \"*\"\n", 1)
+	}
+	// A grant that goes to the run itself: every run has a grantee of its own, and a later run
+	// of the pipeline is a repeat.
+	perRun := newFixture(t, member("run_id"))
+	first := perRun.approved(t, "100", "carol", planOf(t, topic, bucket), "bob")
+	again := perRun.ask(t, "101", "carol", planOf(t, topic, bucket))
+	if again.Status != StatusGranted || again.RepeatOf != first.ID || again.Grantee == first.Grantee {
+		t.Errorf("a later run, with a grantee of its own: %s, repeat of %q, grantee %s", again.Status, again.RepeatOf, again.Grantee)
+	}
+	// A grant that goes to whoever started the run: Carol's run was approved. Dave's run of the
+	// same pipeline asks for the same and would be granted to Dave. A person is asked.
+	perPerson := newFixture(t, member("actor"))
+	carols := perPerson.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
+	if r := perPerson.ask(t, "2", "dave", planOf(t, topic, bucket)); r.Status != StatusPending || r.Grantee == carols.Grantee {
+		t.Errorf("another person's run, granted to that person: %s, grantee %s", r.Status, r.Grantee)
+	}
+	// Carol's own next run goes to the same grantee, and is a repeat.
+	if r := perPerson.ask(t, "3", "carol", planOf(t, topic, bucket)); r.Status != StatusGranted || r.Grantee != carols.Grantee {
+		t.Errorf("the same person's next run: %s, grantee %s", r.Status, r.Grantee)
 	}
 }
 
@@ -507,6 +539,44 @@ func TestADenialTakesStandingApprovalsBack(t *testing.T) {
 	if r := f.ask(t, "4", "carol", planOf(t, topic, bucket)); r.Status != StatusPending || r.RepeatOf != "" {
 		t.Errorf("after a denial the same permissions are %s, repeat of %q", r.Status, r.RepeatOf)
 	}
+	// What a runner reports about a run is its own choice, and may come from the pull request.
+	// It does not get a pipeline out of a denial: approved while reporting the branch main,
+	// denied while reporting another, the pipeline is asked for again whatever it reports.
+	h := newFixture(t, repeatConfig)
+	onMain := planOf(t, topic, bucket)
+	onMain.Reported = map[string]string{"branch": "main"}
+	h.approved(t, "1", "carol", onMain, "bob")
+	elsewhere := planOf(t, topic, bucket, network)
+	elsewhere.Reported = map[string]string{"branch": "feature-x"}
+	denied := h.ask(t, "2", "carol", elsewhere)
+	if _, err := h.svc.Decide(ctx, denied.ID, Decision{Approver: "bob", Method: "passkey", At: h.now}, false, denied.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.ask(t, "3", "carol", onMain); r.Status != StatusPending {
+		t.Errorf("after a denial of a run that reported another branch, the pipeline's repeat is %s", r.Status)
+	}
+
+	// A denial that is recorded has taken hold. If the approvals cannot be taken back, the
+	// denial is not recorded, the approver is told, and trying again works.
+	k := newFixture(t, repeatConfig)
+	k.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
+	bad := k.ask(t, "2", "carol", planOf(t, topic, bucket, network))
+	inner := k.svc.Store
+	k.svc.Store = &failingStore{Store: inner, putPrefix: "approved/", putSkip: 0}
+	if _, err := k.svc.Decide(ctx, bad.ID, Decision{Approver: "bob", Method: "passkey", At: k.now}, false, bad.Hash); err == nil || !strings.Contains(err.Error(), "the denial could not be recorded, try again") {
+		t.Fatalf("a denial whose take-back failed: %v", err)
+	}
+	if got, _ := k.svc.Get(ctx, bad.ID); got.Status != StatusPending {
+		t.Errorf("a denial that did not take hold left the request %s", got.Status)
+	}
+	k.svc.Store = inner
+	if got, err := k.svc.Decide(ctx, bad.ID, Decision{Approver: "bob", Method: "passkey", At: k.now}, false, bad.Hash); err != nil || got.Status != StatusDenied {
+		t.Fatalf("the denial, tried again: %v", err)
+	}
+	if r := k.ask(t, "3", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
+		t.Errorf("after the denial took hold the repeat is %s", r.Status)
+	}
+
 	// Another pipeline's approvals are its own: a denial for one branch leaves another's.
 	g := newFixture(t, repeatConfig)
 	g.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
@@ -606,8 +676,31 @@ func TestRepeatCleanupLeavesWhatDidNotChange(t *testing.T) {
 	if err := f.svc.forgetApprovals(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.Store.Get(ctx, keptKey("prod")); !errors.Is(err, ErrNotFound) {
-		t.Errorf("a record with nothing left in it is still there: %v", err)
+	// What is left is a record with nothing in it, written under the version that was read. It
+	// is not removed: a removal could take away what another writer put there in that moment.
+	var left kept
+	if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &left); err != nil || len(left.Sets) != 0 {
+		t.Errorf("after everything was too old: %+v, %v", left, err)
+	}
+	_, emptied, _ := f.svc.Store.Get(ctx, keptKey("prod"))
+	if err := f.svc.forgetApprovals(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, again, _ := f.svc.Store.Get(ctx, keptKey("prod")); again != emptied {
+		t.Error("a record with nothing in it was written again")
+	}
+
+	// A request counted as a would-be repeat while the rule was off, and decided after the
+	// rule was turned on: the page then says that the approval stands, so it is kept.
+	on := newFixture(t, repeatConfig)
+	p, _ := on.svc.Policy(ctx)
+	waiting := on.ask(t, "1", "carol", planOf(t, topic, bucket))
+	waiting.RepeatCandidate = true
+	waiting.Approvals = []Decision{{Approver: "bob", Method: "passkey", At: on.now}}
+	on.svc.remember(ctx, p.Target("prod"), waiting)
+	var kept1 kept
+	if _, err := getJSON(ctx, on.svc.Store, keptKey("prod"), &kept1); err != nil || len(kept1.Sets) != 1 {
+		t.Errorf("an approval given after the rule was turned on was not kept: %v", err)
 	}
 }
 

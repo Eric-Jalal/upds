@@ -661,6 +661,14 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return refuse(403, "%s may not decide on target %s", d.Approver, t.Name)
 		}
 		if !approve {
+			if d.Approver != "policy" {
+				// What the pipeline was approved for before stops standing, and that comes
+				// first: a denial that is recorded has taken hold. If it cannot be done, the
+				// denial is not recorded and the approver is told to try again.
+				if err := s.forgetPipeline(ctx, t, r); err != nil {
+					return fmt.Errorf("the denial could not be recorded, try again: %w", err)
+				}
+			}
 			r.Denial = &d
 			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
 			return nil
@@ -705,9 +713,6 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		if r.Status == StatusDenied || r.Status == StatusSuperseded {
 			if err := s.endPrevious(ctx, r, "the job's later request was "+r.Status); err != nil {
 				s.Log.Error("revoking the job's earlier grant", "event", "request.revoke_failed", "request", id, "error", err.Error())
-			}
-			if r.Status == StatusDenied && d.Approver != "policy" && t != nil {
-				s.forgetPipeline(ctx, t, r)
 			}
 			if r.Status == StatusDenied && s.Notify != nil {
 				s.Notify(ctx, r, fmt.Sprintf("upds: %s denied the request of %s for %s.", d.Approver, r.Repository(), r.Target))

@@ -95,7 +95,6 @@ func NewServer(svc *Service, keys *Keys) (*Server, error) {
 	return &Server{Svc: svc, Keys: keys, wa: wa, tmpl: tmpl}, nil
 }
 
-// human writes a duration for people: "30 min", "1 h 15 min".
 // span writes a longer length of time: whole days as days.
 func span(d time.Duration) string {
 	if h := int(d.Hours()); h >= 48 && h%24 == 0 && d == time.Duration(h)*time.Hour {
@@ -104,6 +103,7 @@ func span(d time.Duration) string {
 	return human(d)
 }
 
+// human writes a duration for people: "30 min", "1 h 15 min".
 func human(d time.Duration) string {
 	d = d.Round(time.Minute)
 	h, m := int(d.Hours()), int(d.Minutes())%60
