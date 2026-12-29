@@ -88,13 +88,14 @@
     ceiling:
       allow: ["compute.*", "storage.*", "pubsub.*", "run.*", "iam.serviceAccounts.actAs"]
       deny: ["*.setIamPolicy", "iam.roles.*"]</pre>
-<p>The second ceiling is the platform's own, in the table above. It holds even if the approval service
-is taken over, because the service has no right to change it. Both are built. The second is a
-Terraform module per platform, applied once by a person, never by the pipeline it guards.</p>
-<p>A grantor can carry a third between the two, in its own configuration and in the same words. An
-order that reaches beyond it is not carried out, whoever signed it. The people who run the grantor
-set it, beside the account, project or cluster, so it does not depend on the approval service or on
-its key. It is built, and tested against stand-ins like the grantor itself.</p>
+<p>The second is the grantor's own, in its configuration and in the same words. An order that reaches
+beyond it is not carried out, whoever signed it. The people who run the grantor set it, beside the
+account, project or cluster, so it does not depend on the approval service or on its key.</p>
+<p>The third is the platform's own, in the table above. It holds even if the approval service and the
+grantor are both taken over, because neither has the right to change it. It is a Terraform module on
+AWS and Google Cloud and a set of admission policies on Kubernetes, applied once by a person, never
+by the pipeline it guards. All three are built. On Kubernetes the platform's is written, and no API
+server has read it yet.</p>
 
 <h2>Why IAM is the hard part of a ceiling</h2>
 <div class="noted">
