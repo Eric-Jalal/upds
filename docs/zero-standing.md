@@ -61,7 +61,37 @@ Per target, the broker's configuration can require:
 * `distinct_approver: true`: the person who started the run cannot approve it (every approver of
   the target then needs a `login`, their user name at the CI system);
 * `deny_risky: true`: risky permissions are refused outright;
-* `fail_closed: true`: plans with resources upds has no declaration for are refused.
+* `fail_closed: true`: plans with resources upds has no declaration for are refused;
+* `ceiling`: the most the target may ever be granted (below).
+
+### A ceiling per target
+
+An approver decides whether a change gets what it asks for. The ceiling decides what can be
+asked for at all. It is written in the policy, so it changes only the way the policy does, by a
+proposal that the admins approve.
+
+```yaml
+targets:
+  - name: prod
+    ceiling:
+      allow: ["compute.*", "storage.*", "pubsub.*", "run.*", "iam.serviceAccounts.actAs"]
+      deny: ["*.setIamPolicy", "iam.roles.*"]
+```
+
+A permission is under the ceiling when it matches one of the `allow` patterns (or there are
+none) and matches no `deny` pattern. A `*` stands for any run of characters except a slash. On
+AWS the comparison ignores case, as IAM does.
+
+A request that needs a permission outside the ceiling is refused when it arrives, with the
+permissions named. No approver is notified, so nobody can be talked into approving it, and code
+that got into the pipeline cannot even ask. The target's `extra` permissions must lie under its
+own ceiling. A change to the ceiling ends requests that wait under the old one. On the approval
+page of a policy change, whatever lets more through is marked as loosening: the ceiling removed,
+a new `allow` pattern, a `deny` pattern gone.
+
+This ceiling is the broker's own rule. It holds as long as the broker does. A limit the platform
+enforces holds even if the broker is taken over: a permissions boundary on the AWS role, an
+organisation policy on Google Cloud. Use both where you can.
 
 ## Setting it up (Google Cloud)
 
@@ -379,6 +409,7 @@ the role before the grant.
 | runs another workflow or branch of the repository during a grant | the deployment's workload identity pool gives tokens only to the deploy workflow on the deploy branch, so nothing else can become the apply identity. For isolation between runs of that workflow too, grant to the run's own principal (above). |
 | changes the plan after approval | the grant holds only the approved permissions. An apply that needs more fails. The approval page shows the SHA-256 of the saved plan. |
 | sends a plan with a forged permission list | the broker never takes a list from the pipeline. It derives the list from the plan with its own declarations. |
+| gets a plan merged that needs far more than the stack ever should | the target's ceiling refuses it before an approver sees it. |
 | steals a request's poll token | it can see that request's status and end it early, nothing else. |
 | phishes an approver | a passkey works only on the broker's own domain. One-time codes can be phished, so prefer passkeys and keep codes as the fallback. |
 | replays an approval | every ceremony is single use, its challenge covers the request digest and the decision, and a code is accepted once. |

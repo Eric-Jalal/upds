@@ -308,6 +308,10 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 			r.Destructive = append(r.Destructive, c.Address)
 		}
 	}
+	// The ceiling comes first: what lies outside it is never shown to an approver.
+	if out := t.Ceiling.Outside(t.Platform, r.Permissions); len(out) > 0 {
+		return refuse(422, "%d permission(s) are outside the ceiling of target %s and can never be granted to it: %s", len(out), t.Name, listSome(out, 5))
+	}
 	switch {
 	case len(r.Permissions) == 0:
 		return refuse(422, "the plan needs no %s permissions: nothing to grant", t.Platform)
