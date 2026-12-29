@@ -249,8 +249,8 @@ col.c-action { width: 7%; } col.c-call { width: 29%; } col.c-perm { width: 26%; 
 .report .label { margin-bottom: 0.4rem; }
 .report dl { margin: 0; }
 .report dt { margin-top: 1.2rem; padding-bottom: 0.35rem; font-weight: 700; font-size: 0.9375rem; line-height: 1.35; border-bottom: 1px solid var(--rule); }
-.report dd { margin: 0; padding: 0.45rem 0 0.45rem 5.2rem; text-indent: -5.2rem; font-size: 0.875rem; line-height: 1.5; overflow-wrap: anywhere; border-bottom: 1px solid var(--rule); }
-.report dd b { display: inline-block; width: 5.2rem; text-indent: 0; font: 400 0.75rem/1.4 var(--mono); letter-spacing: 0.04em; color: var(--ink-2); }
+.report dd { margin: 0; padding: 0.45rem 0; display: grid; grid-template-columns: 5.2rem minmax(0, 1fr); font-size: 0.875rem; line-height: 1.5; overflow-wrap: anywhere; border-bottom: 1px solid var(--rule); }
+.report dd b { font: 400 0.75rem/1.75 var(--mono); letter-spacing: 0.04em; color: var(--ink-2); }
 .report dd.is-fail, .report dd.is-fail b { color: var(--held); }
 .report dd.is-fail b { font-weight: 600; }
 .report .tally { margin: 0.9rem 0 0; font: 600 0.8125rem/1.4 var(--mono); }

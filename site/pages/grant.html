@@ -121,7 +121,7 @@ a review found each one. They are tests now.</p>
     <dl>
       {{range parts $r.Report}}
       <dt>{{.Title}}</dt>
-      {{range .Checks}}<dd class="is-{{.Status}}"><b>{{verdict .Status}}</b>{{.What}}</dd>{{end}}
+      {{range .Checks}}<dd class="is-{{.Status}}"><b>{{verdict .Status}}</b> <span>{{.What}}</span></dd>{{end}}
       {{end}}
     </dl>
     <p class="tally">{{$r.Report.Summary}}</p>

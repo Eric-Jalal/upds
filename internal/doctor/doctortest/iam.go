@@ -29,9 +29,11 @@ const Everything = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Acti
 
 const brokerTrust = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}`
 
-// ModuleAccount returns an account set up the way deploy/aws-target does it. The trust policy,
-// the boundary and the grantor's policy are read from dir: the documents that the module's own
-// tests compare with what the module writes.
+// ModuleAccount returns an account set up the way deploy/aws-target does it. Three documents are
+// read from dir: the trust policy, the boundary and the grantor's policy, which the module's own
+// tests compare with what the module writes. The rest is written here by hand and can drift from
+// the module: the names of the roles, their path, the name of the grantor's policy, the
+// grantor's own trust, and that the boundary is attached to the deploy role.
 func ModuleAccount(dir string) (*IAM, error) {
 	docs := map[string]string{}
 	for _, name := range []string{"trust", "ceiling", "grantor"} {

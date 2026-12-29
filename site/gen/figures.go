@@ -15,7 +15,6 @@ import (
 	"github.com/Eric-Jalal/upds/catalog"
 	"github.com/Eric-Jalal/upds/internal/broker"
 	"github.com/Eric-Jalal/upds/internal/derive"
-	"github.com/Eric-Jalal/upds/internal/doctor"
 )
 
 // fact is one number or statement the site quotes, with where it comes from. Pages print facts
@@ -90,20 +89,31 @@ func newFigures(repo, dataDir string) (f *figures, err error) {
 	if f.checkup, err = loadCheckup(repo); err != nil {
 		return nil, err
 	}
-	const told = "upds doctor on the documents of deploy/aws-target/tests/expected, run when the site is built"
-	f.facts["doctor_sound_kept"] = fact{Value: float64(f.checkup.Sound.Count(doctor.OK)), Source: told}
-	f.facts["doctor_sound_weak"] = fact{Value: float64(f.checkup.Sound.Count(doctor.Warn)), Source: told}
-	f.facts["doctor_loose_broken"] = fact{Value: float64(f.checkup.Loose.Count(doctor.Fail)), Source: told + ", with the administrator policy attached, no boundary and a trust for every branch"}
-	// The tests of the two deploy modules, counted in their files.
-	for key, file := range map[string]string{
-		"aws_target_tests":  "deploy/aws-target/tests/target.tftest.hcl",
-		"gcp_ceiling_tests": "deploy/gcp-cloud-run/tests/ceiling.tftest.hcl",
+	// The tests of the two deploy modules: the run blocks of every test file, counted.
+	for key, dir := range map[string]string{
+		"aws_target_tests":  "deploy/aws-target/tests",
+		"gcp_ceiling_tests": "deploy/gcp-cloud-run/tests",
 	} {
-		b, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(file)))
+		files, err := filepath.Glob(filepath.Join(repo, filepath.FromSlash(dir), "*.tftest.hcl"))
 		if err != nil {
 			return nil, err
 		}
-		f.facts[key] = fact{Value: float64(strings.Count(string(b), "\nrun \"")), Source: file + ": its run blocks, counted when the site is built"}
+		runs := 0
+		for _, file := range files {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				return nil, err
+			}
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(line, "run \"") {
+					runs++
+				}
+			}
+		}
+		if runs == 0 {
+			return nil, fmt.Errorf("site: no test runs found in %s", dir)
+		}
+		f.facts[key] = fact{Value: float64(runs), Source: dir + ": the run blocks of its test files, counted when the site is built"}
 	}
 	return f, f.agree()
 }

@@ -52,8 +52,17 @@ func loadCheckup(repo string) (*checkup, error) {
 	if c.Loose, err = doctor.AWS(context.Background(), loose, setup); err != nil {
 		return nil, err
 	}
-	if c.Loose.Healthy() {
-		return nil, fmt.Errorf("site: the doctor reports the loose setup as sound, and the page says it is broken")
+	// The page names three slips. Each has to show in the report as a broken rule of its part.
+	for _, part := range []string{doctor.PartEmpty, doctor.PartBecome, doctor.PartCeiling} {
+		broken := false
+		for _, check := range c.Loose.Checks {
+			if check.Part == part && check.Status == doctor.Fail {
+				broken = true
+			}
+		}
+		if !broken {
+			return nil, fmt.Errorf("site: the page says the loose setup breaks %q, and the doctor does not report that", part)
+		}
 	}
 	return c, nil
 }

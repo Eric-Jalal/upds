@@ -186,9 +186,10 @@ run "an_environment_and_a_workflow_narrow_the_trust" {
   }
 }
 
-# The documents the module writes for this setup are kept as files. upds doctor is tested against
-# those same files, and the documentation site prints the doctor's report on them. So the module,
-# the doctor and the site cannot drift apart without this run failing.
+# Three documents the module writes for this setup are kept as files: the trust policy, the
+# boundary and the grantor's policy. upds doctor is tested against those same files, and the
+# documentation site prints the doctor's report on them. So those three cannot change in the
+# module without this run failing.
 run "the_documents_are_the_ones_the_doctor_is_tested_with" {
   command = apply
 

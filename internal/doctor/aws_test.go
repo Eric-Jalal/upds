@@ -29,19 +29,18 @@ func grantDoc(end string) string {
 		{"Sid":"Ec2G7f3c2a9e","Effect":"Allow","Action":["ec2:RunInstances"],"Resource":"*","Condition":{"DateLessThan":{"aws:CurrentTime":"` + end + `"}}}]}`
 }
 
-// goodAccount is an account set up the way deploy/aws-target does it: its trust policy, its
-// boundary and the grantor's policy are the documents the module's own tests compare with what
-// the module writes. So the doctor is tested against the module, not against a copy of it.
-func goodAccount() *doctortest.IAM {
+// goodAccount is an account set up the way deploy/aws-target does it. Three of its documents
+// are the ones the module's own tests compare with what the module writes: the trust policy, the
+// boundary and the grantor's policy. The names around them (the roles, the path, that the
+// boundary is attached) are written in doctortest.ModuleAccount by hand.
+func goodAccount(t *testing.T) *doctortest.IAM {
+	t.Helper()
 	api, err := doctortest.ModuleAccount("../../deploy/aws-target/tests/expected")
 	if err != nil {
-		panic(err)
+		t.Fatal(err)
 	}
 	return api
 }
-
-// goodGrantor is the policy the module gives the grantor.
-var goodGrantor = goodAccount().Roles["upds-broker"].Inline["upds-grantor-terraform-apply"]
 
 func checks(r *Report, part, status string) []Check {
 	var out []Check
@@ -69,7 +68,7 @@ func diagnose(t *testing.T, api *doctortest.IAM) *Report {
 }
 
 func TestAWSSetupOfTheModuleIsHealthy(t *testing.T) {
-	api := goodAccount()
+	api := goodAccount(t)
 	r := diagnose(t, api)
 	if !r.Healthy() {
 		t.Fatalf("the module's own setup is reported as broken:\n%s", text(r))
@@ -101,7 +100,7 @@ func TestAWSSetupOfTheModuleIsHealthy(t *testing.T) {
 }
 
 func TestAWSGrantOnTheRole(t *testing.T) {
-	api := goodAccount()
+	api := goodAccount(t)
 	api.Roles["terraform-apply"].Inline["upds-terraform-apply"] = grantDoc("2027-01-12T10:35:00Z")
 	api.Roles["terraform-apply"].Inline["upds-terraform-apply-1"] = grantDoc("2027-01-10T08:00:00Z")
 	r := diagnose(t, api)
@@ -117,7 +116,7 @@ func TestAWSGrantOnTheRole(t *testing.T) {
 	}
 
 	// A grant is known by its shape. upds grant writes one under another name.
-	api = goodAccount()
+	api = goodAccount(t)
 	api.Roles["terraform-apply"].Inline["upds-grant"] = grantDoc("2027-01-12T10:35:00Z")
 	// A policy that only denies gives the role nothing, so it is no standing right.
 	api.Roles["terraform-apply"].Inline["guard"] = `{"Statement":[{"Effect":"Deny","Action":"s3:DeleteBucket","Resource":"*"}]}`
@@ -127,7 +126,7 @@ func TestAWSGrantOnTheRole(t *testing.T) {
 	}
 
 	// A policy that ends decades from now is a standing right with a date on it.
-	api = goodAccount()
+	api = goodAccount(t)
 	api.Roles["terraform-apply"].Inline["upds-terraform-apply"] = grantDoc("2099-01-01T00:00:00Z")
 	r = diagnose(t, api)
 	if far := checks(r, PartEnds, Fail); len(far) != 1 || !strings.Contains(far[0].What, "No grant upds writes lasts longer than 12h0m0s") {
@@ -140,7 +139,7 @@ func TestAWSGrantOnTheRole(t *testing.T) {
 	}
 
 	// A policy under the grant's name whose statement has no end is a standing right.
-	api = goodAccount()
+	api = goodAccount(t)
 	api.Roles["terraform-apply"].Inline["upds-terraform-apply"] = `{"Statement":[{"Sid":"Forever","Effect":"Allow","Action":"s3:*","Resource":"*"}]}`
 	r = diagnose(t, api)
 	bad := checks(r, PartEnds, Fail)
@@ -150,7 +149,7 @@ func TestAWSGrantOnTheRole(t *testing.T) {
 }
 
 func TestAWSStandingRights(t *testing.T) {
-	api := goodAccount()
+	api := goodAccount(t)
 	role := api.Roles["terraform-apply"]
 	role.Attached = []string{adminARN}
 	role.Inline["legacy"] = `{"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}`
@@ -209,7 +208,7 @@ func TestAWSTrust(t *testing.T) {
 			trust(`{"Federated":"`+provider+`"}`, `,"Condition":{"StringEquals":{"token.actions.githubusercontent.com:sub":"repo:acme/infra:ref:refs/heads/main","token.actions.githubusercontent.com:aud":"sts.amazonaws.com"}}`),
 			PartBecome, "any workflow file", Warn},
 	} {
-		api := goodAccount()
+		api := goodAccount(t)
 		api.Roles["terraform-apply"].Trust = c.trust
 		r := diagnose(t, api)
 		found := false
@@ -270,7 +269,7 @@ func TestAWSCeilingThatCanBeLifted(t *testing.T) {
 				{"Effect":"Deny","Action":"iam:*","Resource":["` + deployARN + `","` + ceilingARN + `"]}]}`,
 			"no ceiling can limit sts:AssumeRole on *"},
 	} {
-		api := goodAccount()
+		api := goodAccount(t)
 		api.Policies[ceilingARN] = c.ceiling
 		r := diagnose(t, api)
 		found := false
@@ -289,9 +288,10 @@ func TestAWSCeilingThatCanBeLifted(t *testing.T) {
 }
 
 func TestAWSGrantorThatCanDoMore(t *testing.T) {
+	goodGrantor := goodAccount(t).Roles["upds-broker"].Inline["upds-grantor-terraform-apply"]
 	for name, c := range map[string]struct {
-		Inline   string
-		Attached []string
+		inline   string
+		attached []string
 		status   string
 		want     string
 	}{
@@ -302,9 +302,9 @@ func TestAWSGrantorThatCanDoMore(t *testing.T) {
 		"writes onto other roles": {`{"Statement":[{"Effect":"Allow","Action":["iam:GetRolePolicy","iam:PutRolePolicy","iam:DeleteRolePolicy"],"Resource":"` + account + `:role/upds/*"}]}`, nil, Warn, "roles other than the deploy role"},
 		"depends on a condition":  {`{"Statement":[{"Effect":"Allow","Action":["iam:GetRolePolicy","iam:PutRolePolicy","iam:DeleteRolePolicy"],"Resource":"` + deployARN + `","Condition":{"Bool":{"aws:MultiFactorAuthPresent":"true"}}}]}`, nil, Unknown, "depends on a condition"},
 	} {
-		api := goodAccount()
-		api.Roles["upds-broker"].Inline = map[string]string{"policy": c.Inline}
-		api.Roles["upds-broker"].Attached = c.Attached
+		api := goodAccount(t)
+		api.Roles["upds-broker"].Inline = map[string]string{"policy": c.inline}
+		api.Roles["upds-broker"].Attached = c.attached
 		r := diagnose(t, api)
 		found := false
 		for _, check := range checks(r, PartGrantor, c.status) {
@@ -322,7 +322,7 @@ func TestAWSGrantorThatCanDoMore(t *testing.T) {
 }
 
 func TestAWSReadsEveryPage(t *testing.T) {
-	api := goodAccount()
+	api := goodAccount(t)
 	api.PageSize = 2
 	role := api.Roles["terraform-apply"]
 	for i := 0; i < 5; i++ {
@@ -339,14 +339,14 @@ func TestAWSReadsEveryPage(t *testing.T) {
 }
 
 func TestAWSWithoutAGrantorSaysSo(t *testing.T) {
-	r, err := AWS(context.Background(), goodAccount(), AWSSetup{Role: "terraform-apply", Now: doctorNow})
+	r, err := AWS(context.Background(), goodAccount(t), AWSSetup{Role: "terraform-apply", Now: doctorNow})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(checks(r, PartGrantor, Unknown)) != 1 || len(checks(r, PartGrantor, OK)) != 0 {
 		t.Errorf("an unread grantor is not reported as not judged:\n%s", text(r))
 	}
-	if _, err := AWS(context.Background(), goodAccount(), AWSSetup{Role: "missing"}); err == nil {
+	if _, err := AWS(context.Background(), goodAccount(t), AWSSetup{Role: "missing"}); err == nil {
 		t.Error("a role that does not exist gave a report")
 	}
 }
@@ -357,7 +357,7 @@ func TestTheGuideShowsARealReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.TrimSpace(text(diagnose(t, goodAccount())))
+	got := strings.TrimSpace(text(diagnose(t, goodAccount(t))))
 	if !strings.Contains(string(guide), "```\n"+got+"\n```") {
 		t.Errorf("docs/zero-standing.md does not show this report word for word:\n%s", got)
 	}
