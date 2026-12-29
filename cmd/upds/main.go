@@ -44,6 +44,7 @@ const (
 	exitUsage      = 2
 	exitIncomplete = 3 // --fail-closed and a resource has no declaration
 	exitRisky      = 4 // --fail-on-risk and a risky permission is needed
+	exitBroken     = 5 // doctor: the setup breaks a rule
 )
 
 var commands = map[string]func(args []string, stdout io.Writer) error{
@@ -64,6 +65,7 @@ var commands = map[string]func(args []string, stdout io.Writer) error{
 	"done":        cmdDone,
 	"policy":      cmdPolicy,
 	"lock":        cmdLock,
+	"doctor":      cmdDoctor,
 	"version":     func([]string, io.Writer) error { fmt.Println("upds", version); return nil },
 }
 
@@ -84,6 +86,7 @@ Usage:
   upds done                              end the run's grant at the broker
   upds policy propose <policy.yaml> --broker URL   propose new broker approvers and targets; admins approve
   upds lock take|plan|show|release --pr N          hold a broker target for a pull request (/upds comments)
+  upds doctor aws|gcp [flags]            read a real setup: is the deploy identity empty, under a ceiling, and safe from its grantor
   upds catalog                           coverage of the built-in catalog
   upds validate [dir]                    check manifests against the UPDS rules
   upds bundle <dir> [-o upds.bundle]     pack a provider's own manifests to embed in its binary
