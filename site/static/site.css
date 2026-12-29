@@ -110,8 +110,24 @@ strong { font-weight: 700; }
 .num { font-variant-numeric: tabular-nums; }
 
 .hero { padding-top: clamp(2.5rem, 7vw, 6rem); }
-.sheet > .hero { grid-column: text-start / note-end; }
-.hero .lede { max-width: var(--text); }
+.sheet > .hero { grid-column: text-start / note-end; display: grid; grid-template-columns: subgrid; align-items: end; }
+.hero > * { grid-column: 1 / -1; min-width: 0; }
+.hero > .lede { grid-column: 1; }
+.hero > .plate { grid-column: 3; }
+
+/* The title block of the sheet, as on a drawing: what this is, in which version. */
+.plate { margin: 0; font: 400 0.75rem/1.4 var(--mono); border-top: 1.5px solid var(--ink); }
+.plate div { display: grid; grid-template-columns: 1fr; padding: 0.4rem 0; border-bottom: 1px solid var(--rule); }
+.plate dt { color: var(--ink-2); letter-spacing: 0.08em; text-transform: uppercase; font-size: 0.6875rem; }
+.plate dd { margin: 0; overflow-wrap: anywhere; }
+
+/* The other pages, as a ruled list. */
+.contents { list-style: none; margin: 2rem 0 0; padding: 0; border-top: 1.5px solid var(--ink); }
+.contents li { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0 1.5rem; padding: 0.7rem 0; border-bottom: 1px solid var(--rule); }
+.contents li:last-child { border-bottom: 1.5px solid var(--ink); }
+.contents a { font-weight: 700; text-decoration: none; }
+.contents a:hover { text-decoration: underline; }
+.contents span { color: var(--ink-2); font-size: 0.9375rem; }
 
 /* The margin. */
 .note { font-size: 0.8125rem; line-height: 1.5; color: var(--ink-2); margin: 1.2rem 0 0; padding-top: 0.15rem; }
@@ -233,6 +249,9 @@ col.c-action { width: 7%; } col.c-call { width: 29%; } col.c-perm { width: 26%; 
 @media (max-width: 62rem) {
   .sheet { grid-template-columns: [full-start] var(--gutter) [text-start] minmax(0, 1fr) [text-end note-start note-end] var(--gutter) [full-end]; }
   .sheet > .wide, .sheet > .hero, .sheet > .noted { grid-column: text; }
+  .sheet > .hero { display: block; }
+  .plate { margin-top: 1.8rem; max-width: 22rem; }
+  .contents li { grid-template-columns: 1fr; }
   .sheet > .noted { display: block; }
   .anatomy { display: block; }
   .ladder li { margin-left: 0; }

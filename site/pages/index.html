@@ -6,6 +6,13 @@
   a few minutes a day. UPDS removes the reason for that. The provider declares which API calls and
   permissions stand behind each resource. From the plan, the pipeline derives what one change needs.
   A person approves that list. It is granted to that one run, and it ends with the apply.</p>
+  <dl class="plate">
+    <div><dt>Manifest format</dt><dd>1.1</dd></div>
+    <div><dt>Reference tools</dt><dd>v1.0.0</dd></div>
+    <div><dt>Licence</dt><dd>Apache-2.0</dd></div>
+    <div><dt>Paper</dt><dd>ICSE 2027 NIER, to appear</dd></div>
+    <div><dt>Archive</dt><dd><a href="https://doi.org/10.5281/zenodo.25500464">10.5281/zenodo.25500464</a></dd></div>
+  </dl>
 </section>
 
 <figure class="fig wide">
@@ -61,4 +68,54 @@ happen for every run.</p>
   <li class="is-grant"><b>The run is granted</b>Exactly that list, to that run's identity, with an expiry built in.<span>The platform's own IAM</span></li>
   <li><b>The grant ends</b>When the apply finishes, or at the expiry if the run died.<span>Nothing is left behind</span></li>
 </ol>
+
+<h2>Three documents, three parties</h2>
+<p>UPDS specifies three things that pass between parties. Each party adopts the one that is its own.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col style="width:20%"><col style="width:40%"><col style="width:20%"><col></colgroup>
+  <thead><tr><th>Document</th><th>What it says</th><th>Written by</th><th>Read by</th></tr></thead>
+  <tbody>
+  <tr><td><strong>Permission manifest</strong></td><td>The API calls behind each resource type, and the permission each call needs</td><td>The provider</td><td>Any runner</td></tr>
+  <tr><td><strong>Permission request</strong></td><td>The exact permissions of one planned change, the plan's digest, and who is asking</td><td>The run</td><td>The approver</td></tr>
+  <tr><td><strong>Grant order</strong></td><td>These permissions, to this identity, until this time, approved by these people. Signed.</td><td>The approval service</td><td>The platform's grantor</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>What exists today</h2>
+<div class="noted">
+  <p>This site marks what is built and what is designed. Built means it is in the released tools and
+  tested in the repository's CI. So far the tests run against emulators and stand-ins. Nothing here has
+  been verified against a real cloud account yet, and the pages say so where it matters.</p>
+  <aside class="note"><b>Numbers</b>Every number on this site comes from a facts file in the repository,
+  each with its source. The build fails if a fact has no source, or if the tool no longer produces a
+  number a page quotes.</aside>
+</div>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col style="width:62%"><col></colgroup>
+  <thead><tr><th>Piece</th><th>State</th></tr></thead>
+  <tbody>
+  <tr><td>The manifest format, its schema and validator</td><td>Built, version 1.1</td></tr>
+  <tr><td>Catalogs generated from the Google Cloud and AWS providers</td><td>Built: {{n "gcp_types"}} and {{n "aws_types"}} resource types</td></tr>
+  <tr><td>Deriving the permissions of a plan, the pull request comment, least-privilege roles</td><td>Built</td></tr>
+  <tr><td>The approval service: passkeys, approvers from GitHub teams, rules that change without a restart</td><td>Built</td></tr>
+  <tr><td>Grants on Google Cloud and AWS</td><td>Built</td></tr>
+  <tr><td>A library for providers, and the check inside <code>terraform plan</code></td><td>Built, with a demo provider</td></tr>
+  <tr><td>Ceilings, the grantor as its own piece, grants on Kubernetes</td><td>Designed, being built</td></tr>
+  <tr><td>Manifests converted from AWS's CloudFormation schemas</td><td>In progress</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>Read on</h2>
+<ul class="contents">
+  <li><a href="/run">One run</a><span>A deployment minute by minute, with the tool's real output at each step</span></li>
+  <li><a href="/manifest">Manifests</a><span>What a provider declares, and how a declaration is checked</span></li>
+  <li><a href="/grant">Grants</a><span>The four parts on each platform, the API calls, and what each platform lacks</span></li>
+  <li><a href="/scale">At scale</a><span>Many teams, accounts and clusters, and approval that does not become a queue</span></li>
+  <li><a href="/security">Security</a><span>What each safeguard stops, and what the design does not solve</span></li>
+  <li><a href="/adopt">Adoption</a><span>The smallest step for each party</span></li>
+</ul>
 {{end}}
