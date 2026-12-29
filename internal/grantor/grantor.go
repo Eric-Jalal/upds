@@ -32,6 +32,9 @@ type Grantor struct {
 	HTTP     *http.Client
 	Now      func() time.Time
 	Log      *slog.Logger
+
+	// reconcile is when the platform is next asked for grants whose time is up.
+	reconcile time.Time
 }
 
 func (g *Grantor) now() time.Time {
@@ -191,30 +194,42 @@ func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status
 		// A record is there from the moment the grantor set out to write the grant. So a grant
 		// it was stopped in the middle of is removed too. Removing one that was never written
 		// finds nothing and is no error.
-		if err := g.Platform.Remove(ctx, written.Record); err != nil {
-			if unfinished(ctx, err) {
-				return "", err.Error(), true
-			}
-			return order.StatusFailed, "the grant could not be removed, and ends by itself at " + written.Record.Expires.Format(time.RFC3339) + ": " + err.Error(), false
+		err = g.Platform.Remove(ctx, written.Record)
+		if err != nil && unfinished(ctx, err) {
+			return "", err.Error(), true
 		}
-		written.Removed, written.Cancelled = true, written.State == started
 		if written.State == started {
-			// The order to grant was never answered. It must not be carried out after its end.
-			written.State = done
+			// The order to grant was never answered. It must not be carried out after its end,
+			// whether the removal worked or not.
+			written.State, written.Cancelled = done, true
 		}
-		if err := g.Ledger.Put(written); err != nil {
-			g.Log.Error("the ledger could not be written", "event", "ledger.write", "error", err.Error())
+		// A removal that did not work is tried again in every round from now on.
+		written.Removed, written.RemoveNow = err == nil, err != nil
+		if perr := g.Ledger.Put(written); perr != nil {
+			g.Log.Error("the ledger could not be written", "event", "ledger.write", "error", perr.Error())
+		}
+		if err != nil {
+			detail := "the grant could not be removed yet, and the grantor keeps trying"
+			if g.Platform.EndsByItself() {
+				detail += ". It ends by itself at " + written.Record.Expires.Format(time.RFC3339)
+			} else {
+				detail += ". Nothing else ends it here"
+			}
+			return order.StatusFailed, detail + ": " + err.Error(), false
 		}
 		return order.StatusEnded, "the grant was removed", false
 	}
 
-	// An order to grant. Where the grant goes is this grantor's own configuration: an order
-	// that names another identity is not carried out, whoever signed it.
+	// An order to grant. A try before this one may have been stopped midway: what it set out to
+	// write is in the entry, and may be on the platform.
+	earlier := entry.Record
+	// Where the grant goes is this grantor's own configuration: an order that names another
+	// identity is not carried out, whoever signed it.
 	switch {
 	case !g.Config.mine(o.Grantee):
-		return order.StatusFailed, fmt.Sprintf("this grantor grants to %s only, and the order names %s", g.Config.grantee(), o.Grantee), false
-	case o.Slot >= g.Config.Slots:
-		return order.StatusFailed, fmt.Sprintf("this grantor has %d slot(s), and the order names slot %d", g.Config.Slots, o.Slot), false
+		return g.refused(ctx, entry, earlier, fmt.Sprintf("this grantor grants to %s only, and the order names %s", g.Config.grantee(), o.Grantee))
+	case g.Config.slotted() && o.Slot >= g.Config.Slots:
+		return g.refused(ctx, entry, earlier, fmt.Sprintf("this grantor has %d slot(s), and the order names slot %d", g.Config.Slots, o.Slot))
 	}
 	// What is about to be written is written down first.
 	id := grantID(o.ID)
@@ -225,7 +240,7 @@ func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status
 		entry.Forget = keep
 	}
 	if err := g.Ledger.Put(entry); err != nil {
-		entry.Record = nil
+		entry.Record = earlier
 		return order.StatusFailed, "the ledger could not be written, so nothing was granted: " + err.Error(), false
 	}
 	rec, where, err := g.Platform.Write(ctx, g.Config, o, id, reason(o))
@@ -233,19 +248,38 @@ func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status
 		if unfinished(ctx, err) {
 			return "", err.Error(), true
 		}
-		// The platform said no. A grant of several objects may be there in part: what was
-		// written before the refusal is taken away again, so that nothing is half given. If
-		// that fails too, the record stays, and the sweep or an order to end removes it later.
-		detail := err.Error()
-		if rmErr := g.Platform.Remove(ctx, entry.Record); rmErr != nil {
-			detail += ". What was written before that could not be removed yet and is removed later: " + rmErr.Error()
-		} else {
-			entry.Record = nil
+		var left *Left
+		if errors.As(err, &left) {
+			// The platform refused part of the grant, and what was written before is still
+			// there. The record stays, and from now on every round tries to remove it.
+			entry.RemoveNow = true
+			return order.StatusFailed, err.Error(), false
 		}
-		return order.StatusFailed, detail, false
+		// The platform said no, and this try left nothing behind.
+		return g.refused(ctx, entry, earlier, err.Error())
 	}
 	entry.Record = rec
 	return order.StatusGranted, Detail(where, rec), false
+}
+
+// refused is the answer to an order to grant that is not carried out. Nothing was written by
+// this try. If a try before it set out to write the grant and was stopped midway, what that one
+// may have written is taken away now. Where that cannot be done, the record stays and every
+// round tries again.
+func (g *Grantor) refused(ctx context.Context, entry *Entry, earlier *grant.Record, detail string) (status, text string, again bool) {
+	entry.Record = nil
+	if earlier == nil {
+		return order.StatusFailed, detail, false
+	}
+	if err := g.Platform.Remove(ctx, earlier); err != nil {
+		entry.Record = earlier
+		if unfinished(ctx, err) {
+			return "", err.Error(), true
+		}
+		entry.RemoveNow = true
+		return order.StatusFailed, detail + ". A try before this one may have written part of the grant. That could not be removed yet and is removed as soon as it can be: " + err.Error(), false
+	}
+	return order.StatusFailed, detail, false
 }
 
 // Detail is what a receipt says about a grant that was written: where, and until when.
@@ -290,9 +324,12 @@ func clip(s string, n int) string {
 	return s[:n]
 }
 
+// How often the grantor asks the platform itself for grants whose time is up.
+const reconcileEvery = 5 * time.Minute
+
 // sweep removes grants that have ended and forgets entries that are no longer needed. On AWS
-// and Google Cloud an ended grant gives nothing already. Removing it keeps the role and the
-// policy tidy for the next one.
+// and Google Cloud an ended grant gives nothing already, and removing it keeps the role and the
+// policy tidy for the next one. On Kubernetes this removal is what ends a grant.
 func (g *Grantor) sweep(ctx context.Context) error {
 	entries, err := g.Ledger.All()
 	if err != nil {
@@ -301,9 +338,9 @@ func (g *Grantor) sweep(ctx context.Context) error {
 	now := g.now()
 	var errs []error
 	for _, e := range entries {
-		if e.Record != nil && !e.Removed && now.After(e.Record.Expires) {
+		if e.Record != nil && !e.Removed && (e.RemoveNow || now.After(e.Record.Expires)) {
 			if err := g.Platform.Remove(ctx, e.Record); err != nil {
-				errs = append(errs, fmt.Errorf("cleaning up the ended grant of %s: %w", e.Key, err))
+				errs = append(errs, fmt.Errorf("removing the grant of %s: %w", e.Key, err))
 			} else {
 				e.Removed = true
 				if err := g.Ledger.Put(e); err != nil {
@@ -311,10 +348,21 @@ func (g *Grantor) sweep(ctx context.Context) error {
 				}
 			}
 		}
-		if now.After(e.Forget) && (e.Record == nil || e.Removed || now.After(e.Record.Expires.Add(24*time.Hour))) {
+		// An entry whose grant may still be on the platform is given up only where the grant
+		// gives nothing any more by itself. Elsewhere the grantor is the only one who ends it,
+		// so it is kept until the removal has worked.
+		there := e.Record != nil && !e.Removed
+		if now.After(e.Forget) && (!there || (g.Platform.EndsByItself() && now.After(e.Record.Expires.Add(24*time.Hour)))) {
 			if err := g.Ledger.Delete(e.Key); err != nil {
 				errs = append(errs, err)
 			}
+		}
+	}
+	if r, ok := g.Platform.(Reconciler); ok && !now.Before(g.reconcile) {
+		// The first round after a start, and every few minutes after it.
+		g.reconcile = now.Add(reconcileEvery)
+		if err := r.Reconcile(ctx, g.Config); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

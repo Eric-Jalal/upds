@@ -34,6 +34,9 @@ type Entry struct {
 	Record *grant.Record `json:"record,omitempty"`
 	// Removed is set once the grant was taken away or cleaned up after its end.
 	Removed bool `json:"removed,omitempty"`
+	// RemoveNow marks a grant that is to be removed without waiting for its end: its end was
+	// ordered, or it was written in part, and the removal has not worked yet.
+	RemoveNow bool `json:"remove_now,omitempty"`
 	// Cancelled marks an order to grant that must not be carried out any more: an order to end
 	// the same id came first.
 	Cancelled bool `json:"cancelled,omitempty"`

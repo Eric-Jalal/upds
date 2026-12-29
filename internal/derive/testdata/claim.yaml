@@ -28,4 +28,4 @@ risk:
 provenance:
   method: documentation
   sources: ["written for a test of how permissions are placed"]
-  last_reviewed: "2026-12-30"
+  last_reviewed: "2026-12-29"

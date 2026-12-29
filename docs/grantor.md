@@ -116,7 +116,7 @@ would do, without touching the platform.
 |---|---|
 | AWS | `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the one deploy role. [deploy/aws-target](../deploy/aws-target) gives exactly that to the role named in `grantor_role_arn`, and puts the deploy role under a permissions boundary the grantor cannot change |
 | Google Cloud | Role Administrator, and Project IAM Admin limited by a condition to the grant roles, as [deploy/gcp-cloud-run](../deploy/gcp-cloud-run) gives the broker today |
-| Kubernetes | create, get and delete on roles and rolebindings in the namespaces it grants in, with `escalate` and `bind` on roles. [deploy/kubernetes-grantor](../deploy/kubernetes-grantor) gives exactly that, under admission policies that limit what it may write |
+| Kubernetes | create, get, list and delete on roles and rolebindings in the namespaces it grants in, with `escalate` and `bind` on roles. [deploy/kubernetes-grantor](../deploy/kubernetes-grantor) gives exactly that, under admission policies that limit what it may write |
 
 **6. Run it**: `upds-grantor run --config /etc/upds/grantor.yaml`. It needs to reach the broker
 over HTTPS, and nothing needs to reach it. It writes one line of JSON per event to standard
@@ -126,7 +126,7 @@ error.
 
 | It trusts | For |
 |---|---|
-| its own configuration | where a grant goes: one role, or one member of one project. No order can change that |
+| its own configuration | where a grant goes: one role, one member of one project, or one kind of subject in named namespaces. No order can change that |
 | the broker's key | that an order was approved. It still holds the order to its own rules and to its configuration |
 | its state directory | what it carried out already. Keep it on storage that outlives a restart, readable by the grantor only |
 | the platform's ceiling | what a grant may hold at most. The grantor writes what an approved order says, and the permissions boundary or organization policy above it decides what of that can ever take effect |
@@ -139,8 +139,16 @@ is.
 * One grantor serves one target. Several targets in one account run several grantors, or one
   process each.
 * A grantor that is down delays grants, and the broker fails a request after 45 seconds without
-  an answer. It does not make anything less safe: grants end by themselves.
+  an answer. On AWS and Google Cloud it does not make anything less safe: grants end by
+  themselves there.
 * On Kubernetes a grant's end depends on the grantor running, because a binding has no end of
-  its own there.
+  its own there. The grantor removes a grant at its end, tries a removal that failed again in
+  every round, never gives up a grant that may still be in the cluster, and finds its grants by
+  their label in the cluster when its own record is lost. A grantor that stays down leaves an
+  ended grant in place until it is back.
+* A grant is written whole or not at all. Where a platform refuses part of it, what was written
+  before is taken back. A slot limits how many grants a target holds at once on AWS and Google
+  Cloud, where grants share one role or one project. On Kubernetes every grant has objects of
+  its own and an order's slot limits nothing.
 * It has been tested against stand-ins for the three platforms and, end to end on each of them,
   with the real broker over HTTPS. It has not run against a real account or cluster.

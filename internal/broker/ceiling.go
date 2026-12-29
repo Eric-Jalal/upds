@@ -3,6 +3,7 @@ package broker
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,6 +20,12 @@ import (
 // none) and matches no deny pattern. In a pattern, * stands for any run of characters except a
 // slash: "compute.*" covers every Compute Engine permission, "s3:Get*" every S3 read that starts
 // with Get, "*.setIamPolicy" every permission that edits an allow policy.
+//
+// On Kubernetes a permission has a place, and a pattern is held against it part by part
+// (kube.Pattern): "*/*:*@shop" is everything in the namespace shop and nothing in shop-admin.
+// There an allow pattern has to hold all the permission gives, and a deny pattern refuses a
+// permission that gives any of what it names: a permission for every Secret of a namespace is
+// refused by a deny pattern that names one of them.
 //
 // This ceiling is the approval service's own. It does not replace a limit the platform enforces,
 // such as a permissions boundary on the AWS role: that one holds even if the service is taken over.
@@ -45,14 +52,18 @@ func (c *Ceiling) check(platform string) error {
 			if strings.TrimSpace(p) == "" || strings.ContainsAny(p, " \t\n") {
 				return fmt.Errorf("ceiling: %q is not a pattern", p)
 			}
+			if platform == "kubernetes" {
+				if _, err := kube.ParsePattern(p); err != nil {
+					return fmt.Errorf("ceiling: %w", err)
+				}
+				continue
+			}
 			if _, err := path.Match(p, ""); err != nil {
 				return fmt.Errorf("ceiling: pattern %q: %w", p, err)
 			}
 			switch {
 			case platform == "aws" && !strings.Contains(p, ":"):
 				return fmt.Errorf("ceiling: pattern %q can match no AWS action: they are written service:Action, as in s3:Get*", p)
-			case platform == "kubernetes" && (!strings.Contains(p, ":") || !strings.Contains(p, "/")):
-				return fmt.Errorf("ceiling: pattern %q can match no Kubernetes permission: they are written group/resource:verb, then @namespace and #name, as in apps/deployments:*@shop*", p)
 			case platform == "gcp" && strings.Contains(p, ":"):
 				return fmt.Errorf("ceiling: pattern %q can match no Google Cloud permission: they are written service.resource.verb, as in compute.instances.*", p)
 			}
@@ -70,15 +81,30 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 		return nil
 	}
 	var out []string
+	if platform == "kubernetes" {
+		// What upds knows are permissions without a place. A pattern is held against them by
+		// its resource and verb.
+		var perms []kube.Permission
+		for _, k := range known {
+			if perm, err := kube.Parse(k); err == nil {
+				perms = append(perms, perm)
+			}
+		}
+		for _, list := range [][]string{c.Allow, c.Deny} {
+			for _, p := range list {
+				pattern, err := kube.ParsePattern(p)
+				if err != nil || !slices.ContainsFunc(perms, pattern.Names) {
+					out = append(out, p)
+				}
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
 	for _, list := range [][]string{c.Allow, c.Deny} {
 	patterns:
 		for _, p := range list {
 			pattern := c.fold(platform, p)
-			if platform == "kubernetes" {
-				// What upds knows are permissions without a place. A pattern is held against
-				// them by its part before the place.
-				pattern = kube.Plain(pattern)
-			}
 			for _, k := range known {
 				if ok, _ := path.Match(pattern, c.fold(platform, k)); ok {
 					continue patterns
@@ -109,6 +135,9 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 	if c == nil {
 		return nil
 	}
+	if platform == "kubernetes" {
+		return c.outsideKubernetes(perms)
+	}
 	matches := func(patterns []string, perm string) bool {
 		for _, p := range patterns {
 			if ok, _ := path.Match(c.fold(platform, p), perm); ok {
@@ -122,6 +151,41 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 		f := c.fold(platform, perm)
 		if strings.ContainsAny(perm, "*?[") || (len(c.Allow) > 0 && !matches(c.Allow, f)) || matches(c.Deny, f) {
 			out = append(out, perm)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// outsideKubernetes is Outside for Kubernetes, where a permission has a place and is held
+// against a pattern part by part. What cannot be read as a permission is outside, and with a
+// pattern that cannot be read everything is: a ceiling that is not understood allows nothing.
+func (c *Ceiling) outsideKubernetes(perms []string) []string {
+	parse := func(list []string) ([]kube.Pattern, bool) {
+		var out []kube.Pattern
+		for _, text := range list {
+			p, err := kube.ParsePattern(text)
+			if err != nil {
+				return nil, false
+			}
+			out = append(out, p)
+		}
+		return out, true
+	}
+	allow, okAllow := parse(c.Allow)
+	deny, okDeny := parse(c.Deny)
+	var out []string
+	for _, text := range perms {
+		perm, err := kube.Parse(text)
+		inside := err == nil && okAllow && okDeny
+		if inside && len(allow) > 0 {
+			inside = slices.ContainsFunc(allow, func(p kube.Pattern) bool { return p.Covers(perm) })
+		}
+		if inside && slices.ContainsFunc(deny, func(p kube.Pattern) bool { return p.Touches(perm) }) {
+			inside = false
+		}
+		if !inside {
+			out = append(out, text)
 		}
 	}
 	sort.Strings(out)

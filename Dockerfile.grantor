@@ -8,7 +8,9 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /upds-grantor ./cmd/upd
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /upds-grantor /upds-grantor
-USER nonroot
+# The user nonroot of the base image, as a number: a cluster that asks for a user that is not
+# root cannot tell that from a name.
+USER 65532:65532
 # The configuration is mounted at /etc/upds/grantor.yaml, the key comes from a secret as
 # UPDS_GRANTOR_KEY, and the state directory is a volume that outlives the pod.
 ENTRYPOINT ["/upds-grantor", "run", "--config", "/etc/upds/grantor.yaml"]

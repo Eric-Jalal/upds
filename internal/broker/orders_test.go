@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -763,26 +764,55 @@ func TestKubernetesTargetInThePolicy(t *testing.T) {
 		"a claim that is not restricted":      "    kubernetes:\n      subject: \"User:ci:{actor}\"\n" + claims + grantorLines,
 		// A ceiling's patterns have to have the shape of a Kubernetes permission.
 		"a ceiling in another platform's words": good + "    ceiling:\n      allow: [\"compute.*\"]\n",
+		"a ceiling pattern with no verb":        good + "    ceiling:\n      deny: [\"core/secrets\"]\n",
+		// A block left over from another platform says where grants go a second time.
+		"a block of another platform": "    gcp:\n      project: my-project\n      member: serviceAccount:apply@my-project.iam.gserviceaccount.com\n" + good,
 	} {
 		if _, err := parse(body); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	// A ceiling in Kubernetes' own words: everything in one namespace, and never a Secret read.
-	withCeiling, err := parse(good + "    ceiling:\n      allow: [\"*/*:*@shop*\"]\n      deny: [\"core/secrets:get*\", \"core/secrets:list*\", \"core/secrets:watch*\"]\n")
+	// The deny patterns name no place, so they hold in every place.
+	withCeiling, err := parse(good + "    ceiling:\n      allow: [\"*/*:*@shop\"]\n      deny: [\"core/secrets:get\", \"core/secrets:list\", \"core/secrets:watch\"]\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	outside := withCeiling.Targets[0].Ceiling.Outside("kubernetes", []string{
-		"apps/deployments:patch@shop#web", "core/secrets:create@shop", "core/secrets:get@shop#token", "apps/deployments:get@billing#x", "core/nodes:list",
-	})
-	if strings.Join(outside, " ") != "apps/deployments:get@billing#x core/nodes:list core/secrets:get@shop#token" {
-		t.Errorf("outside the ceiling: %v", outside)
+	inside := []string{"apps/deployments:patch@shop#web", "core/secrets:create@shop", "apps/deployments/scale:patch@shop#web"}
+	outside := []string{
+		"core/secrets:get@shop#token",    // denied, although the pattern names no place
+		"core/secrets:list@shop",         // denied
+		"apps/deployments:get@billing#x", // another namespace
+		"core/secrets:create@shop-admin", // a namespace whose name only starts with shop
+		"core/nodes:list",                // across the cluster
+		"apps/deployments:patch",         // across the cluster, so wider than the namespace
+		"not a permission",
 	}
-	// A pattern is held against what upds knows by its part before the place, so a well-spelled
+	got := withCeiling.Targets[0].Ceiling.Outside("kubernetes", append(append([]string{}, inside...), outside...))
+	want := append([]string{}, outside...)
+	sort.Strings(want)
+	if strings.Join(got, " | ") != strings.Join(want, " | ") {
+		t.Errorf("outside the ceiling:\n%v\nwant:\n%v", got, want)
+	}
+	// A deny pattern refuses a permission that gives any of what it names: one for every Secret
+	// of the namespace gives the named one too.
+	named := &Ceiling{Deny: []string{"core/secrets:get@shop#token"}}
+	got = named.Outside("kubernetes", []string{"core/secrets:get@shop#token", "core/secrets:get@shop", "core/secrets:get", "core/secrets:get@shop#other", "core/secrets:get@billing"})
+	if strings.Join(got, " | ") != "core/secrets:get | core/secrets:get@shop | core/secrets:get@shop#token" {
+		t.Errorf("a deny pattern for one named Secret refuses: %v", got)
+	}
+	// A pattern is held against what upds knows by its resource and verb, so a well-spelled
 	// pattern with a place is not reported as matching nothing, and a misspelled one is.
-	c := &Ceiling{Allow: []string{"apps/deployments:*@shop*", "apps/deploymets:*@shop*"}}
-	if got := c.Unmatched("kubernetes", []string{"apps/deployments:get", "apps/deployments:patch"}); len(got) != 1 || got[0] != "apps/deploymets:*@shop*" {
+	c := &Ceiling{Allow: []string{"apps/deployments:*@shop", "apps/deploymets:*@shop"}, Deny: []string{"core/secrets:get"}}
+	if got := c.Unmatched("kubernetes", []string{"apps/deployments:get", "apps/deployments:patch", "core/secrets:get"}); len(got) != 1 || got[0] != "apps/deploymets:*@shop" {
 		t.Errorf("patterns that match nothing: %v", got)
+	}
+	// Where grants go is told by the target's platform, also in the note of a policy change.
+	old := *cfg.Targets[0]
+	changed := old
+	changed.Kubernetes = &KubeTarget{Subject: "Group:system:masters"}
+	changed.GCP, old.GCP = &GCPTarget{Project: "p", Member: "m", RoleID: "r"}, &GCPTarget{Project: "p", Member: "m", RoleID: "r"}
+	if where(&old) == where(&changed) || !strings.Contains(where(&changed), "Group:system:masters") {
+		t.Errorf("a changed subject is not told: %q, %q", where(&old), where(&changed))
 	}
 }

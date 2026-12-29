@@ -47,11 +47,11 @@ one of its own runs is applying.</p>
   <p>The landing zones that large organisations use keep one identity that can become administrator in
   every account. One service that can write grants everywhere would be a smaller copy of the same
   mistake. So the work is split three ways, and no part can do another's job.</p>
-  <aside class="note"><b>State</b>Built for AWS and Google Cloud: the approval service signs grant
-  orders, and a grantor beside each account or project carries them out. On AWS the two are tested
-  together over HTTPS against a stand-in for IAM. On Google Cloud the grantor uses the same grant
-  code as the one-process setup, and the two together have no test yet. Nothing has run against a
-  real account. One process that does both is still there for a small setup.</aside>
+  <aside class="note"><b>State</b>Built for AWS, Google Cloud and Kubernetes: the approval service
+  signs grant orders, and a grantor beside each account, project or cluster carries them out. On
+  each of the three the two are tested together over HTTPS against a stand-in for the platform.
+  Nothing has run against a real account or cluster. One process that does both is still there for
+  a small setup on AWS and Google Cloud.</aside>
 </div>
 <figure class="fig wide">
   <div class="scroll">{{figPlanes}}</div>
@@ -134,7 +134,7 @@ already have, and is made by the step that already makes that unit.</p>
   <tbody>
   <tr><td><strong>Target</strong></td><td>One role per account and repository</td><td>One service account per project and repository</td><td>One identity per namespace and repository</td><td>The team</td></tr>
   <tr><td><strong>Ceiling</strong></td><td>A boundary stamped when the account is made, guarded from the organisational unit</td><td>An organisation policy at the folder</td><td>An admission policy per cluster</td><td>Platform and security</td></tr>
-  <tr><td><strong>Grantor</strong></td><td>One narrow role per account</td><td>One per project or folder</td><td>One agent per cluster</td><td>Platform</td></tr>
+  <tr><td><strong>Grantor</strong></td><td>One narrow role per account</td><td>One per project or folder</td><td>One grantor per cluster</td><td>Platform</td></tr>
   <tr><td><strong>Approvers</strong></td><td colspan="3">The team that owns the target, taken from the same groups that own the repository</td><td>The team</td></tr>
   <tr><td><strong>Approval service</strong></td><td colspan="3">One per organisation or business unit</td><td>Platform</td></tr>
   </tbody>

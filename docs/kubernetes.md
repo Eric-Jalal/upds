@@ -106,21 +106,50 @@ targets:
       subject: "User:ci:{run_id}"        # User:<name>, Group:<name> or ServiceAccount:<namespace>:<name>
     claims: {repository: acme/infra, run_id: "*"}
     ceiling:
-      allow: ["*/*:*@shop*"]             # everything in the namespace shop
-      deny: ["core/secrets:get*", "core/secrets:list*", "core/secrets:watch*"]
+      allow: ["*/*:*@shop"]              # everything in the namespace shop, and in no other
+      deny: ["core/secrets:get", "core/secrets:list", "core/secrets:watch"]   # in every place
     grantor:
       keys: ["ed25519:…"]
 ```
 
 The approval service writes nothing into a cluster itself, so such a target needs a grantor. A
-claim in the subject, such as the run's id, makes the grant go to one run. A ceiling is written
-in the same words as a permission.
+claim in the subject, such as the run's id, makes the grant go to one run.
+
+### A ceiling's patterns
+
+A ceiling is written in the words of a permission, and each part of a pattern is held against the
+same part of the permission. A `*` stands for any run of characters inside its own part and never
+reaches into the next one.
+
+| Pattern | What it speaks of |
+|---|---|
+| `*/*:*@shop` | everything in the namespace `shop`. Not `shop-admin` |
+| `*/*:*@shop-*` | everything in the namespaces whose names start with `shop-` |
+| `apps/deployments:*@shop` | every verb on Deployments in `shop`, whatever the name |
+| `core/secrets:get` | reading a Secret, in every namespace and across the cluster |
+| `core/secrets:get@shop#token` | reading the Secret `token` in `shop` |
+| `core/pods/*:*` | every subresource of Pods, such as `pods/exec` |
+
+A pattern with no namespace speaks of every place. One with no name speaks of every name. The
+resource follows RBAC's own rules: `pods` is not `pods/exec`, `pods/*` is every subresource of
+pods, `*/scale` is that subresource of every resource, and `*` alone is every resource with every
+subresource.
+
+The two lists are read differently, each in the safe direction:
+
+* An **allow** pattern has to hold all that the permission gives. A permission for every Secret
+  of a namespace is not inside a pattern that names one Secret, and a permission across the
+  cluster is not inside a pattern for one namespace.
+* A **deny** pattern refuses a permission that gives any of what the pattern names. A permission
+  for every Secret of `shop` is refused by `deny: ["core/secrets:get@shop#token"]`, because it
+  gives that one too.
 
 [The grantor](grantor.md) runs in the cluster, as a pod. For an approved order it writes a Role
 and a RoleBinding in each namespace the order names, all under one name for the grant, labelled
 as its own and with the grant's end in an annotation. The role is written before its binding, and
 removed after it. If the cluster refuses one of the objects, what was written before is taken
-away again, so that a grant is never half given.
+back at once, so that a grant is never half given. Where that cannot be done either, the receipt
+says so and every round tries again until it is gone.
 
 ```yaml
 # the grantor's configuration, in the cluster
@@ -145,8 +174,15 @@ account of its pod.
 | Grant | a Role and a RoleBinding per namespace, bound to the run. Kubernetes has no expiry on a binding, so the grantor removes them at the grant's end | built |
 
 On Kubernetes a grant's end depends on the grantor running. A grantor that is down at that moment
-removes the grant when it is back. Where the cluster knows a pipeline run by its own token, a
-binding to a run that is over gives nothing to anyone, because nothing can be that run again.
+removes the grant when it is back. It finds the grants in two ways: in its own record, and in the
+cluster itself, where every object it wrote carries its label and the grant's end. So a grant
+ends also after the grantor's state was lost. A removal that fails is tried again in every round,
+and a grant is never given up while it may still be in the cluster. An order to end a grant early
+waits an hour for the grantor. A grantor that was away for longer removes the grant at its own
+end.
+
+Where the cluster knows a pipeline run by its own token, a binding to a run that is over gives
+nothing to anyone, because nothing can be that run again.
 
 ## State
 

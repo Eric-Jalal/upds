@@ -4,13 +4,9 @@
 # grant's end. To write a role that holds more than it holds itself it needs the verbs escalate
 # and bind. That is why the ceiling in ceiling.yaml is not optional: apply both, the ceiling first.
 #
-# Replace the three marked values, and apply as a cluster administrator. It is a guard rail, so
-# the pipeline it serves must never be the one that applies it.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: upds-system
----
+# Replace the marked values, and apply as a cluster administrator, after ceiling.yaml: that file
+# makes the namespace upds-system. It is a guard rail, so the pipeline it serves must never be
+# the one that applies it.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -19,6 +15,8 @@ metadata:
 ---
 # All the grantor may do, in a namespace it is bound in: write, read and remove roles and
 # bindings. It reads nothing else, and it holds no right to the workloads themselves.
+# list: it asks the cluster for its own grants whose time is up, by their label, so that a grant
+# ends also when the grantor's own record of it is lost.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -26,7 +24,7 @@ metadata:
 rules:
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles", "rolebindings"]
-    verbs: ["create", "get", "delete"]
+    verbs: ["create", "get", "list", "delete"]
   # escalate: write a role that holds what the grantor does not hold itself.
   # bind: bind such a role. The ceiling limits both to the roles of a grant.
   - apiGroups: ["rbac.authorization.k8s.io"]
@@ -96,7 +94,11 @@ spec:
     spec:
       serviceAccountName: upds-grantor
       securityContext:
+        # The user of the image, as a number: the kubelet cannot tell from a name that it is
+        # not root.
         runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault

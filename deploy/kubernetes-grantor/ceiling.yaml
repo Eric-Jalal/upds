@@ -5,9 +5,15 @@
 # only to the pipeline's identities.
 #
 # The API server enforces it, and the grantor has no right to change it. Apply it before
-# grantor.yaml, as a cluster administrator.
+# grantor.yaml, as a cluster administrator. It makes the namespace the grantor lives in, so that
+# nothing in grantor.yaml can come before its ceiling.
 #
 # Needs Kubernetes 1.30 or later (ValidatingAdmissionPolicy is stable there).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: upds-system
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -38,8 +44,10 @@ spec:
       message: "the grantor writes only the roles of a grant, named upds-o-..."
     - expression: "has(object.metadata.labels) && 'app.kubernetes.io/managed-by' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/managed-by'] == 'upds-grantor'"
       message: "a grant's role says whose it is"
-    - expression: "!has(object.rules) || object.rules.all(r, !('*' in r.verbs) && (!has(r.apiGroups) || !('*' in r.apiGroups)) && (!has(r.resources) || !('*' in r.resources)))"
-      message: "a grant holds no wildcard: its verbs, groups and resources are named"
+    # No * anywhere, also not inside a name: RBAC reads "*/token" as that subresource of every
+    # resource.
+    - expression: "!has(object.rules) || object.rules.all(r, !r.verbs.exists(v, v.contains('*')) && (!has(r.apiGroups) || !r.apiGroups.exists(g, g.contains('*'))) && (!has(r.resources) || !r.resources.exists(x, x.contains('*'))))"
+      message: "a grant holds no wildcard: its verbs, groups and resources are named in full"
     - expression: "!has(object.rules) || object.rules.all(r, !has(r.apiGroups) || !('rbac.authorization.k8s.io' in r.apiGroups))"
       message: "a grant does not reach roles and bindings: they decide who may do what"
     - expression: "!has(object.rules) || object.rules.all(r, !('impersonate' in r.verbs) && (!has(r.resources) || !('serviceaccounts/token' in r.resources)))"

@@ -214,6 +214,11 @@ func (c *Config) mine(grantee string) bool {
 	return err == nil && re.MatchString(grantee)
 }
 
+// slotted reports whether grants are written into a fixed number of places, the slots: inline
+// policies of one role on AWS, custom roles of one project on Google Cloud. On Kubernetes every
+// grant has objects of its own, so an order's slot limits nothing there.
+func (c *Config) slotted() bool { return c.Platform != "kubernetes" }
+
 // slotName is where the grant of a slot is written: the inline policy on AWS, the custom role on
 // Google Cloud. The names are the approval service's own (slot 0 has the plain name).
 func (c *Config) slotName(slot int) string {

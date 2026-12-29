@@ -39,7 +39,11 @@ type Kube struct {
 	Allow []string `yaml:"allow"`
 }
 
-var kubeSubject = regexp.MustCompile(`^(User|Group):\S+$|^ServiceAccount:[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?:\S+$`)
+var (
+	kubeSubject = regexp.MustCompile(`^(User|Group):\S+$|^ServiceAccount:[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?:\S+$`)
+	// A namespace's name is a DNS label.
+	kubeNamespace = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
 
 func (k *Kube) check() error {
 	if k == nil || k.Subject == "" {
@@ -52,7 +56,8 @@ func (k *Kube) check() error {
 		return errors.New("kubernetes.namespaces: name the namespaces this grantor may grant in")
 	}
 	for _, ns := range k.Namespaces {
-		if _, err := kube.Place("core/pods:get", true, ns, ""); err != nil {
+		// Held against the rule itself. An empty name is none, and must not pass for "default".
+		if !kubeNamespace.MatchString(ns) {
 			return fmt.Errorf("kubernetes.namespaces: %q is not a namespace's name", ns)
 		}
 	}
@@ -225,6 +230,8 @@ func (p *OnKubernetes) Write(ctx context.Context, c *Config, o *order.Order, id,
 		return m
 	}
 	var where []string
+	// What this call wrote, or found there as this grant's own from a try before, in order.
+	var written []string
 	for _, obj := range objects {
 		ns := obj.Metadata.Namespace
 		role := map[string]any{"apiVersion": obj.APIVersion, "kind": obj.Kind, "metadata": meta(ns), "rules": obj.Rules}
@@ -239,15 +246,137 @@ func (p *OnKubernetes) Write(ctx context.Context, c *Config, o *order.Order, id,
 			kind string
 			body map[string]any
 		}{{obj.Kind, role}, {obj.Kind + "Binding", binding}} {
-			if err := p.create(ctx, kindPath(w.kind, ns), objectName(id), id, w.body); err != nil {
-				return nil, "", fmt.Errorf("writing the %s in %s: %w", w.kind, placeName(ns), err)
+			collection := kindPath(w.kind, ns)
+			if err := p.create(ctx, collection, objectName(id), id, w.body); err != nil {
+				err = fmt.Errorf("writing the %s in %s: %w", w.kind, placeName(ns), err)
+				if unfinished(ctx, err) {
+					// Whether it was written is not known. The grantor does the order again.
+					return nil, "", err
+				}
+				// The cluster refused this object. A grant is whole or not there: what was
+				// written before is taken back, the last first, so a binding goes before its role.
+				if rmErr := p.takeBack(ctx, objectName(id), written); rmErr != nil {
+					return nil, "", &Left{Err: err, Cleanup: rmErr}
+				}
+				return nil, "", err
 			}
+			written = append(written, collection)
 		}
 		where = append(where, placeName(ns))
 	}
 	rec := p.Intend(c, o, id)
 	rec.Created, rec.Reason = p.now().Truncate(time.Second), reason
 	return rec, fmt.Sprintf("roles and bindings %s for %s in %s", objectName(id), o.Grantee, strings.Join(where, ", ")), nil
+}
+
+// takeBack removes the objects of one name from the collections they were written to, the last
+// first. What is gone already is no error.
+func (p *OnKubernetes) takeBack(ctx context.Context, name string, collections []string) error {
+	var errs []error
+	for i := len(collections) - 1; i >= 0; i-- {
+		if err := p.delete(ctx, collections[i], name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// delete removes one object. One that is gone already is no error.
+func (p *OnKubernetes) delete(ctx context.Context, collection, name string) error {
+	status, raw, err := p.call(ctx, http.MethodDelete, collection+"/"+url.PathEscape(name), nil)
+	switch {
+	case err != nil:
+		return err
+	case status != http.StatusOK && status != http.StatusAccepted && status != http.StatusNotFound:
+		return fmt.Errorf("removing %s from %s: %w", name, collection, apiFailure(status, raw))
+	}
+	return nil
+}
+
+// EndsByItself implements Platform. A binding has no end on Kubernetes: a grant gives what it
+// gives until its objects are removed.
+func (p *OnKubernetes) EndsByItself() bool { return false }
+
+// Reconcile implements Reconciler. Every object the grantor writes carries its label and the
+// grant's end, so the cluster itself says which grants are on it. The ones whose time is up are
+// removed here, bindings first. This is what ends a grant when the grantor's own record of it
+// is gone: after its state was lost, or after a removal that failed for a long time.
+//
+// An object under the grantor's label and name with no end that can be read is removed too. A
+// grant is for a time, and one that says no time must not stay.
+func (p *OnKubernetes) Reconcile(ctx context.Context, c *Config) error {
+	places := append([]string{}, c.Kubernetes.Namespaces...)
+	sort.Strings(places)
+	if c.Kubernetes.Cluster {
+		places = append(places, "")
+	}
+	now := p.now()
+	var errs []error
+	for _, suffix := range []string{"Binding", ""} {
+		for _, ns := range places {
+			kind := "Role" + suffix
+			if ns == "" {
+				kind = "ClusterRole" + suffix
+			}
+			collection := kindPath(kind, ns)
+			names, err := p.ended(ctx, collection, now)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("looking for ended grants among the %ss of %s: %w", kind, placeName(ns), err))
+				continue
+			}
+			for _, name := range names {
+				if err := p.delete(ctx, collection, name); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ended lists the grantor's objects of a collection whose time is up.
+func (p *OnKubernetes) ended(ctx context.Context, collection string, now time.Time) ([]string, error) {
+	var names []string
+	query := url.Values{"labelSelector": {labelManagedBy + "=" + managedBy}, "limit": {"500"}}
+	for {
+		status, raw, err := p.call(ctx, http.MethodGet, collection+"?"+query.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, apiFailure(status, raw)
+		}
+		var list struct {
+			Metadata struct {
+				Continue string `json:"continue"`
+			} `json:"metadata"`
+			Items []struct {
+				Metadata struct {
+					Name        string            `json:"name"`
+					Labels      map[string]string `json:"labels"`
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, fmt.Errorf("the API server's list cannot be read: %w", err)
+		}
+		for _, item := range list.Items {
+			m := item.Metadata
+			// Only what carries the grantor's label and name is the grantor's to remove,
+			// whatever the server sent back.
+			if m.Labels[labelManagedBy] != managedBy || !strings.HasPrefix(m.Name, "upds-") {
+				continue
+			}
+			if end, err := time.Parse(time.RFC3339, m.Annotations[noteExpires]); err != nil || !end.After(now) {
+				names = append(names, m.Name)
+			}
+		}
+		if list.Metadata.Continue == "" {
+			return names, nil
+		}
+		query.Set("continue", list.Metadata.Continue)
+	}
 }
 
 func placeName(namespace string) string {
@@ -321,12 +450,8 @@ func (p *OnKubernetes) Remove(ctx context.Context, rec *grant.Record) error {
 			if ns == "" {
 				kind = "ClusterRole" + suffix
 			}
-			status, raw, err := p.call(ctx, http.MethodDelete, kindPath(kind, ns)+"/"+url.PathEscape(rec.Role), nil)
-			switch {
-			case err != nil:
+			if err := p.delete(ctx, kindPath(kind, ns), rec.Role); err != nil {
 				errs = append(errs, err)
-			case status != http.StatusOK && status != http.StatusAccepted && status != http.StatusNotFound:
-				errs = append(errs, fmt.Errorf("removing the %s in %s: %w", kind, placeName(ns), apiFailure(status, raw)))
 			}
 		}
 	}

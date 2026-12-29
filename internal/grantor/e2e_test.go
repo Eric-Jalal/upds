@@ -259,6 +259,7 @@ func TestBrokerAndGrantorTogetherOnKubernetes(t *testing.T) {
       keys: ["GRANTOR"]
 `)
 	cluster := newFakeCluster(t)
+	cluster.bound = []string{"shop", "billing"}
 	x.run("platform: kubernetes\nkubernetes:\n  subject: \"User:ci:{run_id}\"\n  namespaces: [shop, billing]\n",
 		grantor.KubernetesAt(cluster.srv.URL, cluster.srv.Client(), "pod-token"))
 	granted, poll := x.ask("../derive/testdata/kubernetes-plan.json", func() {

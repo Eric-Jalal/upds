@@ -549,6 +549,10 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 			t.AWS.PolicyName = "upds-" + t.Name
 		}
 	case "kubernetes":
+		if t.GCP != nil || t.AWS != nil {
+			// A block left over from another platform says where grants go a second time.
+			return fmt.Errorf("a kubernetes target takes no gcp or aws block")
+		}
 		if t.Kubernetes == nil || !kubeSubjectPattern.MatchString(placeholderPattern.ReplaceAllString(t.Kubernetes.Subject, "x")) {
 			return fmt.Errorf("kubernetes.subject is required: User:<name>, Group:<name> or ServiceAccount:<namespace>:<name>")
 		}

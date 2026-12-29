@@ -582,6 +582,9 @@ func describe(p *broker.Policy) {
 		if t.AWS != nil {
 			grantee = "role " + t.AWS.Role + " inline policy " + t.AWS.PolicyName
 		}
+		if t.Platform == "kubernetes" && t.Kubernetes != nil {
+			grantee = "subject " + t.Kubernetes.Subject + ", written by the cluster's own grantor"
+		}
 		fmt.Printf("target %s (%s): %s; %d approval(s), %d when risky; ttl %s, max %s\n", t.Name, t.Platform, grantee,
 			t.Approvals, t.ApprovalsRisky, time.Duration(t.TTL), time.Duration(t.MaxTTL))
 	}

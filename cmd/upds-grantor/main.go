@@ -187,10 +187,14 @@ func describe(c *grantor.Config, key ed25519.PrivateKey, trusted []ed25519.Publi
 	case "gcp":
 		fmt.Fprintf(&b, "grants to %s and to nothing else, in project %s, in the role %s (%d slot(s))\n", c.GCP.Member, c.GCP.Project, c.GCP.RoleID, c.Slots)
 	case "kubernetes":
-		where := "in the namespaces " + strings.Join(c.Kubernetes.Namespaces, ", ")
-		if c.Kubernetes.Cluster {
-			where += ", and across the cluster"
+		var places []string
+		if len(c.Kubernetes.Namespaces) > 0 {
+			places = append(places, "in the namespaces "+strings.Join(c.Kubernetes.Namespaces, ", "))
 		}
+		if c.Kubernetes.Cluster {
+			places = append(places, "across the cluster")
+		}
+		where := strings.Join(places, ", and ")
 		fmt.Fprintf(&b, "grants to %s and to nothing else, %s\n", c.Kubernetes.Subject, where)
 		if len(c.Kubernetes.Allow) == 0 {
 			fmt.Fprintf(&b, "never grants a write on roles or bindings, nor acting as someone else\n")

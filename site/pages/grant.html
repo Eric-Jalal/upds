@@ -36,7 +36,9 @@
   <aside class="note"><b>State</b>Grants on AWS and Google Cloud are in release v1.0.0. The ceilings
   are built since: one in the approval policy, and one that each platform enforces. The platform
   ceilings are tested against stand-ins and have not been applied to a real account or organisation.
-  The Kubernetes grant is designed. This page says so row by row.</aside>
+  The Kubernetes grant is built since too: the exact roles for a plan, and the grantor that writes
+  them into a cluster and removes them. It is tested against a stand-in for the API server and has
+  not been applied to a real cluster. This page says so row by row.</aside>
 </div>
 <div class="tablewrap wide">
 <table>
@@ -50,11 +52,11 @@
   <tr><td><strong>Ceiling</strong></td>
     <td>A permissions boundary on the role. IAM is allowed in it by name, on what the stack owns. Neither the role nor the grantor can change it.</td>
     <td>An organisation policy: the grant roles may be given to the deploy identity and to nobody else. The grantor cannot change it.</td>
-    <td>An admission policy on what the grantor may write: which namespaces, never RBAC objects, never wildcards.</td></tr>
+    <td>Admission policies on what the grantor may write: only the roles of a grant, never RBAC objects, never wildcards, bound only to the pipeline's identities. The grantor itself is bound in named namespaces only.</td></tr>
   <tr><td><strong>Grantor</strong></td>
     <td>Three IAM actions on that one role.</td>
     <td>Role Administrator, and Project IAM Admin limited by a condition to the grant roles.</td>
-    <td>A small agent in the cluster. It fetches signed grants and needs no way in from outside.</td></tr>
+    <td>The grantor, as a pod in the cluster. It fetches signed orders and needs no way in from outside.</td></tr>
   <tr><td><strong>Grant</strong></td>
     <td>An inline policy. Every statement ends at the expiry.</td>
     <td>A custom role with exactly the approved permissions, bound with a time condition.</td>
@@ -62,11 +64,11 @@
   <tr><td><strong>What ends it</strong></td>
     <td>The condition in the policy. The platform.</td>
     <td>The condition in the binding. The platform.</td>
-    <td>The agent. Kubernetes has no expiry on a binding.</td></tr>
+    <td>The grantor, which removes it. Kubernetes has no expiry on a binding.</td></tr>
   <tr><td><strong>State</strong></td>
     <td>Grant built. Ceiling built, {{n "aws_target_tests"}} tests against a stand-in. Not applied to a real account.</td>
     <td>Grant built. Ceiling built, {{n "gcp_ceiling_tests"}} tests against a stand-in. Not applied to a real organisation.</td>
-    <td>The exact roles for a plan are built. Writing them into a cluster is designed.</td></tr>
+    <td>Grant built, with its grantor, tested against a stand-in for the API server. Ceiling written as admission policies that no API server has read yet. Not applied to a real cluster.</td></tr>
   </tbody>
 </table>
 </div>
@@ -178,7 +180,7 @@ the way the platforms' APIs are documented to. It has not been run against a rea
   <tr><td>Google Cloud</td><td>The right to edit a project's policy can be limited to certain roles. It cannot be limited to certain members.</td><td>The ceiling needs an organisation policy, so it needs an organisation.</td><td>A condition on who receives a role.</td></tr>
   <tr><td>Google Cloud</td><td>The conditions of that organisation policy have no "not", and hold at most {{n "gcp_constraint_condition_chars"}} characters. A new policy takes up to {{n "gcp_constraint_minutes"}} minutes to apply.</td><td>The rule has to list everything that may pass, and it suits a ceiling set once.</td><td>Negation in those conditions.</td></tr>
   <tr><td>Google Cloud</td><td>A policy change takes effect in typically {{n "gcp_propagation_typical_minutes"}} minutes.</td><td>Every run waits before it can apply.</td><td>Faster effect for time-bound bindings.</td></tr>
-  <tr><td>Kubernetes</td><td>A RoleBinding has no expiry.</td><td>An agent has to delete it, and a missed delete leaves it in place.</td><td>An expiry on the binding.</td></tr>
+  <tr><td>Kubernetes</td><td>A RoleBinding has no expiry.</td><td>The grantor has to delete it. While the grantor is down, a grant that has ended stays in place.</td><td>An expiry on the binding.</td></tr>
   </tbody>
 </table>
 </div>
