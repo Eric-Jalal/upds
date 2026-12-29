@@ -249,7 +249,7 @@ func cmdExec(args []string, stdout io.Writer) error {
 	cmd := exec.Command(pos[1], pos[2:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, os.Stderr
 	cmd.Env = grant.ScopedEnv(os.Environ(), creds)
-	err = runChild(cmd, nil)
+	err = runChild(cmd, nil, nil)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return exitCode{exitErr.ExitCode(), ""}
@@ -278,7 +278,6 @@ func awsClients(ctx context.Context) (*grant.AWS, error) {
 	return &grant.AWS{IAM: iam.NewFromConfig(cfg), STS: sts.NewFromConfig(cfg), Now: time.Now}, nil
 }
 
-// isTerminal reports whether f is a terminal (a character device such as /dev/null is not).
 // iamCredentialsBase is where a token of another service account is asked for.
 var iamCredentialsBase = "https://iamcredentials.googleapis.com/v1/"
 
@@ -294,33 +293,52 @@ func gcpGranteeClient(ctx context.Context) (*http.Client, error) {
 	if err != nil || account == "" {
 		return base, err
 	}
-	token, err := accessTokenFor(ctx, base, account)
+	source := &accountTokens{ctx: ctx, client: base, account: account}
+	first, err := source.Token()
 	if err != nil {
-		return nil, fmt.Errorf("becoming %s (GOOGLE_IMPERSONATE_SERVICE_ACCOUNT): %w", account, err)
+		return nil, err
 	}
-	return oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})), nil
+	// A wait may last longer than one token does. The token is asked for again when it has run out.
+	return oauth2.NewClient(ctx, oauth2.ReuseTokenSource(first, source)), nil
+}
+
+// accountTokens gives tokens of a service account, each asked for as the identity of client.
+type accountTokens struct {
+	ctx     context.Context
+	client  *http.Client
+	account string
+}
+
+// Token implements oauth2.TokenSource.
+func (a *accountTokens) Token() (*oauth2.Token, error) {
+	token, expires, err := accessTokenFor(a.ctx, a.client, a.account)
+	if err != nil {
+		return nil, fmt.Errorf("becoming %s (GOOGLE_IMPERSONATE_SERVICE_ACCOUNT): %w", a.account, err)
+	}
+	return &oauth2.Token{AccessToken: token, Expiry: expires}, nil
 }
 
 // accessTokenFor asks Google for a short-lived token of a service account, as the identity of
-// the client, which has to hold the right to make tokens for it.
-func accessTokenFor(ctx context.Context, client *http.Client, account string) (string, error) {
+// the client, which has to hold the right to make tokens for it. It says when the token ends.
+func accessTokenFor(ctx context.Context, client *http.Client, account string) (string, time.Time, error) {
 	if !serviceAccountEmail.MatchString(account) {
-		return "", errors.New("not a service account's address")
+		return "", time.Time{}, errors.New("not a service account's address")
 	}
 	body := strings.NewReader(`{"scope":["https://www.googleapis.com/auth/cloud-platform"],"lifetime":"900s"}`)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, iamCredentialsBase+"projects/-/serviceAccounts/"+url.PathEscape(account)+":generateAccessToken", body)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var out struct {
 		AccessToken string `json:"accessToken"`
+		ExpireTime  string `json:"expireTime"`
 		Error       struct {
 			Message string `json:"message"`
 		} `json:"error"`
@@ -330,11 +348,17 @@ func accessTokenFor(ctx context.Context, client *http.Client, account string) (s
 		if out.Error.Message == "" {
 			out.Error.Message = resp.Status
 		}
-		return "", errors.New(out.Error.Message)
+		return "", time.Time{}, errors.New(out.Error.Message)
 	}
-	return out.AccessToken, nil
+	// A token whose end cannot be read is taken to end soon, so that it is asked for again.
+	expires, err := time.Parse(time.RFC3339, out.ExpireTime)
+	if err != nil {
+		expires = time.Now().Add(5 * time.Minute)
+	}
+	return out.AccessToken, expires, nil
 }
 
+// isTerminal reports whether f is a terminal (a character device such as /dev/null is not).
 func isTerminal(f *os.File) bool {
 	return term.IsTerminal(int(f.Fd()))
 }

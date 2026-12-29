@@ -43,6 +43,12 @@ func cmdRun(args []string, stdout io.Writer) error {
 	}
 	command := args[split+1:]
 
+	// The two stop signals are held for as long as this command lives, also while the grant is
+	// being ended at the very end: a second Ctrl-C then must not take upds away before the
+	// broker was told. (Deferred first, so it is released last.)
+	hold := make(chan os.Signal, 8)
+	signal.Notify(hold, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(hold)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	rec, err := f.ask(ctx, pos, stdout)
@@ -67,9 +73,6 @@ func cmdRun(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if ctx.Err() != nil {
-		return exitCode{exitDenied, "told to stop before the command was started"}
-	}
 	// The approval may have taken half an hour. What is run now has to be what was approved.
 	if err := f.planUnchanged(); err != nil {
 		return exitCode{1, err.Error()}
@@ -77,12 +80,15 @@ func cmdRun(args []string, stdout io.Writer) error {
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// From here the signals go to the command, and the grant is ended only when the command
-	// itself is over, however long it takes to stop.
-	err = runChild(cmd, stop)
+	// itself is over, however long it takes to stop. A signal that came before this line is in
+	// ctx, and the command is then not started at all.
+	err = runChild(cmd, ctx, stop)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, errToldToStop):
+		return exitCode{exitDenied, "told to stop before the command was started"}
 	case errors.As(err, &exit):
 		if code := exit.ExitCode(); code > 0 {
 			return exitCode{code, ""}
@@ -92,6 +98,9 @@ func cmdRun(args []string, stdout io.Writer) error {
 	return fmt.Errorf("run: %w", err)
 }
 
+// errToldToStop is what runChild answers when a stop signal came before the command was started.
+var errToldToStop = errors.New("told to stop")
+
 // runChild starts a prepared command and waits until it is over. Signals are handed to it the
 // way terraform needs them: terraform stops cleanly on one interrupt, and on a second one it
 // quits at once with its lock held. At a terminal Ctrl-C reaches the command already, because it
@@ -99,18 +108,23 @@ func cmdRun(args []string, stdout io.Writer) error {
 // gets a process group of its own and each signal is passed on once. The command is never
 // killed for being slow to stop: terraform may be waiting for the cloud to finish what it began.
 //
-// before is called once this function has taken over the signals, for a caller that held them
-// until now.
-func runChild(cmd *exec.Cmd, before func()) error {
+// A caller that listened for signals until now gives its context and the function that ends its
+// listening. This function takes the signals over first and looks at the context after that, so
+// a signal is either seen there, and the command is not started, or handed to the command. None
+// falls between the two.
+func runChild(cmd *exec.Cmd, until context.Context, release func()) error {
 	interactive := isTerminal(os.Stdin)
 	if !interactive {
 		ownProcessGroup(cmd)
 	}
-	signals := make(chan os.Signal, 4)
+	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	if before != nil {
-		before()
+	if until != nil && until.Err() != nil {
+		return errToldToStop
+	}
+	if release != nil {
+		release()
 	}
 	if err := cmd.Start(); err != nil {
 		return err

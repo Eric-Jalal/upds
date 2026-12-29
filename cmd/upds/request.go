@@ -39,6 +39,7 @@ type requestFlags struct {
 	wait, waitIAM                                                                                 *time.Duration
 	// envErr is a setting in the environment that could not be read.
 	envErr error
+	fs     *flag.FlagSet
 	// approvedPath and approvedSum are the file whose hash the approver is shown, and that hash.
 	approvedPath, approvedSum string
 	pr                        *int
@@ -47,6 +48,7 @@ type requestFlags struct {
 }
 
 func (f *requestFlags) register(fs *flag.FlagSet) {
+	f.fs = fs
 	f.brokerURL = fs.String("broker", os.Getenv("UPDS_BROKER"), "broker URL (or UPDS_BROKER)")
 	f.target = fs.String("target", os.Getenv("UPDS_TARGET"), "broker target (or UPDS_TARGET)")
 	f.phase = fs.String("phase", "apply", "apply: grant what the plan needs; plan: grant the reads a plan needs, before planning")
@@ -82,6 +84,13 @@ func envDuration(name string, otherwise time.Duration) (time.Duration, error) {
 	return d, nil
 }
 
+// given reports whether a flag was written on the command line.
+func (f *requestFlags) given(name string) bool {
+	found := false
+	f.fs.Visit(func(fl *flag.Flag) { found = found || fl.Name == name })
+	return found
+}
+
 // record is where the request is kept while it lives: the file given with -o, or a file of
 // the Atlantis project's own outside its clone, or .upds-request.json in this directory.
 func (f *requestFlags) record() string { return recordPath(*f.out, *f.atlantis) }
@@ -113,12 +122,42 @@ func atlantisRecord() string {
 		}
 		state = filepath.Join(home, ".upds")
 	}
-	project := os.Getenv("PROJECT_NAME")
+	// Project and directory both go in: two projects may share a directory, and a project may
+	// have no name.
+	parts := []string{os.Getenv("BASE_REPO_OWNER"), os.Getenv("BASE_REPO_NAME"), os.Getenv("PULL_NUM"),
+		os.Getenv("PROJECT_NAME"), os.Getenv("REPO_REL_DIR"), os.Getenv("WORKSPACE")}
+	project := parts[3]
 	if project == "" {
-		project = os.Getenv("REPO_REL_DIR")
+		project = parts[4]
 	}
-	return filepath.Join(state, "atlantis", pathPart(os.Getenv("BASE_REPO_OWNER")), pathPart(os.Getenv("BASE_REPO_NAME")),
-		pathPart(os.Getenv("PULL_NUM")), pathPart(project), pathPart(os.Getenv("WORKSPACE"))+".json")
+	// The names are made safe for a path, which can make two different names alike: envs/prod_eu
+	// and envs_prod/eu. A digest of the names as they were keeps two projects from ever sharing
+	// a record. One that held the other's record would end the other's grant.
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return filepath.Join(state, "atlantis", pathPart(parts[0]), pathPart(parts[1]), pathPart(parts[2]),
+		pathPart(project), pathPart(parts[5])+"-"+hex.EncodeToString(sum[:6])+".json")
+}
+
+// pruneRecords removes the records of Atlantis projects that are older than any grant can be.
+// A pull request that was closed after a plan that failed leaves one behind.
+func pruneRecords(file string) {
+	root := file
+	for filepath.Base(root) != "atlantis" && root != filepath.Dir(root) {
+		root = filepath.Dir(root)
+	}
+	if filepath.Base(root) != "atlantis" {
+		return
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") || path == file {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.ModTime().Before(old) {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
 }
 
 // pathPart makes one name of a path from text that comes from outside: letters, digits, dots,
@@ -213,7 +252,8 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	brokerURL, target, phase, planFile, typesFrom, types, ttl := f.brokerURL, f.target, f.phase, f.planFile, f.typesFrom, f.types, f.ttl
 	wait, audience, tokenEnv, waitIAM, pr := f.wait, f.audience, f.tokenEnv, f.waitIAM, f.pr
 	out := f.record()
-	if f.envErr != nil {
+	if f.envErr != nil && !f.given("wait-iam") {
+		// A setting that cannot be read is said. One the command line replaces does no harm.
 		return rec, exitCode{exitUsage, f.envErr.Error()}
 	}
 	if *brokerURL == "" || *target == "" {
@@ -301,16 +341,25 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	if err != nil {
 		return rec, err
 	}
+	// The call that makes the request is not cut short by a stop signal. Cut short, the broker
+	// could hold a request whose id nobody here ever learned, and nobody could withdraw it.
 	var created map[string]any
-	if err := call(ctx, http.MethodPost, base+"/api/v1/requests", token, body, &created); err != nil {
+	if err := call(context.WithoutCancel(ctx), http.MethodPost, base+"/api/v1/requests", token, body, &created); err != nil {
 		return rec, err
 	}
 	rec = requestRecord{Broker: base, ID: str(created["id"]), PollToken: str(created["poll_token"])}
+	if ctx.Err() != nil {
+		withdraw(rec)
+		return rec, exitCode{exitDenied, "stopped before the request was sent on; it was withdrawn"}
+	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
 	}
 	if err := writeRequestRecord(out, rec); err != nil {
 		return rec, err
+	}
+	if *f.atlantis {
+		pruneRecords(out)
 	}
 	if list, _ := created["reported_dropped"].([]any); len(list) > 0 {
 		dropped := toStrings(list)
@@ -453,6 +502,8 @@ func cmdDone(args []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "upds: request %s is %s\n", rec.ID, status)
+	// The request is over, and its record lets nobody do anything any more.
+	forgetRecord(*in, rec)
 	return nil
 }
 

@@ -4,7 +4,10 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -89,6 +92,37 @@ func TestRunHandsOneSignalToTheCommand(t *testing.T) {
 	told, err := os.ReadFile(marker)
 	if err != nil || string(told) != "1" {
 		t.Errorf("the command was told to stop %q time(s), %v", told, err)
+	}
+	if b.done != 1 {
+		t.Errorf("the grant was ended %d time(s)", b.done)
+	}
+}
+
+// A stop signal that came before the command was started: the command is not started.
+func TestRunDoesNotStartACommandItWasToldToStop(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	t.Setenv("UPDS_TEST_COMMAND_EXIT", "0")
+	t.Setenv("UPDS_TEST_MARKER", marker)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	released := false
+	err := runChild(exec.Command(os.Args[0]), ctx, func() { released = true })
+	if !errors.Is(err, errToldToStop) || released {
+		t.Errorf("a command after a stop signal: %v, the caller's listening was ended: %v", err, released)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Error("the command was started although upds had been told to stop")
+	}
+}
+
+// The command is over and upds is telling the broker. A second stop signal in that moment must
+// not take upds away: the grant would stay until its own end.
+func TestRunEndsTheGrantThroughASecondSignal(t *testing.T) {
+	b := newTestBroker(t, "granted")
+	b.onDone = func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) }
+	t.Setenv("UPDS_TEST_COMMAND_EXIT", "0")
+	if err := cmdRun(runArgs(t, b), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
 	}
 	if b.done != 1 {
 		t.Errorf("the grant was ended %d time(s)", b.done)

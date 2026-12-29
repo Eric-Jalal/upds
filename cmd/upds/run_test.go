@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The command a test hands to `upds run` is this test binary itself, told by a variable in its
@@ -60,6 +62,8 @@ type testBroker struct {
 	calls   []string
 	// onPoll is called when the request's state is asked for, before the answer.
 	onPoll func()
+	// onDone is called when the request is ended, before the answer.
+	onDone func()
 	// stuck makes the broker fail every call that ends a request.
 	stuck bool
 }
@@ -92,6 +96,9 @@ func newTestBroker(t *testing.T, status string) *testBroker {
 			if b.stuck {
 				w.WriteHeader(500)
 				return
+			}
+			if b.onDone != nil {
+				b.onDone()
 			}
 			b.done++
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "revoked"})
@@ -207,9 +214,15 @@ func TestRunDoesNotRunWithoutAGrant(t *testing.T) {
 	if b.done != 1 {
 		t.Errorf("the grant for the plan that changed was ended %d time(s)", b.done)
 	}
-	// A setting in the environment that cannot be read is said, not passed over.
+	// A setting in the environment that cannot be read is said, not passed over. The tests give
+	// --wait-iam themselves, which replaces the setting, so it is taken out for this one.
 	t.Setenv("UPDS_WAIT_IAM", "off")
-	if err := cmdRun(runArgs(t, newTestBroker(t, "granted")), &bytes.Buffer{}); !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(ec.msg, "UPDS_WAIT_IAM=off is not a length of time") {
+	args := runArgs(t, newTestBroker(t, "granted"))
+	if err := cmdRun(args, &bytes.Buffer{}); err != nil {
+		t.Errorf("a setting that cannot be read, replaced on the command line: %v", err)
+	}
+	at := slices.Index(args, "--wait-iam")
+	if err := cmdRun(slices.Delete(slices.Clone(args), at, at+2), &bytes.Buffer{}); !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(ec.msg, "UPDS_WAIT_IAM=off is not a length of time") {
 		t.Errorf("UPDS_WAIT_IAM=off: %v", err)
 	}
 	t.Setenv("UPDS_WAIT_IAM", "")
@@ -281,15 +294,54 @@ func TestRecordOfAnAtlantisProject(t *testing.T) {
 	for k, v := range map[string]string{"BASE_REPO_OWNER": "acme", "BASE_REPO_NAME": "infra", "PULL_NUM": "42", "PROJECT_NAME": "", "REPO_REL_DIR": "stacks/shop", "WORKSPACE": "default"} {
 		t.Setenv(k, v)
 	}
-	if got, want := recordPath("", true), filepath.Join(state, "atlantis", "acme", "infra", "42", "stacks_shop", "default.json"); got != want {
-		t.Errorf("the record of a project with no name: %s, want %s", got, want)
+	first := recordPath("", true)
+	if dir, name := filepath.Split(first); dir != filepath.Join(state, "atlantis", "acme", "infra", "42", "stacks_shop")+string(filepath.Separator) ||
+		!regexp.MustCompile(`^default-[0-9a-f]{12}\.json$`).MatchString(name) {
+		t.Errorf("the record of a project with no name: %s", first)
+	}
+	if recordPath("", true) != first {
+		t.Error("the same project gets another record the second time")
+	}
+	// Two directories whose names look alike once they are made safe for a path. They must not
+	// share a record: the project that held the other's record would end the other's grant.
+	t.Setenv("REPO_REL_DIR", "envs/prod_eu")
+	one := recordPath("", true)
+	t.Setenv("REPO_REL_DIR", "envs_prod/eu")
+	other := recordPath("", true)
+	if one == other || filepath.Dir(one) != filepath.Dir(other) {
+		t.Errorf("two projects with names that look alike: %s and %s", one, other)
+	}
+	// So with a project's name and without, in the same directory.
+	t.Setenv("PROJECT_NAME", "envs_prod_eu")
+	if named := recordPath("", true); named == one || named == other {
+		t.Errorf("a named project shares a record: %s", named)
 	}
 	t.Setenv("PROJECT_NAME", "../../../../etc")
 	t.Setenv("WORKSPACE", "..")
 	t.Setenv("PULL_NUM", "")
 	got := recordPath("", true)
-	if rel, err := filepath.Rel(state, got); err != nil || strings.HasPrefix(rel, "..") || got != filepath.Join(state, "atlantis", "acme", "infra", "_", ".._.._.._.._etc", "_.json") {
+	if rel, err := filepath.Rel(state, got); err != nil || strings.HasPrefix(rel, "..") ||
+		filepath.Dir(got) != filepath.Join(state, "atlantis", "acme", "infra", "_", ".._.._.._.._etc") || !strings.HasPrefix(filepath.Base(got), "_-") {
 		t.Errorf("names that try to leave the state directory: %s", got)
+	}
+	// A record that is older than any grant can be is cleared away when a new one is written.
+	stale := filepath.Join(state, "atlantis", "acme", "infra", "7", "shop", "default-000000000000.json")
+	fresh := filepath.Join(state, "atlantis", "acme", "infra", "8", "shop", "default-000000000000.json")
+	for _, f := range []string{stale, fresh} {
+		if err := writeRequestRecord(f, requestRecord{ID: "old"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := time.Now().Add(-72 * time.Hour)
+	if err := os.Chtimes(stale, long, long); err != nil {
+		t.Fatal(err)
+	}
+	pruneRecords(got)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("a record of three days ago is still there: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("a record of today was cleared away: %v", err)
 	}
 	// A file that is named wins, and without --atlantis the record is where it always was.
 	if recordPath("here.json", true) != "here.json" || recordPath("", false) != ".upds-request.json" {
@@ -313,7 +365,12 @@ func TestTheWaitAsksAsTheIdentityTerraformRunsAs(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": "Permission iam.serviceAccounts.getAccessToken denied"}})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "the-deploy-accounts-token", "expireTime": "2027-01-12T10:20:00Z"})
+		// The first token has run out already. The ones after it last.
+		ends := time.Now().Add(time.Hour)
+		if len(asked) == 1 {
+			ends = time.Now().Add(-time.Minute)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "the-deploy-accounts-token", "expireTime": ends.Format(time.RFC3339)})
 	}))
 	defer google.Close()
 	before := iamCredentialsBase
@@ -333,8 +390,16 @@ func TestTheWaitAsksAsTheIdentityTerraformRunsAs(t *testing.T) {
 	if _, err := client.Get(api.URL); err != nil || seen != "Bearer the-deploy-accounts-token" {
 		t.Errorf("the wait asks with %q, %v", seen, err)
 	}
-	if len(asked) != 1 || !strings.Contains(asked[0], `"scope":["https://www.googleapis.com/auth/cloud-platform"]`) {
+	if !strings.Contains(asked[0], `"scope":["https://www.googleapis.com/auth/cloud-platform"]`) {
 		t.Errorf("asked Google: %v", asked)
+	}
+	// A wait can outlast a token. One that has run out is asked for again, and one that lasts
+	// is used again.
+	if len(asked) != 2 {
+		t.Errorf("a token that had run out: Google was asked %d time(s)", len(asked))
+	}
+	if _, err := client.Get(api.URL); err != nil || len(asked) != 2 {
+		t.Errorf("a token that lasts: Google was asked %d time(s), %v", len(asked), err)
 	}
 	// With no such account named, it is the identity at hand.
 	t.Setenv("GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", "")
@@ -350,7 +415,7 @@ func TestTheWaitAsksAsTheIdentityTerraformRunsAs(t *testing.T) {
 		t.Errorf("an account that may not be become: %v", err)
 	}
 	t.Setenv("GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", "terraform-apply@shop-prod.iam.gserviceaccount.com/../other")
-	if _, err := gcpGranteeClient(context.Background()); err == nil || len(asked) != 2 {
+	if _, err := gcpGranteeClient(context.Background()); err == nil || len(asked) != 3 {
 		t.Errorf("a name that is no service account's: %v, and Google was asked %d time(s)", err, len(asked))
 	}
 }

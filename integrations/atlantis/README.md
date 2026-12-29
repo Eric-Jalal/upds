@@ -42,7 +42,9 @@ Three things in that step are there because Atlantis's own `apply` step is not u
 * **Signals reach terraform once.** Terraform stops cleanly when it is told once and quits at
   once, with its lock held, when it is told twice. `upds run` gives the command a process group
   of its own and passes each signal on once. It never kills a command that is slow to stop, and
-  it ends the grant only after the command has ended.
+  it ends the grant only after the command has ended. A signal that comes before the command
+  was started keeps it from starting. One that comes while the grant is being ended does not
+  stop upds from ending it.
 
 ### What the server needs
 
@@ -155,8 +157,11 @@ in the pull request.
 | the plan file changes while the apply waits for its approval | terraform is not started, the grant is ended, and the step fails |
 
 The record of a request is a small file under `UPDS_STATE_DIR`, named after the repository, the
-pull request, the project and the workspace. It is not in the pull request's clone, because
-Atlantis removes the clone and makes it anew when the pull request gets a new commit.
+pull request, the project and the workspace, with a digest of those names so that two projects
+never share one. It is not in the pull request's clone, because Atlantis removes the clone and
+makes it anew when the pull request gets a new commit. `upds done` and `upds run` remove the
+record when the request is over, and a record older than two days is cleared away when a new
+one is written.
 
 ### What this does and does not protect
 

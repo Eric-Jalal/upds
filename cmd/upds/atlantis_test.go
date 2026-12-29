@@ -308,12 +308,15 @@ func TestAtlantisWorkflow(t *testing.T) {
 	}
 	// The record of the request was kept outside the clone, in a file of this project's own,
 	// and is gone now that the request is over. Nothing was left in the clone.
-	record := filepath.Join(filepath.Dir(a.dir), "state", "atlantis", "acme", "infra", "42", "shop", "default.json")
-	if _, err := os.Stat(filepath.Dir(record)); err != nil {
+	records := func() []string {
+		found, _ := filepath.Glob(filepath.Join(filepath.Dir(a.dir), "state", "atlantis", "acme", "infra", "42", "shop", "default-*.json"))
+		return found
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(a.dir), "state", "atlantis", "acme", "infra", "42", "shop")); err != nil {
 		t.Errorf("no record was kept where an Atlantis project's record belongs: %v", err)
 	}
-	if _, err := os.Stat(record); !os.IsNotExist(err) {
-		t.Errorf("the record of a request that is over is still there: %v", err)
+	if left := records(); len(left) != 0 {
+		t.Errorf("the record of a request that is over is still there: %v", left)
 	}
 	if _, err := os.Stat(filepath.Join(a.dir, ".upds-request.json")); !os.IsNotExist(err) {
 		t.Errorf("a record was written into the clone: %v", err)
@@ -392,8 +395,8 @@ func TestAtlantisWorkflow(t *testing.T) {
 		t.Fatalf("a plan that failed: %v", err)
 	}
 	wantCounts("after the failed plan", 5, 4)
-	if _, err := os.Stat(record); err != nil {
-		t.Errorf("the record of the reads that were not ended: %v", err)
+	if left := records(); len(left) != 1 {
+		t.Errorf("the record of the reads that were not ended: %v", left)
 	}
 	// The author pushes a fix, and Atlantis removes the clone and makes it anew. The record is
 	// not in the clone, so the next plan still hands it to the service, which ends those reads.
@@ -412,6 +415,9 @@ func TestAtlantisWorkflow(t *testing.T) {
 		t.Fatalf("the next plan: %v\n%s", err, a.out.String())
 	}
 	wantCounts("after the next plan", 6, 6)
+	if left := records(); len(left) != 0 {
+		t.Errorf("after a plan that ended its reads a record is left: %v", left)
+	}
 	if strings.Contains(a.file("terraform.log"), "from the PATH") || !strings.Contains(a.file("terraform.log"), "terraform init -input=false -backend=false") {
 		t.Errorf("terraform's calls:\n%s", a.file("terraform.log"))
 	}
