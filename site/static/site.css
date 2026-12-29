@@ -165,6 +165,13 @@ svg .s-grant { stroke: var(--grant); }
 .path li span { display: block; margin-top: 0.35rem; color: var(--ink-2); font-size: 0.8125rem; }
 .path li.is-grant b { color: var(--grant); }
 
+/* A file taken apart: each piece of it beside what the piece is for. */
+.anatomy { display: grid; grid-template-columns: subgrid; margin-top: 2rem; border-top: 1.5px solid var(--ink); }
+.anatomy > pre { grid-column: 1; margin: 0; padding: 1rem 0; font: 400 0.8125rem/1.6 var(--mono); white-space: pre; overflow-x: auto; border-bottom: 1px solid var(--rule); }
+.anatomy > p { grid-column: 3; margin: 0; padding: 1rem 0; font-size: 0.8125rem; line-height: 1.5; color: var(--ink-2); border-bottom: 1px solid var(--rule); }
+.anatomy > p b { display: block; font: 400 0.6875rem/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink); margin-bottom: 0.25rem; }
+.anatomy > :nth-last-child(-n+2) { border-bottom: 1.5px solid var(--ink); }
+
 /* A moment in a run, set above the heading it belongs to. */
 .at { font: 600 0.75rem/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--grant); margin: 4.5rem 0 0.5rem; }
 .at + h2 { margin-top: 0; }
@@ -213,6 +220,10 @@ col.c-action { width: 7%; } col.c-call { width: 29%; } col.c-perm { width: 26%; 
   .sheet { grid-template-columns: [full-start] var(--gutter) [text-start] minmax(0, 1fr) [text-end note-start note-end] var(--gutter) [full-end]; }
   .sheet > .wide, .sheet > .hero, .sheet > .noted { grid-column: text; }
   .sheet > .noted { display: block; }
+  .anatomy { display: block; }
+  .anatomy > pre { border-bottom: 0; padding-bottom: 0.4rem; }
+  .anatomy > p { padding-top: 0.4rem; }
+  .anatomy > :nth-last-child(2) { border-bottom: 0; }
   .note { border-left: 1px solid var(--rule); padding-left: 0.9rem; margin-top: 0.9rem; max-width: 34rem; }
   .path { grid-template-columns: 1fr; border-top: 0; border-left: 1.5px solid var(--ink); }
   .path li { padding: 0 0 1.3rem 1.4rem; }

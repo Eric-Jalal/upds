@@ -32,7 +32,7 @@ type page struct {
 var pages = []page{
 	{"index", "", "UPDS: declare before you deploy", "An open specification for the permissions behind infrastructure changes: declared by providers, derived from the plan, granted to one run."},
 	{"run", "One run", "One run, minute by minute", "What every party does and holds during one deployment with UPDS, with the tool's real output at each step."},
-	{"_figs", "", "Figure check", "Not published."},
+	{"manifest", "Manifests", "The permission manifest", "What a provider declares about each resource type, how a declaration reaches a runner, how complete the catalogs are, and how a declaration is checked against what the provider really does."},
 }
 
 type view struct {
