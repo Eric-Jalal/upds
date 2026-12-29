@@ -2,7 +2,11 @@ package broker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -23,6 +27,9 @@ import (
 //
 //   - only for an apply whose permissions hold nothing risky and whose plan destroys nothing,
 //   - only when all of its permissions were in one earlier request, not gathered from several,
+//   - only for the same pipeline that people approved for: the same issuer and subject, the
+//     same repository and branch, and the same of every claim the target restricts,
+//   - only for a grant that lasts no longer than the one they approved,
 //   - only when people approved that request, as many of them as the target asks for today and
 //     each of them still an approver of the target,
 //   - only while the target is what it was when they approved,
@@ -37,18 +44,78 @@ import (
 // MaxRepeat is the longest a target may let an approval stand for later requests.
 const MaxRepeat = 30 * 24 * time.Hour
 
-// approved is what the service keeps of a request that people approved, for the repeat rule.
-type approved struct {
-	Request string `json:"request"`
-	// Digest is the target's digest when the request was made. A target that changed since is
-	// another target.
-	Digest      string    `json:"digest"`
-	Permissions []string  `json:"permissions"`
-	Approvers   []string  `json:"approvers"` // people, never the policy
-	At          time.Time `json:"at"`        // when the grant they approved was made
+// What is kept per target is bounded, whatever the number of applies: a target asks for few
+// different sets of permissions, and of each set only the latest approvals matter.
+const (
+	maxKeptSets      = 200
+	maxKeptApprovals = 8
+)
+
+// kept is what the service keeps of the approvals people gave for one target, for the repeat
+// rule. It is one document per target, so that looking for a repeat is one read.
+type kept struct {
+	Sets []keptSet `json:"sets"`
 }
 
-func approvedKey(target, id string) string { return "approved/" + target + "/" + id + ".json" }
+// keptSet is one set of permissions people approved, with the latest approvals of it.
+type keptSet struct {
+	Digest      string         `json:"digest"`
+	Permissions []string       `json:"permissions"` // sorted
+	Approvals   []keptApproval `json:"approvals"`   // the newest first
+}
+
+// keptApproval is one request people approved and whose grant was made.
+type keptApproval struct {
+	Request string    `json:"request"`
+	At      time.Time `json:"at"` // when the grant was made
+	// Target is the target's digest when the request was made. A target that changed since is
+	// another target.
+	Target string `json:"target"`
+	// Who says which pipeline asked, in the claims that do not change from run to run.
+	Who       map[string]string `json:"who"`
+	TTL       int64             `json:"ttl"`       // seconds the grant was approved for
+	Approvers []string          `json:"approvers"` // people, never the policy
+}
+
+func keptKey(target string) string { return "approved/" + target + ".json" }
+
+// Claims that say which pipeline a run belongs to, wherever the issuer has them. A repeat has
+// to come from the same pipeline as the request people approved, also where the target itself
+// lets several repositories or branches ask.
+var pipelineClaims = []string{"iss", "sub", "repository", "repository_id", "ref", "environment", "workflow_ref", "job_workflow_ref",
+	"project_path", "project_id", "ref_path", "namespace_path"}
+
+// Claims that differ from run to run, or say which person started it. They are never part of
+// which pipeline asked: a target may restrict run_id so that a grant can go to one run.
+var runClaims = map[string]bool{"run_id": true, "run_number": true, "run_attempt": true, "sha": true, "jti": true, "iat": true, "exp": true,
+	"nbf": true, "pipeline_id": true, "job_id": true, "actor": true, "actor_id": true, "user_login": true, "user_id": true, "user_email": true,
+	"workflow_sha": true, "job_workflow_sha": true, "build_creator": true}
+
+// Details a runner reports that say which pipeline a run belongs to. They are the runner's word
+// and prove nothing. They only narrow: a repeat for another branch than the one people approved
+// is not a repeat, also when the branch is all the service knows of it.
+var pipelineReported = []string{"repository", "branch", "project", "workspace"}
+
+// pipelineOf says which pipeline a request comes from.
+func pipelineOf(t *Target, r *Request) map[string]string {
+	who := map[string]string{}
+	for _, claim := range pipelineClaims {
+		if v := r.Run[claim]; v != "" {
+			who[claim] = v
+		}
+	}
+	for claim := range t.Claims {
+		if !runClaims[claim] {
+			who[claim] = r.Run[claim]
+		}
+	}
+	for _, detail := range pipelineReported {
+		if v := r.Reported[detail]; v != "" {
+			who["reported:"+detail] = v
+		}
+	}
+	return who
+}
 
 // people returns the approvers of a request who are persons.
 func people(r *Request) (names []string) {
@@ -60,10 +127,15 @@ func people(r *Request) (names []string) {
 	return names
 }
 
+func setDigest(sorted []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
 // remember writes down that people approved an apply and that its grant was made, so that a
 // later request for the same permissions or fewer may be granted as a repeat. A grant made by a
 // rule is not written down: a repeat must not stand in for an approval.
-func (s *Service) remember(ctx context.Context, r *Request) {
+func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 	names := people(r)
 	if r.Kind == KindPolicy || r.Phase != PhaseApply || len(names) == 0 {
 		return
@@ -71,11 +143,67 @@ func (s *Service) remember(ctx context.Context, r *Request) {
 	perms := append([]string{}, r.Permissions...)
 	sort.Strings(perms)
 	// The time counts from now, when the grant was made: the moment the approval took effect.
-	a := approved{Request: r.ID, Digest: r.TargetDigest, Permissions: perms, Approvers: names, At: s.now()}
-	if _, err := putJSON(ctx, s.Store, approvedKey(r.Target, r.ID), a, ""); err != nil {
+	a := keptApproval{Request: r.ID, At: s.now(), Target: r.TargetDigest, Who: pipelineOf(t, r), TTL: r.TTL, Approvers: names}
+	err := s.changeKept(ctx, t.Name, func(k *kept) {
+		digest := setDigest(perms)
+		i := slices.IndexFunc(k.Sets, func(set keptSet) bool { return set.Digest == digest })
+		if i < 0 {
+			k.Sets = append(k.Sets, keptSet{Digest: digest, Permissions: perms})
+			i = len(k.Sets) - 1
+		}
+		k.Sets[i].Approvals = append([]keptApproval{a}, k.Sets[i].Approvals...)
+	})
+	if err != nil {
 		// The grant stands. Only a later repeat is lost, and a person is asked then.
 		s.Log.Warn("an approval could not be kept for the repeat rule", "event", "repeat.unrecorded", "request", r.ID, "error", err.Error())
 	}
+}
+
+// changeKept changes what is kept for a target and writes it back within its bounds: nothing
+// older than any target may let an approval stand, a few approvals per set, and the sets that
+// were approved last.
+func (s *Service) changeKept(ctx context.Context, target string, change func(*kept)) error {
+	for attempt := 0; attempt < 12; attempt++ {
+		var k kept
+		ver, err := getJSON(ctx, s.Store, keptKey(target), &k)
+		if errors.Is(err, ErrNotFound) {
+			k, ver = kept{}, ""
+		} else if err != nil {
+			return err
+		}
+		change(&k)
+		s.trim(&k)
+		if len(k.Sets) == 0 && ver == "" {
+			return nil // nothing was there and nothing is to be kept
+		}
+		if _, err := putJSON(ctx, s.Store, keptKey(target), &k, ver); err == nil {
+			return nil
+		} else if !errors.Is(err, ErrConflict) {
+			return err
+		}
+	}
+	return ErrConflict
+}
+
+// trim holds what is kept for a target to its bounds.
+func (s *Service) trim(k *kept) {
+	now := s.now()
+	sets := k.Sets[:0]
+	for _, set := range k.Sets {
+		set.Approvals = slices.DeleteFunc(set.Approvals, func(a keptApproval) bool { return now.Sub(a.At) > MaxRepeat })
+		if len(set.Approvals) > maxKeptApprovals {
+			set.Approvals = set.Approvals[:maxKeptApprovals]
+		}
+		if len(set.Approvals) > 0 {
+			sets = append(sets, set)
+		}
+	}
+	// The sets approved last come first, and the ones beyond the bound go.
+	sort.SliceStable(sets, func(i, j int) bool { return sets[i].Approvals[0].At.After(sets[j].Approvals[0].At) })
+	if len(sets) > maxKeptSets {
+		sets = sets[:maxKeptSets]
+	}
+	k.Sets = sets
 }
 
 // repeatable reports whether the repeat rule may decide a request at all: an apply with nothing
@@ -84,41 +212,51 @@ func repeatable(r *Request) bool {
 	return r.Kind != KindPolicy && r.Phase == PhaseApply && len(r.Permissions) > 0 && r.Risky == 0 && len(r.Destructive) == 0
 }
 
-// repeatOf finds an earlier request of the target that people approved within the window and
-// that held every permission this one asks for. It returns nil when there is none.
+// repeat is the earlier approval a request may rest on.
+type repeat struct {
+	Request   string
+	At        time.Time
+	Approvers []string // the ones whose approval still counts today
+}
+
+// repeatOf finds an earlier request of the target that people approved within the window, for
+// the same pipeline, for at least as long, and that held every permission this one asks for.
+// It returns nil when there is none.
 //
 // The earlier approval is held to today's rules: the target must not have changed, as many of
 // its approvers as the target asks for now must still be approvers, and on a target with
 // distinct_approver the one who started this run does not count among them. What cannot be
 // checked does not count.
-func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request, within time.Duration) *approved {
+func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request, within time.Duration) *repeat {
 	if within <= 0 || !repeatable(r) {
 		return nil
 	}
-	keys, err := s.Store.List(ctx, "approved/"+t.Name+"/")
-	if err != nil {
-		s.Log.Warn("the approvals kept for the repeat rule could not be read", "event", "repeat.unread", "target", t.Name, "error", err.Error())
+	var k kept
+	if _, err := getJSON(ctx, s.Store, keptKey(t.Name), &k); err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			s.Log.Warn("the approvals kept for the repeat rule could not be read", "event", "repeat.unread", "target", t.Name, "error", err.Error())
+		}
 		return nil
 	}
-	now := s.now()
-	var found *approved
-	for _, key := range keys {
-		var a approved
-		if _, err := getJSON(ctx, s.Store, key, &a); err != nil {
+	now, who := s.now(), pipelineOf(t, r)
+	var found *repeat
+	for _, set := range k.Sets {
+		if !holdsAll(set.Permissions, r.Permissions) {
 			continue
 		}
-		if now.Sub(a.At) > MaxRepeat {
-			_ = s.Store.Delete(ctx, key) // older than any target may let an approval stand
-			continue
-		}
-		if now.Sub(a.At) > within || a.At.After(now) || a.Digest != r.TargetDigest || a.Request == r.ID {
-			continue
-		}
-		if !holdsAll(a.Permissions, r.Permissions) || !s.stillApproved(ctx, p, t, r, &a) {
-			continue
-		}
-		if found == nil || a.At.After(found.At) {
-			found = &a
+		for _, a := range set.Approvals {
+			if now.Sub(a.At) > within || a.At.After(now) || a.Target != r.TargetDigest || a.Request == r.ID {
+				continue
+			}
+			if !maps.Equal(a.Who, who) || r.TTL > a.TTL {
+				continue
+			}
+			if found != nil && !a.At.After(found.At) {
+				continue
+			}
+			if counted := s.stillApproved(ctx, p, t, r, a.Approvers); len(counted) > 0 {
+				found = &repeat{Request: a.Request, At: a.At, Approvers: counted}
+			}
 		}
 	}
 	return found
@@ -135,12 +273,13 @@ func holdsAll(approvedPerms, asked []string) bool {
 	return true
 }
 
-// stillApproved reports whether an earlier approval would pass today: enough of the people who
-// gave it may still decide on the target, and none of those counted started this run where the
-// target asks for an approver other than the starter.
-func (s *Service) stillApproved(ctx context.Context, p *Policy, t *Target, r *Request, a *approved) bool {
-	valid := 0
-	for _, name := range a.Approvers {
+// stillApproved returns the people of an earlier approval whose approval would count today:
+// those who may still decide on the target, without the one who started this run where the
+// target asks for an approver other than the starter. It returns none when they are fewer than
+// the target asks for.
+func (s *Service) stillApproved(ctx context.Context, p *Policy, t *Target, r *Request, approvers []string) []string {
+	var counted []string
+	for _, name := range approvers {
 		who, err := s.person(ctx, p, name)
 		if err != nil || !p.MayDecide(t, who) {
 			continue
@@ -148,36 +287,42 @@ func (s *Service) stillApproved(ctx context.Context, p *Policy, t *Target, r *Re
 		if t.DistinctApprover {
 			same, unknown := s.startedBy(who, r)
 			if unknown {
-				return false // who started this run cannot be told, so nobody's approval stands for it
+				return nil // who started this run cannot be told, so nobody's approval stands for it
 			}
 			if same {
 				continue
 			}
 		}
-		valid++
+		counted = append(counted, name)
 	}
-	return valid >= t.Approvals && valid > 0
+	if len(counted) == 0 || len(counted) < t.Approvals {
+		return nil
+	}
+	return counted
 }
 
 // repeatNote says in words what a repeat rests on, for the request's history.
-func repeatNote(a *approved) string {
+func repeatNote(a *repeat) string {
 	return fmt.Sprintf("granted without a person as a repeat: everything it asks for was approved in request %s by %s on %s",
 		a.Request, strings.Join(a.Approvers, ", "), a.At.UTC().Format("2006-01-02 15:04 UTC"))
 }
 
-// forgetApprovals removes the approvals kept for the repeat rule that are older than any target
-// may let one stand.
+// forgetApprovals clears what is kept for the repeat rule of approvals that are older than any
+// target may let one stand. What cannot be read is left alone.
 func (s *Service) forgetApprovals(ctx context.Context) error {
 	keys, err := s.Store.List(ctx, "approved/")
 	if err != nil {
 		return err
 	}
-	now := s.now()
+	var errs []error
 	for _, key := range keys {
-		var a approved
-		if _, err := getJSON(ctx, s.Store, key, &a); err != nil || now.Sub(a.At) > MaxRepeat {
-			_ = s.Store.Delete(ctx, key)
+		target, ok := strings.CutSuffix(strings.TrimPrefix(key, "approved/"), ".json")
+		if !ok || strings.Contains(target, "/") {
+			continue
+		}
+		if err := s.changeKept(ctx, target, func(*kept) {}); err != nil {
+			errs = append(errs, fmt.Errorf("clearing old approvals of target %s: %w", target, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

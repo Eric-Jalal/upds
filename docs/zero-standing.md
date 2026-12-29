@@ -84,6 +84,12 @@ days. With it, an apply is granted without a person when all of this holds:
 * its permissions hold nothing risky, and its plan destroys nothing;
 * every permission it asks for was in **one** earlier request of the same target, not gathered
   from several;
+* it comes from the same pipeline as that request: the same issuer and subject, the same
+  repository, branch and environment where the token names them, and the same of every claim the
+  target restricts. What differs from run to run (the run's id, the commit, who started it) is
+  not part of that. A target that lets several repositories or branches ask does not let one of
+  them rest on an approval given to another;
+* its grant lasts no longer than the one people approved;
 * people approved that request and its grant was made, within the time the target sets;
 * as many of those people as the target asks for today are still approvers of the target. On a
   target with `distinct_approver`, whoever started this run does not count among them, and a run
@@ -103,6 +109,10 @@ change that turns it on or makes it longer is marked as one that lets more throu
 Before turning it on, its effect can be counted. While the rule is off, the broker writes a log
 line (`request.repeat_candidate`) for every request that would have been a repeat with a window
 of a week.
+
+What the broker keeps for the rule is one small document per target: the sets of permissions
+people approved, at most 200 of them, and of each the latest eight approvals. Nothing older than
+thirty days stays. Looking for a repeat is one read, however many applies a target has had.
 
 ### A ceiling per target
 

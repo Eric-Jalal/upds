@@ -304,11 +304,19 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	// The repeat rule: everything this apply asks for was approved by people for this target a
 	// short while ago. The decision is taken again inside Decide, on the request as stored.
 	if earlier := s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin)); earlier != nil {
-		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "repeat_within: request " + earlier.Request, At: now}, true, r.Hash)
-		if err != nil {
+		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "repeat_within", At: now}, true, r.Hash)
+		var refused *Error
+		switch {
+		case err == nil:
+			return granted, poll, nil
+		case errors.As(err, &refused) && refused.Status == 403:
+			// At the second look the rule no longer held: the approvals could not be read, or
+			// something changed in between. That is no fault of the pipeline's. The request
+			// waits for a person like any other.
+			s.Log.Info("a repeat that did not hold at the second look waits for a person", "event", "request.repeat_lapsed", "request", r.ID)
+		default:
 			return nil, "", err
 		}
-		return granted, poll, nil
 	}
 	if t.RepeatWithin == 0 {
 		// The rule is off for this target. Whether it would have applied is written down, so
@@ -636,12 +644,14 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return nil
 		}
 		auto := d.Approver == "policy" && s.autoGrantable(t, r)
-		var repeat *approved
+		var earlier *repeat
 		if d.Approver == "policy" && !auto {
 			// The other rule the policy may decide by. It is looked at here, on the request
-			// as it is stored and under the policy in force now.
-			if repeat = s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin)); repeat != nil {
+			// as it is stored and under the policy in force now, and what is written down is
+			// what was found here.
+			if earlier = s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin)); earlier != nil {
 				auto = true
+				d.Method = "repeat_within: request " + earlier.Request
 			}
 		}
 		if !auto && !p.MayDecide(t, who) {
@@ -665,9 +675,9 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		}
 		r.Approvals = append(r.Approvals, d)
 		r.event(now, d.Approver+" approved with "+d.Method)
-		if repeat != nil {
-			r.RepeatOf = repeat.Request
-			r.event(now, repeatNote(repeat))
+		if earlier != nil {
+			r.RepeatOf = earlier.Request
+			r.event(now, repeatNote(earlier))
 		}
 		r.Needed = t.Approvals
 		if r.Risky > 0 {
@@ -843,7 +853,7 @@ func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, e
 	}
 	s.Log.Info("granted", "event", "request.granted", "request", r.ID, "grantee", r.Grantee, "permissions", len(rec.Permissions), "expires", rec.Expires,
 		"repeat_of", out.RepeatOf)
-	s.remember(ctx, out)
+	s.remember(ctx, t, out)
 	if out.EndRequested {
 		// The run said it was done while the grant was being made: take it away at once.
 		if err := s.revokeRequest(ctx, r.ID, "the run ended while the grant was made"); err != nil {
@@ -988,13 +998,14 @@ func (s *Service) Sweep(ctx context.Context) error {
 	// Once an hour is often enough to clear out approvals that no rule may rest on any more.
 	s.forgetMu.Lock()
 	due := s.now().Sub(s.forgotten) >= time.Hour
-	if due {
-		s.forgotten = s.now()
-	}
 	s.forgetMu.Unlock()
 	if due {
 		if err := s.forgetApprovals(ctx); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, err) // tried again at the next sweep
+		} else {
+			s.forgetMu.Lock()
+			s.forgotten = s.now()
+			s.forgetMu.Unlock()
 		}
 	}
 	return errors.Join(errs...)

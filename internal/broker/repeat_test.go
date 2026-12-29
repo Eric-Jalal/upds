@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -236,37 +239,176 @@ func TestRepeatRuleHoldsAnApprovalToTodaysRules(t *testing.T) {
 	p, _ := f.svc.Policy(ctx)
 	target := p.Target("prod")
 	probe := f.ask(t, "9", "carol", planOf(t, topic, network)) // waits: the network was never approved
-	keep := func(change func(*approved)) {
-		a := approved{Request: "earlier", Digest: probe.TargetDigest, Permissions: append([]string{}, probe.Permissions...), Approvers: []string{"bob"}, At: f.now.Add(-time.Hour)}
-		change(&a)
-		_ = f.svc.Store.Delete(ctx, approvedKey("prod", "earlier"))
-		if _, err := putJSON(ctx, f.svc.Store, approvedKey("prod", "earlier"), a, ""); err != nil {
+	keep := func(change func(*keptSet)) {
+		perms := append([]string{}, probe.Permissions...)
+		sort.Strings(perms)
+		set := keptSet{Digest: setDigest(perms), Permissions: perms, Approvals: []keptApproval{{
+			Request: "earlier", At: f.now.Add(-time.Hour), Target: probe.TargetDigest, Who: pipelineOf(target, probe), TTL: probe.TTL, Approvers: []string{"bob"}}}}
+		change(&set)
+		_ = f.svc.Store.Delete(ctx, keptKey("prod"))
+		if _, err := putJSON(ctx, f.svc.Store, keptKey("prod"), kept{Sets: []keptSet{set}}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rests := func() bool { return f.svc.repeatOf(ctx, p, target, probe, 168*time.Hour) != nil }
-	keep(func(*approved) {})
-	if !rests() {
-		t.Fatal("an approval of an hour ago, by an approver, for these very permissions, does not hold")
+	rests := func() *repeat { return f.svc.repeatOf(ctx, p, target, probe, 168*time.Hour) }
+	keep(func(*keptSet) {})
+	if rests() == nil {
+		t.Fatal("an approval of an hour ago, by an approver, for this pipeline and these very permissions, does not hold")
 	}
-	for name, change := range map[string]func(*approved){
-		"the target changed since":               func(a *approved) { a.Digest = "another" },
-		"approved by someone who is no approver": func(a *approved) { a.Approvers = []string{"mallory"} },
-		"approved by nobody":                     func(a *approved) { a.Approvers = nil },
-		"approved by the policy":                 func(a *approved) { a.Approvers = []string{"policy"} },
-		"approved longer ago than the window":    func(a *approved) { a.At = f.now.Add(-169 * time.Hour) },
-		"approved in the future":                 func(a *approved) { a.At = f.now.Add(time.Hour) },
-		"one permission short":                   func(a *approved) { a.Permissions = a.Permissions[1:] },
+	first1 := func(set *keptSet) *keptApproval { return &set.Approvals[0] }
+	// asIf is which pipeline the service would say asked, had one claim of the run been another.
+	asIf := func(claim, value string) map[string]string {
+		other := *probe
+		other.Run = map[string]string{}
+		for k, v := range probe.Run {
+			other.Run[k] = v
+		}
+		other.Run[claim] = value
+		return pipelineOf(target, &other)
+	}
+	for name, change := range map[string]func(*keptSet){
+		"the target changed since":               func(set *keptSet) { first1(set).Target = "another" },
+		"approved by someone who is no approver": func(set *keptSet) { first1(set).Approvers = []string{"mallory"} },
+		"approved by nobody":                     func(set *keptSet) { first1(set).Approvers = nil },
+		"approved by the policy":                 func(set *keptSet) { first1(set).Approvers = []string{"policy"} },
+		"approved longer ago than the window":    func(set *keptSet) { first1(set).At = f.now.Add(-169 * time.Hour) },
+		"approved in the future":                 func(set *keptSet) { first1(set).At = f.now.Add(time.Hour) },
+		"one permission short":                   func(set *keptSet) { set.Permissions = set.Permissions[1:] },
+		// The same pipeline: what people approved for one repository, branch or subject is not
+		// approved for another, also where the target lets both ask. Each record is what the
+		// service itself would have kept of a request from that other pipeline.
+		"approved for another repository":            func(set *keptSet) { first1(set).Who = asIf("repository", "acme/other") },
+		"approved for another branch":                func(set *keptSet) { first1(set).Who = asIf("ref", "refs/heads/unreviewed") },
+		"approved for another subject":               func(set *keptSet) { first1(set).Who = asIf("sub", "repo:acme/other:ref:refs/heads/main") },
+		"approved for another issuer":                func(set *keptSet) { first1(set).Who = asIf("iss", "https://another.example") },
+		"approved for a job bound to an environment": func(set *keptSet) { first1(set).Who = asIf("environment", "prod") },
+		// No longer than people approved.
+		"approved for a shorter time": func(set *keptSet) { first1(set).TTL = probe.TTL - 60 },
 	} {
 		keep(change)
-		if rests() {
+		if rests() != nil {
 			t.Errorf("%s: the approval still holds", name)
 		}
 	}
+	// Approved for longer than is asked now: that holds.
+	keep(func(set *keptSet) { first1(set).TTL = probe.TTL + 3600 })
+	if rests() == nil {
+		t.Error("an approval for a longer time does not hold for a shorter one")
+	}
+	// Of two who approved, one is no approver any more. Where one is enough, the repeat rests
+	// on the other, and names only that one.
+	keep(func(set *keptSet) { first1(set).Approvers = []string{"mallory", "bob"} })
+	if got := rests(); got == nil || strings.Join(got.Approvers, ",") != "bob" {
+		t.Errorf("approved by one who left and one who stayed: %+v", got)
+	}
 	// The rule switched off is no rule, whatever is kept.
-	keep(func(*approved) {})
+	keep(func(*keptSet) {})
 	if f.svc.repeatOf(ctx, p, target, probe, 0) != nil {
 		t.Error("with no window an approval holds")
+	}
+}
+
+// A repeat is for the pipeline people approved for, and for no longer than they approved.
+func TestRepeatRuleIsForTheSamePipelineAndTime(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, repeatConfig)
+	first := f.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
+	// The test target lets every branch of the repository ask (ref: refs/heads/*). A run of
+	// another branch asks for the same permissions: a person is asked.
+	branch, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "2", "actor": "carol", "ref": "refs/heads/unreviewed",
+		"sub": "repo:acme/infra:ref:refs/heads/unreviewed"}), planOf(t, topic, bucket))
+	if err != nil || branch.Status != StatusPending {
+		t.Errorf("the same permissions from another branch: %v, %+v", err, branch)
+	}
+	// The same repository and branch under another subject, as a job bound to an environment
+	// has: another pipeline as its issuer states it. A person is asked.
+	subject, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "2b", "actor": "carol", "sub": "repo:acme/infra:environment:staging"}), planOf(t, topic, bucket))
+	if err != nil || subject.Status != StatusPending {
+		t.Errorf("the same permissions under another subject: %v, %+v", err, subject)
+	}
+	// The same branch, for longer than people approved: a person is asked.
+	longer := planOf(t, topic, bucket)
+	longer.TTL = "50m"
+	if r := f.ask(t, "3", "carol", longer); r.Status != StatusPending {
+		t.Errorf("the same permissions for a longer time: %s", r.Status)
+	}
+	// The same branch, for a shorter time: a repeat.
+	shorter := planOf(t, topic, bucket)
+	shorter.TTL = "10m"
+	if r := f.ask(t, "4", "carol", shorter); r.Status != StatusGranted || r.RepeatOf != first.ID {
+		t.Errorf("the same permissions for a shorter time: %s, repeat of %q", r.Status, r.RepeatOf)
+	}
+	// What a runner reports about the branch narrows too: it proves nothing, and a repeat for
+	// another branch than the one people approved is not a repeat.
+	reported := planOf(t, topic, bucket)
+	reported.Reported = map[string]string{"branch": "another"}
+	if r := f.ask(t, "5", "carol", reported); r.Status != StatusPending {
+		t.Errorf("the same permissions with another reported branch: %s", r.Status)
+	}
+}
+
+// What is kept per target is bounded, however many applies there are.
+func TestRepeatRuleKeepsABoundedRecord(t *testing.T) {
+	f := newFixture(t, repeatConfig)
+	k := kept{}
+	for set := 0; set < maxKeptSets+20; set++ {
+		ks := keptSet{Digest: fmt.Sprint(set), Permissions: []string{fmt.Sprintf("x.y.z%d", set)}}
+		for n := 0; n < maxKeptApprovals+5; n++ {
+			ks.Approvals = append(ks.Approvals, keptApproval{Request: fmt.Sprint(set, "-", n), At: f.now.Add(-time.Duration(set*60+n) * time.Minute)})
+		}
+		k.Sets = append(k.Sets, ks)
+	}
+	k.Sets = append(k.Sets, keptSet{Digest: "old", Approvals: []keptApproval{{Request: "old", At: f.now.Add(-MaxRepeat - time.Hour)}}})
+	f.svc.trim(&k)
+	if len(k.Sets) != maxKeptSets {
+		t.Fatalf("%d sets kept, want %d", len(k.Sets), maxKeptSets)
+	}
+	for _, set := range k.Sets {
+		if len(set.Approvals) != maxKeptApprovals || set.Digest == "old" {
+			t.Fatalf("set %s keeps %d approvals", set.Digest, len(set.Approvals))
+		}
+	}
+	// The sets approved last are the ones that stay, and of each the newest approvals.
+	if k.Sets[0].Digest != "0" || k.Sets[0].Approvals[0].Request != "0-0" || k.Sets[maxKeptSets-1].Digest != fmt.Sprint(maxKeptSets-1) {
+		t.Errorf("kept: first %s/%s, last %s", k.Sets[0].Digest, k.Sets[0].Approvals[0].Request, k.Sets[maxKeptSets-1].Digest)
+	}
+}
+
+// failingStore fails the reads it is told to.
+type failingStore struct {
+	Store
+	key  string
+	skip int // reads of the key that still work
+}
+
+func (s *failingStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if key == s.key {
+		if s.skip == 0 {
+			return nil, "", errors.New("the store is away")
+		}
+		s.skip--
+	}
+	return s.Store.Get(ctx, key)
+}
+
+// The rule is looked at twice: when the request is made and when it is decided. If the second
+// look cannot be taken, that is no fault of the pipeline's: the request waits for a person, and
+// the approvers are told as for any other.
+func TestRepeatThatCannotBeConfirmedWaitsForAPerson(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, repeatConfig)
+	f.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
+	told := len(f.notes)
+	f.svc.Store = &failingStore{Store: f.svc.Store, key: keptKey("prod"), skip: 1}
+	r, poll, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "2", "actor": "carol"}), planOf(t, topic, bucket))
+	if err != nil || r == nil || r.Status != StatusPending || poll == "" {
+		t.Fatalf("a repeat whose second look failed: %v, %+v", err, r)
+	}
+	if len(f.notes) != told+1 || !strings.Contains(f.notes[told], "/r/"+r.ID) {
+		t.Errorf("the approvers were told: %v", f.notes[told:])
+	}
+	if len(f.granter.grants) != 1 {
+		t.Errorf("%d grant(s) made", len(f.granter.grants))
 	}
 }
 
@@ -275,8 +417,15 @@ func TestRepeatRuleKeepsOnlyWhatPeopleApproved(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, repeatConfig)
 	kept := func() int {
-		keys, _ := f.svc.Store.List(ctx, "approved/prod/")
-		return len(keys)
+		var k kept
+		if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &k); err != nil {
+			return 0
+		}
+		n := 0
+		for _, set := range k.Sets {
+			n += len(set.Approvals)
+		}
+		return n
 	}
 	// Denied.
 	r := f.ask(t, "1", "carol", planOf(t, topic, bucket))
@@ -348,5 +497,12 @@ func TestRepeatRuleInThePolicy(t *testing.T) {
 	targetNotes(&n, week.Targets[0], off.Targets[0])
 	if len(n) != 1 || n[0].Weakens {
 		t.Errorf("turning it off: %+v", n)
+	}
+	// A target that is new and has the rule says so in the note the admins read.
+	if text := repeatText(week.Targets[0]); !strings.Contains(text, "no person is asked for what people approved within the last 168h0m0s (repeat_within)") {
+		t.Errorf("a new target with the rule: %q", text)
+	}
+	if text := repeatText(off.Targets[0]); text != "" {
+		t.Errorf("a new target without it: %q", text)
 	}
 }
