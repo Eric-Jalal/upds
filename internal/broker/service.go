@@ -15,6 +15,7 @@ import (
 
 	"github.com/Eric-Jalal/upds/internal/derive"
 	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/oidc"
 	"github.com/Eric-Jalal/upds/internal/plan"
 	"github.com/Eric-Jalal/upds/internal/redact"
@@ -48,6 +49,49 @@ type Service struct {
 	policyMu  sync.Mutex
 	policy    *Policy
 	policyVer string
+
+	// Every permission the registry knows, per platform, for checking ceiling patterns.
+	knownOnce sync.Once
+	known     map[string][]string
+}
+
+// knownPermissions returns every permission the registry's declarations name for a platform.
+func (s *Service) knownPermissions(platform string) []string {
+	s.knownOnce.Do(func() {
+		s.known = map[string][]string{}
+		if s.Registry == nil {
+			return
+		}
+		sets := map[string]map[string]bool{}
+		for _, m := range s.Registry.Manifests() {
+			if sets[m.Platform] == nil {
+				sets[m.Platform] = map[string]bool{}
+			}
+			for _, p := range m.AllPermissions() {
+				sets[m.Platform][p] = true
+			}
+		}
+		for platform, set := range sets {
+			s.known[platform] = manifest.SortedKeys(set)
+		}
+	})
+	return s.known[platform]
+}
+
+// CeilingSlips names, per target, the ceiling patterns that match no permission upds knows. A
+// pattern like that is most often misspelled, and a misspelled deny pattern denies nothing.
+func (s *Service) CeilingSlips(p *Policy) []string {
+	var out []string
+	for _, t := range p.Targets {
+		known := s.knownPermissions(t.Platform)
+		if len(known) == 0 {
+			continue
+		}
+		for _, pattern := range t.Ceiling.Unmatched(t.Platform, known) {
+			out = append(out, fmt.Sprintf("target %s: the ceiling pattern %s matches no permission upds knows. Check its spelling: a pattern that matches nothing allows nothing and denies nothing", t.Name, pattern))
+		}
+	}
+	return out
 }
 
 // Error is a refusal with an HTTP status.
@@ -141,6 +185,9 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		return nil, "", err
 	}
 	if err := s.fill(t, r, rep); err != nil {
+		// A refusal by the target's rules is told to the caller and to the operator: a pipeline
+		// that keeps asking for what lies outside its ceiling is worth knowing about.
+		s.Log.Warn("request refused", "event", "request.refused", "target", t.Name, "reason", err.Error(), "sub", run["sub"])
 		return nil, "", err
 	}
 	if err := samePermissions(held, r); err != nil {

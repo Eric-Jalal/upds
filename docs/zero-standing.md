@@ -80,11 +80,22 @@ targets:
 
 A permission is under the ceiling when it matches one of the `allow` patterns (or there are
 none) and matches no `deny` pattern. A `*` stands for any run of characters except a slash. On
-AWS the comparison ignores case, as IAM does.
+AWS the comparison ignores case, as IAM does. On Google Cloud names are matched exactly.
+
+A permission that is itself a wildcard, such as `s3:*`, is always outside a ceiling. It stands
+for actions nobody wrote down, and some of them may be denied. Under a ceiling, permissions
+have to be named.
+
+A pattern has to fit the platform: `service:Action` on AWS, `service.resource.verb` on Google
+Cloud. A `ceiling` key with nothing under it is refused, so that commenting out its patterns
+cannot quietly remove the ceiling. A pattern that matches no permission upds knows is most
+often misspelled, and a misspelled `deny` pattern denies nothing. The broker says so at start
+and on the approval page of the policy change that brings it in.
 
 A request that needs a permission outside the ceiling is refused when it arrives, with the
 permissions named. No approver is notified, so nobody can be talked into approving it, and code
-that got into the pipeline cannot even ask. The target's `extra` permissions must lie under its
+that got into the pipeline cannot even ask. The refusal is written to the broker's log
+(`request.refused`). The target's `extra` permissions must lie under its
 own ceiling. A change to the ceiling ends requests that wait under the old one. On the approval
 page of a policy change, whatever lets more through is marked as loosening: the ceiling removed,
 a new `allow` pattern, a `deny` pattern gone.

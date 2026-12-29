@@ -5,6 +5,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Ceiling is the most a target may ever be granted. People set it in the policy. A request that
@@ -23,13 +25,18 @@ type Ceiling struct {
 	Deny  []string `yaml:"deny" json:"deny,omitempty"`
 }
 
-// check validates the patterns.
-func (c *Ceiling) check() error {
+// errEmptyCeiling is what a ceiling with nothing in it gets, whether it is written {} or left
+// without a value.
+var errEmptyCeiling = fmt.Errorf("ceiling: give allow or deny patterns, or leave the ceiling out")
+
+// check validates the patterns for a platform. A pattern whose shape no permission of the
+// platform can have is refused: a deny pattern that can never match would fail open.
+func (c *Ceiling) check(platform string) error {
 	if c == nil {
 		return nil
 	}
 	if len(c.Allow) == 0 && len(c.Deny) == 0 {
-		return fmt.Errorf("ceiling: give allow or deny patterns, or leave the ceiling out")
+		return errEmptyCeiling
 	}
 	for _, list := range [][]string{c.Allow, c.Deny} {
 		for _, p := range list {
@@ -39,26 +46,62 @@ func (c *Ceiling) check() error {
 			if _, err := path.Match(p, ""); err != nil {
 				return fmt.Errorf("ceiling: pattern %q: %w", p, err)
 			}
+			switch {
+			case platform == "aws" && !strings.Contains(p, ":"):
+				return fmt.Errorf("ceiling: pattern %q can match no AWS action: they are written service:Action, as in s3:Get*", p)
+			case platform == "gcp" && strings.Contains(p, ":"):
+				return fmt.Errorf("ceiling: pattern %q can match no Google Cloud permission: they are written service.resource.verb, as in compute.instances.*", p)
+			}
 		}
 	}
 	return nil
 }
 
+// Unmatched returns the patterns that match none of the permissions upds knows for the platform.
+// Such a pattern is most often a slip: a wrong case on Google Cloud, where names are matched
+// exactly, or a misspelled service. It is reported, not refused, because the catalogs do not
+// know every permission.
+func (c *Ceiling) Unmatched(platform string, known []string) []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	for _, list := range [][]string{c.Allow, c.Deny} {
+	patterns:
+		for _, p := range list {
+			for _, k := range known {
+				if ok, _ := path.Match(c.fold(platform, p), c.fold(platform, k)); ok {
+					continue patterns
+				}
+			}
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// fold makes names comparable: AWS ignores case in the names of actions.
+func (c *Ceiling) fold(platform, s string) string {
+	if platform == "aws" {
+		return strings.ToLower(s)
+	}
+	return s
+}
+
 // Outside returns the permissions that are not under the ceiling, sorted. AWS ignores case in
 // the names of actions, so on AWS the comparison does too.
+//
+// A permission that is itself a wildcard, such as s3:*, is always outside: it stands for actions
+// that are not written down, and some of them may be denied. Under a ceiling, permissions have
+// to be named.
 func (c *Ceiling) Outside(platform string, perms []string) []string {
 	if c == nil {
 		return nil
 	}
-	fold := func(s string) string {
-		if platform == "aws" {
-			return strings.ToLower(s)
-		}
-		return s
-	}
 	matches := func(patterns []string, perm string) bool {
 		for _, p := range patterns {
-			if ok, _ := path.Match(fold(p), perm); ok {
+			if ok, _ := path.Match(c.fold(platform, p), perm); ok {
 				return true
 			}
 		}
@@ -66,12 +109,61 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 	}
 	var out []string
 	for _, perm := range perms {
-		f := fold(perm)
-		if (len(c.Allow) > 0 && !matches(c.Allow, f)) || matches(c.Deny, f) {
+		f := c.fold(platform, perm)
+		if strings.ContainsAny(perm, "*?[") || (len(c.Allow) > 0 && !matches(c.Allow, f)) || matches(c.Deny, f) {
 			out = append(out, perm)
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// nullCeiling reports whether a policy or configuration document has a target whose ceiling key
+// has no value. YAML reads that as no ceiling at all, which is the opposite of what someone who
+// wrote the key meant, so it is refused like an empty one.
+func nullCeiling(raw []byte) (target string, found bool) {
+	var doc yaml.Node
+	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 {
+		return "", false
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return "", false
+	}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "targets" || root.Content[i+1].Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, t := range root.Content[i+1].Content {
+			if t.Kind != yaml.MappingNode {
+				continue
+			}
+			name, null := "", false
+			for j := 0; j+1 < len(t.Content); j += 2 {
+				switch t.Content[j].Value {
+				case "name":
+					name = t.Content[j+1].Value
+				case "ceiling":
+					null = t.Content[j+1].Tag == "!!null"
+				}
+			}
+			if null {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// sorted returns the ceiling with its patterns in order. The order they are written in has no
+// meaning, so it must not change a target's digest.
+func (c *Ceiling) sorted() *Ceiling {
+	if c == nil {
+		return nil
+	}
+	out := &Ceiling{Allow: append([]string{}, c.Allow...), Deny: append([]string{}, c.Deny...)}
+	sort.Strings(out.Allow)
+	sort.Strings(out.Deny)
 	return out
 }
 

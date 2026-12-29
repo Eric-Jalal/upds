@@ -394,11 +394,16 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		return nil, "", err
 	}
 	now := s.now()
+	notes := policyNotes(cur, next)
+	for _, slip := range s.CeilingSlips(next) {
+		// Shown to the admins beside the changes. It is a warning about the text, not a loosening.
+		notes = append(notes, PolicyNote{Text: slip})
+	}
 	r := &Request{
 		ID: newToken(16), Kind: KindPolicy, Status: StatusPending, Created: now,
 		Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), Run: run, Needed: cur.Admins.Approvals,
 		Policy: &PolicyChange{From: rec.Version, FromStore: ver, YAML: in.Policy, SHA256: sha,
-			Notes: policyNotes(cur, next), Diff: lineDiff(rec.YAML, in.Policy), Path: in.Path, Changes: changes, Unchecked: unchecked},
+			Notes: notes, Diff: lineDiff(rec.YAML, in.Policy), Path: in.Path, Changes: changes, Unchecked: unchecked},
 	}
 	r.Needed = s.needed(ctx, cur, r)
 	poll := newToken(32)

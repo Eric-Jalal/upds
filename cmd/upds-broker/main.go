@@ -291,6 +291,9 @@ func serve(args []string) error {
 			log.Warn("cloud credentials", "event", "broker.credentials", "error", err.Error())
 		}
 		warnCustomRoles(ctx, p, svc, log)
+		for _, slip := range svc.CeilingSlips(p) {
+			log.Warn("a ceiling pattern matches nothing", "event", "ceiling.unmatched", "warning", slip)
+		}
 	}
 	warnGitHubApp(ctx, cfg, svc, log)
 	go func() {

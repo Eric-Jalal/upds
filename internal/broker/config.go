@@ -241,6 +241,9 @@ func ParseConfig(raw []byte) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	if name, found := nullCeiling(raw); found {
+		return nil, fmt.Errorf("config: target %s: %w", name, errEmptyCeiling)
+	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -316,6 +319,9 @@ func ParsePolicy(raw []byte) (*Policy, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&p); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
+	}
+	if name, found := nullCeiling(raw); found {
+		return nil, fmt.Errorf("policy: target %s: %w", name, errEmptyCeiling)
 	}
 	if err := p.check(true); err != nil {
 		return nil, fmt.Errorf("policy: %w", err)
@@ -512,7 +518,7 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 	if err := checkClaims(t.Claims); err != nil {
 		return fmt.Errorf("claims: %w", err)
 	}
-	if err := t.Ceiling.check(); err != nil {
+	if err := t.Ceiling.check(t.Platform); err != nil {
 		return err
 	}
 	if out := t.Ceiling.Outside(t.Platform, t.Extra); len(out) > 0 {
@@ -622,7 +628,7 @@ func (t *Target) Digest() string {
 		Tool                  string
 		RequireLock           bool
 		Ceiling               *Ceiling `json:",omitempty"`
-	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling})
+	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling.sorted()})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
