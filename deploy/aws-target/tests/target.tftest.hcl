@@ -4,13 +4,15 @@
 mock_provider "aws" {}
 
 override_data {
-  target = data.aws_caller_identity.this
-  values = { account_id = "111122223333" }
+  target          = data.aws_caller_identity.this
+  override_during = plan
+  values          = { account_id = "111122223333" }
 }
 
 override_data {
-  target = data.aws_partition.this
-  values = { partition = "aws" }
+  target          = data.aws_partition.this
+  override_during = plan
+  values          = { partition = "aws" }
 }
 
 variables {
@@ -24,8 +26,8 @@ run "the_deploy_role_is_empty_and_pinned" {
   command = plan
 
   assert {
-    condition     = aws_iam_role.deploy.permissions_boundary != null
-    error_message = "The deploy role has no permissions boundary."
+    condition     = aws_iam_role.deploy.permissions_boundary == "arn:aws:iam::111122223333:policy/terraform-apply-ceiling"
+    error_message = "The deploy role is not under its ceiling."
   }
   assert {
     condition     = length(jsondecode(aws_iam_role.deploy.assume_role_policy).Statement) == 1

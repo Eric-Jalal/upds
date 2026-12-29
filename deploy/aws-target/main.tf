@@ -183,9 +183,12 @@ resource "aws_iam_policy" "ceiling" {
 # The deploy role: no policies of its own. What it holds during a run is the inline policy the
 # broker writes, which ends at its own expiry.
 resource "aws_iam_role" "deploy" {
-  name                 = var.name
-  description          = "upds: runs Terraform for ${var.github_repository}. Holds nothing between runs."
-  permissions_boundary = aws_iam_policy.ceiling.arn
+  name        = var.name
+  description = "upds: runs Terraform for ${var.github_repository}. Holds nothing between runs."
+  # The boundary's ARN is written out, as in the boundary itself, so that it is known when the
+  # role is planned. The policy has to exist before the role can name it.
+  permissions_boundary = local.ceiling_arn
+  depends_on           = [aws_iam_policy.ceiling]
   max_session_duration = 3600
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
