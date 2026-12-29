@@ -33,8 +33,9 @@
 <div class="noted">
   <p>Nothing here is new machinery. Each part is something the platform already has. What UPDS adds is
   the order they are used in, and the list of permissions that goes into the grant.</p>
-  <aside class="note"><b>State</b>Grants on AWS and Google Cloud are in release v1.0.0. The ceilings and
-  the Kubernetes grant are designed and are being built. This page says so row by row.</aside>
+  <aside class="note"><b>State</b>Grants on AWS and Google Cloud are in release v1.0.0. A ceiling in the
+  approval policy is built. The ceilings the platforms enforce and the Kubernetes grant are designed
+  and are being built. This page says so row by row.</aside>
 </div>
 <div class="tablewrap wide">
 <table>
@@ -62,12 +63,31 @@
     <td>The condition in the binding. The platform.</td>
     <td>The agent. Kubernetes has no expiry on a binding.</td></tr>
   <tr><td><strong>State</strong></td>
-    <td>Grant built. Ceiling designed.</td>
-    <td>Grant built. Ceiling designed.</td>
+    <td>Grant built. Platform ceiling designed.</td>
+    <td>Grant built. Platform ceiling designed.</td>
     <td>Designed.</td></tr>
   </tbody>
 </table>
 </div>
+
+<h2>Two ceilings, one above the other</h2>
+<div class="noted">
+  <p>The first ceiling is a rule of the approval service. Each target names the most it may ever be
+  granted, as patterns that allow and patterns that deny. A request that needs a permission outside
+  them is refused when it arrives, with the permissions named. No approver is notified, so nobody can
+  be talked into approving it, and code in the pipeline cannot even ask.</p>
+  <aside class="note"><b>Changing it</b>The ceiling is part of the policy. A change to it is a proposal
+  the admins approve, and whatever lets more through is marked as loosening. A permission that is
+  itself a wildcard is always outside a ceiling: under one, permissions have to be named.</aside>
+</div>
+<pre class="tape">targets:
+  - name: prod
+    ceiling:
+      allow: ["compute.*", "storage.*", "pubsub.*", "run.*", "iam.serviceAccounts.actAs"]
+      deny: ["*.setIamPolicy", "iam.roles.*"]</pre>
+<p>The second ceiling is the platform's own, in the table above. It holds even if the approval service
+is taken over, because the service has no right to change it. The first is built. The second is
+designed.</p>
 
 <h2>The API calls, all of them</h2>
 <div class="noted">

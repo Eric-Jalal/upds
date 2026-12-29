@@ -130,7 +130,7 @@ catalogs (4,919 resource types in three catalogs), the derivation and the JSON r
 | 7 | 25 kB | 0.03 s |
 | 105 | 258 kB | 0.04 s |
 | 1,001 | 2.4 MB | 0.12 s |
-| 10,003 | 23.9 MB | 0.94 s |
+| 10,003 | 23.9 MB | 0.98 s |
 
 Median of five runs on a laptop (Apple M2 Pro, macOS, Go 1.26). Only the declarations a plan
 needs are decoded, so the size of the catalogs does not add to the time. The time grows with the
