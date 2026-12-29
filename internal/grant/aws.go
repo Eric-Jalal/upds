@@ -57,8 +57,11 @@ type AWSRequest struct {
 	Role       string // role name
 	PolicyName string // inline policy name
 	Actions    []string
-	TTL        time.Duration
-	Reason     string
+	// TTL is how long the grant lasts from now. Expires, when set, takes its place: the moment
+	// the grant ends, as someone else fixed it.
+	TTL     time.Duration
+	Expires time.Time
+	Reason  string
 }
 
 func validateActions(actions []string) error {
@@ -80,7 +83,7 @@ func (req AWSRequest) Validate() error {
 		return fmt.Errorf("role %q is not an IAM role name", req.Role)
 	case !policyNamePattern.MatchString(req.PolicyName):
 		return fmt.Errorf("policy name %q is not valid", req.PolicyName)
-	case req.TTL <= 0 || req.TTL > MaxTTL:
+	case req.Expires.IsZero() && (req.TTL <= 0 || req.TTL > MaxTTL):
 		return fmt.Errorf("ttl %s: between 1s and %s", req.TTL, MaxTTL)
 	case len(req.Reason) > 200:
 		return errors.New("reason longer than 200 characters")
@@ -96,12 +99,16 @@ func (a *AWS) Grant(ctx context.Context, req AWSRequest) (*Record, error) {
 		return nil, err
 	}
 	now := a.Now().UTC().Truncate(time.Second)
+	end, err := endOf(now, req.TTL, req.Expires)
+	if err != nil {
+		return nil, err
+	}
 	id := req.ID
 	if id == "" {
 		id = newID()
 	}
 	rec := &Record{ID: id, Platform: "aws", Role: req.Role, PolicyName: req.PolicyName,
-		Permissions: sorted(req.Actions), Created: now, Expires: now.Add(req.TTL), Reason: req.Reason}
+		Permissions: sorted(req.Actions), Created: now, Expires: end, Reason: req.Reason}
 	existing, err := a.current(ctx, req.Role, req.PolicyName)
 	if err != nil {
 		return nil, err

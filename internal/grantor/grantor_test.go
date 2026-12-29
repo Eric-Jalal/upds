@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,8 @@ type fakeIAM struct {
 	puts     int
 	deletes  int
 	fail     error
+	// lost makes the next write take effect and still return this error: the answer was lost.
+	lost error
 }
 
 func (f *fakeIAM) GetRolePolicy(_ context.Context, in *iam.GetRolePolicyInput, _ ...func(*iam.Options)) (*iam.GetRolePolicyOutput, error) {
@@ -55,6 +58,10 @@ func (f *fakeIAM) PutRolePolicy(_ context.Context, in *iam.PutRolePolicyInput, _
 	}
 	f.puts++
 	f.policies[aws.ToString(in.RoleName)+"/"+aws.ToString(in.PolicyName)] = aws.ToString(in.PolicyDocument)
+	if err := f.lost; err != nil {
+		f.lost = nil
+		return nil, err
+	}
 	return &iam.PutRolePolicyOutput{}, nil
 }
 
@@ -306,6 +313,8 @@ func TestOrdersTheGrantorDoesNotCarryOut(t *testing.T) {
 		"for another platform":             {func(o *order.Order) { o.Platform = "gcp" }, nil, ""},
 		"past its not_after":               {func(o *order.Order) { o.Issued, o.NotAfter = now.Add(-time.Hour), now.Add(-50*time.Minute) }, nil, ""},
 		"with a field it does not know":    {nil, nil, ""}, // set below
+		// Signed by a key it trusts, by another approval service than the one it asks.
+		"issued by another approval service": {func(o *order.Order) { o.Issuer = "https://staging.example.com" }, nil, ""},
 		// Signed and fresh, and still not carried out: where a grant goes is the grantor's own configuration.
 		"to another role":              {func(o *order.Order) { o.Grantee = "admin" }, nil, "this grantor grants to terraform-apply only, and the order names admin"},
 		"into a slot it does not have": {func(o *order.Order) { o.Slot = 2 }, nil, "this grantor has 2 slot(s), and the order names slot 2"},
@@ -450,6 +459,17 @@ func TestLedgerOutlivesARestart(t *testing.T) {
 	if _, err := grantor.OpenDir(""); err == nil {
 		t.Error("a grantor with no state directory was accepted")
 	}
+	// A directory that was there before, open to others, is closed.
+	loose := filepath.Join(t.TempDir(), "loose")
+	if err := os.Mkdir(loose, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := grantor.OpenDir(loose); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(loose); runtime.GOOS != "windows" && st.Mode().Perm() != 0o700 {
+		t.Errorf("an existing state directory keeps mode %v", st.Mode().Perm())
+	}
 }
 
 // A grantor that was stopped after it wrote the grant and before it wrote that down finds the
@@ -474,6 +494,88 @@ func TestStoppedMidway(t *testing.T) {
 	// And the record is back, so an order to end still finds what to remove.
 	if entry, _ := x.ledger.Get(o.Key()); entry == nil || entry.Record == nil || entry.Record.PolicyName != "upds-prod" {
 		t.Errorf("the ledger after the second try: %+v", entry)
+	}
+}
+
+// A grantor that was stopped after it wrote the grant, and before it could say so, gets an order
+// to end: the broker gave up. The grant it wrote is found and removed, and its order is not
+// carried out afterwards.
+func TestEndFindsAGrantTheGrantorWasStoppedIn(t *testing.T) {
+	x := newBench(t, nil)
+	o := x.b.order(nil)
+	x.b.queue(o, nil)
+	x.once(t)
+	// As the ledger was when the process stopped: it had set out to write, and had not finished.
+	entry, _ := x.ledger.Get(o.Key())
+	entry.State, entry.Receipt = "started", nil
+	_ = x.ledger.Put(entry)
+	x.b.mu.Lock()
+	x.b.waiting, x.b.receipts = nil, nil
+	x.b.mu.Unlock()
+
+	x.b.queue(x.b.order(func(o *order.Order) {
+		o.Action, o.Permissions, o.Expires, o.Approvals, o.RequestHash = order.ActionEnd, nil, time.Time{}, nil, ""
+	}), nil)
+	x.once(t)
+	if r := x.b.last(); r == nil || r.Status != order.StatusEnded || r.Detail != "the grant was removed" || len(x.iam.policies) != 0 {
+		t.Fatalf("the end of a grant the grantor was stopped in: %+v, policies %v", r, x.iam.policies)
+	}
+	// The order to grant comes again. It was ended, so it is not written.
+	x.b.queue(o, nil)
+	x.once(t)
+	if len(x.iam.policies) != 0 || x.iam.puts != 1 {
+		t.Errorf("an ended grant was written again: %v", x.iam.policies)
+	}
+}
+
+// The grantor is stopped while the platform call is on its way, or the call runs out of time.
+// Whether it took effect is not known, so the order is not answered. The next round does it
+// again under the same grant id and finds the work done.
+func TestStoppedDuringThePlatformCall(t *testing.T) {
+	for name, lost := range map[string]error{
+		"the grantor is stopped": context.Canceled,
+		"the call times out":     context.DeadlineExceeded,
+	} {
+		x := newBench(t, nil)
+		o := x.b.order(nil)
+		x.b.queue(o, nil)
+		x.iam.lost = lost
+		if err := x.g.Once(context.Background()); err == nil || !strings.Contains(err.Error(), "tried again in the next round") {
+			t.Errorf("%s: the round ended with %v", name, err)
+		}
+		if r := x.b.last(); r != nil {
+			t.Fatalf("%s: an order whose outcome is not known was answered: %+v", name, r)
+		}
+		entry, _ := x.ledger.Get(o.Key())
+		if entry == nil || entry.State != "started" || entry.Record == nil || entry.Record.PolicyName != "upds-prod" {
+			t.Fatalf("%s: the ledger does not say what was being written: %+v", name, entry)
+		}
+		x.once(t)
+		if r := x.b.last(); r == nil || r.Status != order.StatusGranted || x.iam.puts != 1 {
+			t.Errorf("%s: the next round: %+v, %d write(s)", name, r, x.iam.puts)
+		}
+	}
+}
+
+// A grant of the longest length, read by a grantor whose clock is behind the broker's: the grant
+// is written, and it ends at the order's end to the second, not later.
+func TestAGrantOfTheLongestLength(t *testing.T) {
+	x := newBench(t, nil)
+	issued := now.Add(90*time.Second + 300*time.Millisecond) // the broker's clock is ahead
+	x.b.queue(x.b.order(func(o *order.Order) {
+		o.Issued, o.NotAfter, o.Expires = issued, issued.Add(45*time.Second), issued.Add(12*time.Hour)
+		o.Approvals[0].At = issued.Add(-time.Minute)
+	}), nil)
+	x.once(t)
+	r := x.b.last()
+	if r == nil || r.Status != order.StatusGranted {
+		t.Fatalf("a grant of 12 hours: %+v", r)
+	}
+	want := issued.Add(12 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	for _, st := range x.iam.policy("terraform-apply/upds-prod")["Statement"].([]any) {
+		if end := st.(map[string]any)["Condition"].(map[string]any)["DateLessThan"].(map[string]any)["aws:CurrentTime"]; end != want {
+			t.Errorf("a statement ends at %v, the order at %s", end, want)
+		}
 	}
 }
 
@@ -555,7 +657,10 @@ func TestConfig(t *testing.T) {
 		"gcp with no role":          strings.Replace(good, ", role_id: upds_prod", "", 1),
 		"both platforms":            good + "aws: {role: x}\n",
 		"a key it does not know":    good + "grantee: admin\n",
-		"too many slots":            good + "slots: 50\n",
+		"too many slots":            good + "slots: 21\n",
+		"a member that is a person": strings.Replace(good, "serviceAccount:apply@shop-prod.iam.gserviceaccount.com", "user:alice@example.com", 1),
+		"a project that is no id":   strings.Replace(good, "project: shop-prod", "project: Shop_Prod", 1),
+		"a role given as an ARN":    "broker: https://approve.example.com\nbroker_keys: [\"" + key + "\"]\ntarget: prod\nplatform: aws\naws: {role: \"arn:aws:iam::111122223333:role/terraform-apply\"}\n",
 		"a poll of a millisecond":   good + "poll: 1ms\n",
 		"a poll that is no time":    good + "poll: often\n",
 	} {
@@ -563,8 +668,25 @@ func TestConfig(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// As many slots as the broker's policy allows, and a member that names the run.
+	if _, err := grantor.ParseConfig([]byte(good + "slots: 20\n")); err != nil {
+		t.Errorf("20 slots: %v", err)
+	}
+	perRun := strings.Replace(good, "serviceAccount:apply@shop-prod.iam.gserviceaccount.com",
+		"principalSet://iam.googleapis.com/projects/774/locations/global/workloadIdentityPools/ci/attribute.run_id/{run_id}", 1)
+	if _, err := grantor.ParseConfig([]byte(perRun)); err != nil {
+		t.Errorf("a member with a placeholder: %v", err)
+	}
 	// A broker on this machine may be plain http, for a test.
 	if _, err := grantor.ParseConfig([]byte(strings.Replace(good, "https://approve.example.com/", "http://127.0.0.1:8080", 1))); err != nil {
 		t.Errorf("a broker on the loopback address: %v", err)
+	}
+}
+
+// The grant code allows a fixed end to lie as far ahead as the longest grant plus the difference
+// two clocks may have. That difference is the order format's.
+func TestClockTolerancesAgree(t *testing.T) {
+	if grant.EndSkew != order.Skew {
+		t.Errorf("the grant code allows %s between two clocks, an order %s", grant.EndSkew, order.Skew)
 	}
 }

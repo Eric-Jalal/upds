@@ -12,9 +12,13 @@ import (
 // Platform writes and removes grants where the grantor runs. It is given the grantor's own
 // configuration, never the order's word, for where a grant goes.
 type Platform interface {
-	// Write writes the grant of an order under the id and says where it wrote it. Writing the
-	// same id again is safe.
-	Write(ctx context.Context, c *Config, o *order.Order, id, reason string, now time.Time) (*grant.Record, string, error)
+	// Intend says where the grant of an order will be written, without touching the platform.
+	// The grantor writes this down before it writes the grant, so that a grant it was stopped
+	// in the middle of can still be found and removed.
+	Intend(c *Config, o *order.Order, id string) *grant.Record
+	// Write writes the grant of an order under the id and says where it wrote it. The grant
+	// ends at the order's end, never later. Writing the same id again is safe.
+	Write(ctx context.Context, c *Config, o *order.Order, id, reason string) (*grant.Record, string, error)
 	// Remove takes a grant away. A grant that is gone already is not an error.
 	Remove(ctx context.Context, rec *grant.Record) error
 }
@@ -22,11 +26,17 @@ type Platform interface {
 // OnAWS grants through an inline policy on the configured role.
 type OnAWS struct{ API *grant.AWS }
 
+// Intend implements Platform.
+func (p OnAWS) Intend(c *Config, o *order.Order, id string) *grant.Record {
+	return &grant.Record{ID: id, Platform: "aws", Role: c.AWS.Role, PolicyName: c.slotName(o.Slot),
+		Permissions: o.Permissions, Expires: o.Expires.UTC().Truncate(time.Second)}
+}
+
 // Write implements Platform.
-func (p OnAWS) Write(ctx context.Context, c *Config, o *order.Order, id, reason string, now time.Time) (*grant.Record, string, error) {
+func (p OnAWS) Write(ctx context.Context, c *Config, o *order.Order, id, reason string) (*grant.Record, string, error) {
 	rec, err := p.API.Grant(ctx, grant.AWSRequest{
 		ID: id, Role: c.AWS.Role, PolicyName: c.slotName(o.Slot), Actions: o.Permissions,
-		TTL: o.Expires.Sub(now.UTC().Truncate(time.Second)), Reason: reason,
+		Expires: o.Expires, Reason: reason,
 	})
 	if err != nil {
 		return nil, "", err
@@ -41,11 +51,18 @@ func (p OnAWS) Remove(ctx context.Context, rec *grant.Record) error { return p.A
 // grant ends.
 type OnGCP struct{ API *grant.GCP }
 
+// Intend implements Platform.
+func (p OnGCP) Intend(c *Config, o *order.Order, id string) *grant.Record {
+	return &grant.Record{ID: id, Platform: "gcp", Project: c.GCP.Project, Member: o.Grantee,
+		Role: "projects/" + c.GCP.Project + "/roles/" + c.slotName(o.Slot), Permissions: o.Permissions,
+		Expires: o.Expires.UTC().Truncate(time.Second)}
+}
+
 // Write implements Platform.
-func (p OnGCP) Write(ctx context.Context, c *Config, o *order.Order, id, reason string, now time.Time) (*grant.Record, string, error) {
+func (p OnGCP) Write(ctx context.Context, c *Config, o *order.Order, id, reason string) (*grant.Record, string, error) {
 	rec, err := p.API.Grant(ctx, grant.GCPRequest{
 		ID: id, Project: c.GCP.Project, Member: o.Grantee, RoleID: c.slotName(o.Slot), Permissions: o.Permissions,
-		TTL: o.Expires.Sub(now.UTC().Truncate(time.Second)), Reason: reason,
+		Expires: o.Expires, Reason: reason,
 	})
 	if err != nil {
 		return nil, "", err

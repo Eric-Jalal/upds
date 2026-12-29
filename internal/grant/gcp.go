@@ -80,8 +80,31 @@ type GCPRequest struct {
 	Member      string
 	RoleID      string
 	Permissions []string
-	TTL         time.Duration
-	Reason      string
+	// TTL is how long the grant lasts from now. Expires, when set, takes its place: the moment
+	// the grant ends, as someone else fixed it.
+	TTL     time.Duration
+	Expires time.Time
+	Reason  string
+}
+
+// EndSkew is how far the clock of whoever fixed a grant's end may differ from this one.
+const EndSkew = 2 * time.Minute
+
+// endOf returns when a grant ends: now plus its length, or the moment that was fixed for it,
+// which is never moved later. A fixed end has to lie ahead, and no further than the longest
+// grant plus the difference two clocks may have.
+func endOf(now time.Time, ttl time.Duration, expires time.Time) (time.Time, error) {
+	if expires.IsZero() {
+		return now.Add(ttl), nil
+	}
+	end := expires.UTC().Truncate(time.Second)
+	switch {
+	case !end.After(now):
+		return time.Time{}, fmt.Errorf("the grant would end at %s, which has passed", end.Format(time.RFC3339))
+	case end.Sub(now) > MaxTTL+EndSkew:
+		return time.Time{}, fmt.Errorf("the grant would end at %s, more than %s from now", end.Format(time.RFC3339), MaxTTL)
+	}
+	return end, nil
 }
 
 // Validate checks the request without contacting Google.
@@ -93,7 +116,7 @@ func (r GCPRequest) Validate() error {
 		return fmt.Errorf("member %q: grants go to a service account or a workload identity principal only", r.Member)
 	case !roleIDPattern.MatchString(r.RoleID):
 		return fmt.Errorf("role id %q: 3-64 letters, digits, _ or .", r.RoleID)
-	case r.TTL <= 0 || r.TTL > MaxTTL:
+	case r.Expires.IsZero() && (r.TTL <= 0 || r.TTL > MaxTTL):
 		return fmt.Errorf("ttl %s: between 1s and %s", r.TTL, MaxTTL)
 	case len(r.Permissions) == 0:
 		return errors.New("no permissions to grant")
@@ -119,6 +142,10 @@ func (g *GCP) Grant(ctx context.Context, req GCPRequest) (*Record, error) {
 		return nil, err
 	}
 	now := g.Now().UTC().Truncate(time.Second)
+	end, err := endOf(now, req.TTL, req.Expires)
+	if err != nil {
+		return nil, err
+	}
 	projectLevel, notGranted := SplitProjectLevel(req.Permissions)
 	if len(projectLevel) == 0 {
 		return nil, errors.New("every permission applies at organization, folder or billing level: a project grant cannot hold them")
@@ -129,7 +156,7 @@ func (g *GCP) Grant(ctx context.Context, req GCPRequest) (*Record, error) {
 	}
 	rec := &Record{ID: id, Platform: "gcp", Project: req.Project, Member: req.Member,
 		Role: "projects/" + req.Project + "/roles/" + req.RoleID, Permissions: sorted(projectLevel), NotGranted: sorted(notGranted),
-		Created: now, Expires: now.Add(req.TTL), Reason: req.Reason}
+		Created: now, Expires: end, Reason: req.Reason}
 	// The role holds one grant's permissions at a time: refuse while another grant is live.
 	live, until, err := g.liveGrant(ctx, req.Project, rec.Role, now)
 	switch {

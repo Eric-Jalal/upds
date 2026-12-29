@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -139,7 +140,8 @@ func privateKey(c *grantor.Config) (ed25519.PrivateKey, error) {
 		if err != nil {
 			return nil, fmt.Errorf("key_file: %w", err)
 		}
-		if st.Mode().Perm()&0o077 != 0 {
+		// Windows has no such mode bits: every file reads as open to all there.
+		if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
 			return nil, fmt.Errorf("key_file %s can be read by others than its owner (mode %v): chmod 600", c.KeyFile, st.Mode().Perm())
 		}
 		raw, err := os.ReadFile(c.KeyFile)

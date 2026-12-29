@@ -27,10 +27,10 @@ It fetches the orders that wait for its target with a signed poll, and for each 
 2. It checks the order against its own configuration. The grantee has to be the one deploy
    identity this grantor was set up for. An order that names another identity is answered
    `failed`, whoever signed it. So is one for a slot it does not have.
-3. It carries the order out once. What it carried out is written down in its state directory
-   before and after, with the receipt. A second copy of an order gets the same receipt again and
-   nothing is written twice. This holds after a restart, after a stop midway, and after the
-   grant was ended: an ended grant is not written again from a copy of its order.
+3. It carries the order out once. Where it is about to write is written down in its state
+   directory first, and the receipt after. A second copy of an order gets the same receipt again
+   and nothing is written twice. This holds after a restart and after the grant was ended: an
+   ended grant is not written again from a copy of its order.
 4. It answers with a signed receipt: `granted` and where, `failed` and why, or `ended`.
 
 Orders to end are carried out before orders to grant, so a slot is free before the next grant
@@ -39,6 +39,15 @@ its order is not carried out when it comes.
 
 When a grant has ended by itself, the grantor removes what is left of it, so the role is tidy
 for the next one.
+
+A grant ends at the moment the order says, to the second, and never later. The grantor does not
+add a length to its own clock.
+
+| If the grantor | then |
+|---|---|
+| is stopped while the platform call is on its way, or the call runs out of time | the order is not answered: whether the call took effect is not known. The next round does it again under the same grant id, which finds the work done or does it |
+| was stopped after it wrote the grant and before it wrote that down | an order to end still removes the grant: where it was about to write was written down first |
+| gets an answer "no" from the platform | that is the answer to the order: `failed`, with the platform's reason. It is not tried again behind the broker's back |
 
 ## Setting one up
 

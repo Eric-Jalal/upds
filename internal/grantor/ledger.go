@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -116,6 +117,13 @@ func OpenDir(path string) (*Dir, error) {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return nil, fmt.Errorf("state directory: %w", err)
 	}
+	// A directory that was there already keeps its mode. It is closed to everyone but its owner
+	// here: it says which grants were written, for whom and when.
+	if st, err := os.Stat(path); err == nil && runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(path, 0o700); err != nil {
+			return nil, fmt.Errorf("state directory %s can be read by others than its owner, and its mode could not be changed: %w", path, err)
+		}
+	}
 	return &Dir{path: path}, nil
 }
 
@@ -172,7 +180,12 @@ func (d *Dir) Put(e *Entry) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), file)
+	if err := os.Rename(tmp.Name(), file); err != nil {
+		return err
+	}
+	// The new name has to reach the disk too, or a power failure could bring back a directory
+	// that does not know the entry.
+	return syncDir(d.path)
 }
 
 // All implements Ledger.
@@ -206,4 +219,18 @@ func (d *Dir) Delete(key string) error {
 		return nil
 	}
 	return err
+}
+
+// syncDir flushes a directory's entries to disk. Windows has no such call for directories and
+// keeps its own journal.
+func syncDir(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

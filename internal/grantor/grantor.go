@@ -73,6 +73,11 @@ func (g *Grantor) Once(ctx context.Context) error {
 	var orders []verified
 	for _, e := range envs {
 		o, err := order.Open(e, g.Config.Target, g.Config.Platform, g.now(), g.Trusted...)
+		if err == nil && o.Issuer != g.Config.Broker {
+			// Signed by a key this grantor trusts, and issued by another approval service than
+			// the one it asks: two services that share a key must not reach each other's grantors.
+			err = fmt.Errorf("order: it was issued by %s, this grantor asks %s", o.Issuer, g.Config.Broker)
+		}
 		if err != nil {
 			// Not an order this grantor may carry out. It is not answered either: an answer
 			// would have to name an order that could not be believed.
@@ -122,7 +127,16 @@ func (g *Grantor) carry(ctx context.Context, e *order.Envelope, o *order.Order) 
 		}
 	}
 
-	status, detail := g.act(ctx, o, entry)
+	status, detail, again := g.act(ctx, o, entry)
+	if again {
+		// The platform call did not come to an end: the grantor was stopped, or the call timed
+		// out. Whether it took effect is not known. The entry stays as started and the order is
+		// not answered. The next round does it again, which is safe under the same grant id.
+		if err := g.Ledger.Put(entry); err != nil {
+			return err
+		}
+		return fmt.Errorf("not finished, and tried again in the next round: %s", detail)
+	}
 	sealed, err := g.receipt(o, digest, status, detail)
 	if err != nil {
 		return err
@@ -151,57 +165,89 @@ func (g *Grantor) answer(ctx context.Context, o *order.Order, digest, status, de
 	return g.send(ctx, sealed)
 }
 
-// act does what the order asks and returns the receipt's status and detail. It changes the
-// entry in place: the grant that was written, or that it was removed.
-func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status, detail string) {
+// act does what the order asks and returns the receipt's status and detail, or that it has to
+// be done again. It changes the entry in place: the grant that was or will be written.
+func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status, detail string, again bool) {
 	now := g.now()
 	if o.Action == order.ActionEnd {
 		written, err := g.Ledger.Get(o.ID + "/" + order.ActionGrant)
 		switch {
 		case err != nil:
-			return order.StatusFailed, "the ledger could not be read: " + err.Error()
+			return order.StatusFailed, "the ledger could not be read: " + err.Error(), false
 		case written == nil:
 			// Nothing was written under that id here, and now nothing will be: an order to
 			// grant it that is still on its way is not carried out any more.
 			cancel := &Entry{Key: o.ID + "/" + order.ActionGrant, State: done, Cancelled: true, Forget: now.Add(order.MaxWait + 2*order.Skew)}
 			if err := g.Ledger.Put(cancel); err != nil {
-				return order.StatusFailed, "the ledger could not be written: " + err.Error()
+				return order.StatusFailed, "the ledger could not be written: " + err.Error(), false
 			}
-			return order.StatusEnded, "no grant was written under that id here, and none will be"
+			return order.StatusEnded, "no grant was written under that id here, and none will be", false
 		case written.Cancelled:
-			return order.StatusEnded, "no grant was written under that id here, and none will be"
+			return order.StatusEnded, "no grant was written under that id here, and none will be", false
 		case written.Record == nil:
-			return order.StatusFailed, "the order to grant was answered failed, so there is no grant to remove"
+			return order.StatusEnded, "the order to grant was refused here before anything was written, so there is no grant to remove", false
 		}
+		// A record is there from the moment the grantor set out to write the grant. So a grant
+		// it was stopped in the middle of is removed too. Removing one that was never written
+		// finds nothing and is no error.
 		if err := g.Platform.Remove(ctx, written.Record); err != nil {
-			return order.StatusFailed, "the grant could not be removed, and ends by itself at " + written.Record.Expires.Format(time.RFC3339) + ": " + err.Error()
+			if unfinished(ctx, err) {
+				return "", err.Error(), true
+			}
+			return order.StatusFailed, "the grant could not be removed, and ends by itself at " + written.Record.Expires.Format(time.RFC3339) + ": " + err.Error(), false
 		}
-		written.Removed = true
+		written.Removed, written.Cancelled = true, written.State == started
+		if written.State == started {
+			// The order to grant was never answered. It must not be carried out after its end.
+			written.State = done
+		}
 		if err := g.Ledger.Put(written); err != nil {
 			g.Log.Error("the ledger could not be written", "event", "ledger.write", "error", err.Error())
 		}
-		return order.StatusEnded, "the grant was removed"
+		return order.StatusEnded, "the grant was removed", false
 	}
 
 	// An order to grant. Where the grant goes is this grantor's own configuration: an order
 	// that names another identity is not carried out, whoever signed it.
 	switch {
 	case !g.Config.mine(o.Grantee):
-		return order.StatusFailed, fmt.Sprintf("this grantor grants to %s only, and the order names %s", g.Config.grantee(), o.Grantee)
+		return order.StatusFailed, fmt.Sprintf("this grantor grants to %s only, and the order names %s", g.Config.grantee(), o.Grantee), false
 	case o.Slot >= g.Config.Slots:
-		return order.StatusFailed, fmt.Sprintf("this grantor has %d slot(s), and the order names slot %d", g.Config.Slots, o.Slot)
+		return order.StatusFailed, fmt.Sprintf("this grantor has %d slot(s), and the order names slot %d", g.Config.Slots, o.Slot), false
 	}
-	rec, where, err := g.Platform.Write(ctx, g.Config, o, grantID(o.ID), reason(o), now)
-	if err != nil {
-		return order.StatusFailed, err.Error()
-	}
-	entry.Record = rec
-	// The record is kept until the grant has ended and was cleaned up, so that an order to end
-	// it finds what to remove.
-	if keep := rec.Expires.Add(time.Hour); keep.After(entry.Forget) {
+	// What is about to be written is written down first.
+	id := grantID(o.ID)
+	entry.Record = g.Platform.Intend(g.Config, o, id)
+	if keep := o.Expires.Add(time.Hour); keep.After(entry.Forget) {
+		// The record is kept until the grant has ended and was cleaned up, so that an order to
+		// end it finds what to remove.
 		entry.Forget = keep
 	}
-	return order.StatusGranted, where + ", until " + rec.Expires.Format(time.RFC3339)
+	if err := g.Ledger.Put(entry); err != nil {
+		entry.Record = nil
+		return order.StatusFailed, "the ledger could not be written, so nothing was granted: " + err.Error(), false
+	}
+	rec, where, err := g.Platform.Write(ctx, g.Config, o, id, reason(o))
+	if err != nil {
+		if unfinished(ctx, err) {
+			return "", err.Error(), true
+		}
+		// The platform said no. Nothing of this grant is there, so there is nothing to remove.
+		entry.Record = nil
+		return order.StatusFailed, err.Error(), false
+	}
+	entry.Record = rec
+	return order.StatusGranted, where + ", until " + rec.Expires.Format(time.RFC3339), false
+}
+
+// unfinished reports whether a platform call ended without an answer: the grantor is being
+// stopped, or the call ran out of time. Its effect is not known then.
+func unfinished(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var timeout interface{ Timeout() bool }
+	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
 // grantID names the grant an order writes. It follows from the order's id, so a second try

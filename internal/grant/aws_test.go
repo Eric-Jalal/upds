@@ -260,3 +260,33 @@ func TestAWSGrantWithAGivenIDIsSafeToRepeat(t *testing.T) {
 		}
 	}
 }
+
+// A grant whose end was fixed by someone else ends then, to the second, and never later.
+func TestAWSGrantWithAFixedEnd(t *testing.T) {
+	a, fi, _ := newAWS() // 10:00:00
+	end := time.Date(2026, 12, 16, 10, 30, 0, 700e6, time.UTC)
+	rec, err := a.Grant(context.Background(), AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"}, Expires: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rec.Expires.Equal(end.Truncate(time.Second)) || !strings.Contains(fi.policies["terraform-apply/upds-prod"], "2026-12-16T10:30:00Z") {
+		t.Errorf("the grant ends at %s, the fixed end is %s", rec.Expires, end)
+	}
+	_ = a.Revoke(context.Background(), rec)
+	// The longest grant, fixed by a clock that is two minutes ahead of this one, is still a grant.
+	if _, err := a.Grant(context.Background(), AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"},
+		Expires: time.Date(2026, 12, 16, 22, 1, 30, 0, time.UTC)}); err != nil {
+		t.Errorf("12 hours from a clock 90 seconds ahead: %v", err)
+	}
+	for name, bad := range map[string]time.Time{
+		"an end that has passed":   time.Date(2026, 12, 16, 9, 59, 0, 0, time.UTC),
+		"an end that is now":       time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC),
+		"an end a day from now":    time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC),
+		"an end 13 hours from now": time.Date(2026, 12, 16, 23, 0, 0, 0, time.UTC),
+	} {
+		a2, _, _ := newAWS()
+		if _, err := a2.Grant(context.Background(), AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"}, Expires: bad}); err == nil {
+			t.Errorf("%s: granted", name)
+		}
+	}
+}

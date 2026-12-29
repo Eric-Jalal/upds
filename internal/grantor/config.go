@@ -19,6 +19,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/order"
 )
 
@@ -127,8 +128,21 @@ func (c *Config) check() error {
 	if c.Slots == 0 {
 		c.Slots = 3
 	}
-	if c.Slots < 1 || c.Slots > 10 {
-		return errors.New("slots: between 1 and 10")
+	if c.Slots < 1 || c.Slots > 20 {
+		return errors.New("slots: between 1 and 20")
+	}
+	// The names are held to the rules the grant code has, here and not when the first order
+	// comes. A placeholder in the member stands for a name.
+	last := c.slotName(c.Slots - 1)
+	switch c.Platform {
+	case "aws":
+		err = grant.AWSRequest{Role: c.AWS.Role, PolicyName: last, Actions: []string{"sts:GetCallerIdentity"}, TTL: time.Minute}.Validate()
+	case "gcp":
+		err = grant.GCPRequest{Project: c.GCP.Project, Member: placeholder.ReplaceAllString(c.GCP.Member, "x"), RoleID: last,
+			Permissions: []string{"resourcemanager.projects.get"}, TTL: time.Minute}.Validate()
+	}
+	if err != nil {
+		return err
 	}
 	if c.Poll == 0 {
 		c.Poll = Duration(5 * time.Second)
