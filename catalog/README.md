@@ -37,7 +37,8 @@ credentials. So the declaration exists, written by AWS. `upds-gen awscc` convert
 * each action gets the permissions of the handlers Cloud Control runs for it. Create and update
   read the resource back, so they carry the read handler's permissions too;
 * a type with no update handler is always replaced. Create-only properties become replace
-  triggers, under the attribute names the provider gives them;
+  triggers, under the attribute names the provider gives them, including its two renames of
+  top-level names (`Id` becomes `<type>_id`, `Provider` becomes `provider_name`);
 * the list handler serves data sources, so its permissions are in no action.
 
 What the conversion cannot say, because the schema does not: the order of the calls, the
@@ -49,9 +50,12 @@ Read `awscc-coverage.json` with this in mind:
 * `types_with_gaps`: a handler declares no permissions, or names something that is not an IAM
   action (`s3:REST.PUT.OBJECT`);
 * `wildcard_permissions`: some schemas declare wildcards such as `s3:*` or `ec2:Describe*`. They
-  are kept as declared. A grant made from one is broader than a list of actions;
+  are kept as declared. A grant made from one is broader than a list of actions, so a wildcard
+  is classed as risky in every report, and a target with a ceiling refuses it;
 * `permissions_not_in_service_reference`: declared permissions that AWS's published reference
-  of IAM actions does not list. They are kept as declared;
+  of IAM actions does not list, whatever their letter case. They are kept as declared. A
+  permission the reference does list is written in the reference's spelling (schemas write
+  `s3:getObject` and `s3:GetObject` for one action);
 * when the provider is configured with `role_arn`, Cloud Control assumes that role to run the
   handlers. The handler permissions are then needed by that role, and the caller needs
   `iam:PassRole` on it.

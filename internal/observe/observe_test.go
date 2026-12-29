@@ -2,6 +2,7 @@ package observe
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -88,5 +89,24 @@ func TestAPIHost(t *testing.T) {
 		if got := apiHost(in); got != want {
 			t.Errorf("%s: got %q want %q", in, got, want)
 		}
+	}
+}
+
+// The awscc provider talks to Cloud Control, which signs as cloudcontrolapi and is authorised
+// under the cloudformation prefix. An observed call has to carry the name a declaration uses.
+// The lines are written after the shape of the AWS provider's log: no real awscc log was at hand.
+func TestParseCloudControlCalls(t *testing.T) {
+	signed := `2026-12-29T10:00:00.000+0200 [DEBUG] provider.terraform-provider-awscc_v1.112.0_x5: HTTP Request Sent: rpc.service="CloudControl" rpc.method=CreateResource tf_rpc=ApplyResourceChange tf_resource_type=awscc_s3_bucket http.request.header.authorization="AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261229/eu-north-1/cloudcontrolapi/aws4_request, SignedHeaders=host, Signature=abc"`
+	bare := `2026-12-29T10:00:01.000+0200 [DEBUG] provider.terraform-provider-awscc_v1.112.0_x5: HTTP Request Sent: rpc.service="CloudControl" rpc.method=GetResourceRequestStatus tf_rpc=ApplyResourceChange tf_resource_type=awscc_s3_bucket`
+	obs, err := Parse(strings.NewReader(signed + "\n" + bare + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, o := range obs {
+		calls = append(calls, o.Call)
+	}
+	if want := []string{"cloudformation:CreateResource", "cloudformation:GetResourceRequestStatus"}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("observed %v, want %v", calls, want)
 	}
 }

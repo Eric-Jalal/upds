@@ -84,7 +84,7 @@ resource_schema "aws_demo_missing" {
     "create": {"permissions": ["Demo:CreateUntidy", "demo:CreateUntidy", "ec2:Describe*", "not an action", "s3:REST.PUT.OBJECT", "vpc-lattice:AssociateViaAWSService-EventsAndStates"]},
     "read":   {"permissions": []},
     "update": {"permissions": ["demo:UpdateUntidy"]},
-    "delete": {"permissions": ["demo:DeleteUntidy"]}
+    "delete": {"permissions": ["demo:deleteUNTIDY", "Demo:DeleteUntidy"]}
   }
 }`)
 	write(schemas+"AWS_Demo_Hidden.json", `{"typeName": "AWS::Demo::Hidden", "handlers": {"create": {"permissions": ["demo:X"]}}}`)
@@ -178,7 +178,16 @@ func TestATypeWithoutAnUpdateHandlerIsAlwaysReplaced(t *testing.T) {
 }
 
 func TestUntidySchemasAreNormalisedAndTheirGapsNamed(t *testing.T) {
-	known := func(a string) bool { return a != "demo:UpdateUntidy" }
+	// The reference lists every action but demo:UpdateUntidy, and spells one in its own case.
+	known := func(a string) (string, bool) {
+		switch strings.ToLower(a) {
+		case "demo:updateuntidy":
+			return "", false
+		case "demo:deleteuntidy":
+			return "demo:DeleteUntidy", true
+		}
+		return a, true
+	}
 	res, err := Generate(Options{ProviderRoot: checkout(t), ProviderVersion: "v9.9.9", KnownAction: known})
 	if err != nil {
 		t.Fatal(err)
@@ -206,6 +215,30 @@ func TestUntidySchemasAreNormalisedAndTheirGapsNamed(t *testing.T) {
 	}
 	if c.Wildcards != 1 || c.TypesWithWildcards != 1 || c.Unlisted != 1 || !c.Checked || c.WithoutUpdate != 1 {
 		t.Errorf("coverage counts: %+v", c)
+	}
+	// Two spellings of one action are one permission, written the way AWS's reference writes it.
+	if got := permissionsOf(m, "delete"); !reflect.DeepEqual(got, []string{"cloudformation:DeleteResource", "cloudformation:GetResourceRequestStatus", "demo:DeleteUntidy"}) {
+		t.Errorf("delete: %v", got)
+	}
+	// A wildcard stands for actions nobody wrote down: it is marked for a second look.
+	if !m.Sensitive("ec2:Describe*") {
+		t.Error("the wildcard permission is not marked sensitive")
+	}
+	// A reason counts once per type, however many handlers it came from.
+	for reason, n := range c.Gaps {
+		if n != 1 {
+			t.Errorf("gap %q counted %d times for one type", reason, n)
+		}
+	}
+}
+
+// Terraform keeps the names id and provider for itself. The provider's generator renames a
+// top-level property Id to <type>_id and Provider to provider_name, and only at the top level.
+func TestReplaceTriggersUseTheProvidersNamesForIdAndProvider(t *testing.T) {
+	got := replaceTriggers([]string{"/properties/Id", "/properties/Provider", "/properties/Settings/Id", "/properties/Rules/*/Provider", "/properties/BucketName"}, "regex_pattern_set")
+	want := []string{"bucket_name", "provider_name", "regex_pattern_set_id", "rules.provider", "settings.id"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 

@@ -36,7 +36,11 @@ var (
 var phases = map[string]string{"ReadResource": "read", "PlanResourceChange": "plan", "ApplyResourceChange": "apply", "ReadDataSource": "data"}
 
 // signingAliases are SigV4 signing names that differ from the IAM prefix.
-var signingAliases = map[string]string{"monitoring": "cloudwatch", "email": "ses", "elasticfilesystem": "elasticfilesystem"}
+// Cloud Control signs as cloudcontrolapi, its SDK client is named CloudControl, and its IAM
+// actions carry the cloudformation prefix (not yet checked against a real debug log of the awscc
+// provider).
+var signingAliases = map[string]string{"monitoring": "cloudwatch", "email": "ses", "elasticfilesystem": "elasticfilesystem",
+	"cloudcontrolapi": "cloudformation", "cloudcontrol": "cloudformation"}
 
 // providerCalls are requests the provider makes for itself, not for a resource.
 var providerCalls = map[string]bool{"ConfigureProvider": true, "ValidateProviderConfig": true, "GetProviderSchema": true}
@@ -109,9 +113,9 @@ func parseAWS(line string) (Observation, bool) {
 	prefix := strings.ToLower(strings.ReplaceAll(kv["rpc.service"], " ", ""))
 	if m := credScope.FindStringSubmatch(line); m != nil {
 		prefix = m[1]
-		if alias, ok := signingAliases[prefix]; ok {
-			prefix = alias
-		}
+	}
+	if alias, ok := signingAliases[prefix]; ok {
+		prefix = alias
 	}
 	if prefix == "" {
 		return Observation{}, false

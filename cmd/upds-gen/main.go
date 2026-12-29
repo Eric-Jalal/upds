@@ -99,7 +99,7 @@ func runAWSCC(args []string) error {
 	version := fs.String("version", "", "provider release tag, e.g. v1.112.0")
 	out := fs.String("out", "catalog", "output directory")
 	generated := fs.String("date", "", "date stamped into provenance (default today, UTC)")
-	check := fs.Bool("check-actions", true, "compare the declared permissions with AWS's Service Reference (fetches it once per date)")
+	check := fs.Bool("check-actions", true, "look the declared permissions up in AWS's Service Reference and use its spelling (fetches it once per date)")
 	_ = fs.Parse(args)
 	if *root == "" || *version == "" {
 		usage()

@@ -2,6 +2,8 @@ package registry
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Eric-Jalal/upds/internal/manifest"
@@ -112,5 +114,52 @@ func TestLoadForTypesAgreesWithLoadingEverything(t *testing.T) {
 	// A type that only the generated catalog knows (the curated manifests are always loaded).
 	if all.Lookup("terraform", "aws_accessanalyzer_analyzer") == nil || some.Lookup("terraform", "aws_accessanalyzer_analyzer") != nil {
 		t.Error("a type that was not asked for was loaded")
+	}
+}
+
+// A manifest of the user's that names a catalog type and a second type merges with the catalog
+// manifest also when the plan only uses the second name.
+func TestLoadForTypesFollowsARefiningManifestsOtherNames(t *testing.T) {
+	dir := t.TempDir()
+	overlay := `upds: "1.1"
+resource: aws/s3/bucket
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [aws_s3_bucket, acme_s3_bucket]
+actions:
+  create:
+    operations:
+      - call: acme:RegisterBucket
+        permissions: [acme:RegisterBucket]
+provenance:
+  method: documentation
+`
+	if err := os.WriteFile(filepath.Join(dir, "bucket.yaml"), []byte(overlay), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	all, err := Load(Options{UserDirs: []string{dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	some, err := Load(Options{UserDirs: []string{dir}, Types: []string{"acme_s3_bucket"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := all.Lookup("terraform", "acme_s3_bucket"), some.Lookup("terraform", "acme_s3_bucket")
+	if a == nil || b == nil {
+		t.Fatal("the user's type was not found")
+	}
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	if string(x) != string(y) {
+		t.Errorf("loading for the plan's type lost what the catalog declares for the type it refines:\nall:  %d permissions\nsome: %d permissions", len(a.AllPermissions()), len(b.AllPermissions()))
+	}
+	has := map[string]bool{}
+	for _, p := range b.AllPermissions() {
+		has[p] = true
+	}
+	if !has["acme:RegisterBucket"] || !has["s3:CreateBucket"] {
+		t.Errorf("the merged manifest lacks the user's or the catalog's permission: %v", len(has))
 	}
 }

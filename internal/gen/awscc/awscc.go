@@ -29,8 +29,9 @@ type Options struct {
 	ProviderRoot    string // checkout of hashicorp/terraform-provider-awscc at a release tag
 	ProviderVersion string // that tag, e.g. v1.112.0
 	Generated       string // YYYY-MM-DD, stamped into provenance
-	// KnownAction reports whether AWS's published reference lists an IAM action. Nil skips the check.
-	KnownAction func(action string) bool
+	// KnownAction looks an IAM action up in AWS's published reference, whatever its letter case,
+	// and returns the reference's own spelling. Nil skips the check.
+	KnownAction func(action string) (spelling string, listed bool)
 }
 
 // Result is the catalog and its coverage.
@@ -184,8 +185,10 @@ func Generate(opts Options) (*Result, error) {
 			distinct[p] = true
 			if strings.Contains(p, "*") {
 				wild[p], hasWild = true, true
-			} else if opts.KnownAction != nil && !opts.KnownAction(p) {
-				unlisted[p] = true
+			} else if opts.KnownAction != nil {
+				if _, listed := opts.KnownAction(p); !listed {
+					unlisted[p] = true
+				}
 			}
 		}
 		if hasWild {
@@ -270,7 +273,7 @@ func convert(mp mapping, sc *schema, opts Options) (*manifest.Manifest, []string
 				PermissionSource: "documented"})
 		}
 		for _, h := range handlersOf[action] {
-			perms, bad := normalise(sc.Handlers[h].Permissions)
+			perms, bad := normalise(sc.Handlers[h].Permissions, opts.KnownAction)
 			for _, b := range bad {
 				gap("a declared permission is not an IAM action", fmt.Sprintf("the %s handler of %s declares %q, which is not an IAM action", h, sc.TypeName, b))
 			}
@@ -294,7 +297,7 @@ func convert(mp mapping, sc *schema, opts Options) (*manifest.Manifest, []string
 		m.Actions[action] = act
 	}
 
-	triggers := replaceTriggers(sc.CreateOnly)
+	triggers := replaceTriggers(sc.CreateOnly, typ)
 	switch {
 	case !canUpdate:
 		m.Lifecycle = &manifest.Lifecycle{UpdateStrategy: "replace", ReplaceTriggers: triggers, Notes: "The type has no update handler: every change replaces the resource."}
@@ -306,12 +309,15 @@ func convert(mp mapping, sc *schema, opts Options) (*manifest.Manifest, []string
 	m.Risk = riskOf(m)
 	sort.Strings(m.Gaps)
 	m.Gaps = dedupe(m.Gaps)
+	sort.Strings(gaps) // one type counts once per reason, whichever handlers it came from
 	return m, dedupe(gaps)
 }
 
 // normalise returns the permissions of a handler as IAM writes them: the service prefix in lower
-// case, no duplicates, sorted. What is not an IAM action is returned apart.
-func normalise(in []string) (perms, bad []string) {
+// case, the action in the spelling of AWS's reference where the reference lists it (schemas write
+// s3:getObject and s3:GetObject for one action), no duplicates, sorted. What is not an IAM action
+// is returned apart.
+func normalise(in []string, known func(string) (string, bool)) (perms, bad []string) {
 	seen := map[string]bool{}
 	for _, p := range in {
 		p = strings.TrimSpace(p)
@@ -321,6 +327,11 @@ func normalise(in []string) (perms, bad []string) {
 		}
 		prefix, name, _ := strings.Cut(p, ":")
 		p = strings.ToLower(prefix) + ":" + name
+		if known != nil {
+			if spelling, listed := known(p); listed {
+				p = spelling
+			}
+		}
 		if !seen[p] {
 			seen[p] = true
 			perms = append(perms, p)
@@ -333,7 +344,12 @@ func normalise(in []string) (perms, bad []string) {
 // replaceTriggers turns create-only property paths (/properties/BucketName, /properties/A/B)
 // into Terraform attribute paths (bucket_name, a.b). A path through list items (/*/) drops the
 // item step, as attribute paths in a manifest do.
-func replaceTriggers(paths []string) []string {
+//
+// Two top-level names would collide with Terraform's own, and the provider's generator renames
+// them: a property Id becomes <type>_id, where type is the resource's name without provider and
+// service (regex_pattern_set for awscc_wafv2_regex_pattern_set), and Provider becomes
+// provider_name.
+func replaceTriggers(paths []string, typ string) []string {
 	var out []string
 	for _, p := range paths {
 		p = strings.TrimPrefix(p, "/properties/")
@@ -342,7 +358,16 @@ func replaceTriggers(paths []string) []string {
 			if step == "" || step == "*" {
 				continue
 			}
-			steps = append(steps, AttributeName(step))
+			name := AttributeName(step)
+			if len(steps) == 0 {
+				switch name {
+				case "id":
+					name = typ + "_id"
+				case "provider":
+					name = "provider_name"
+				}
+			}
+			steps = append(steps, name)
 		}
 		if len(steps) > 0 {
 			out = append(out, strings.Join(steps, "."))

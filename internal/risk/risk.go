@@ -6,6 +6,9 @@ import "strings"
 
 // Categories, most severe first.
 const (
+	// Wildcard is a permission that names a whole family of actions, such as s3:* or
+	// lambda:*. It can cover any of the categories below, so it ranks above them.
+	Wildcard             = "wildcard"
 	PermissionManagement = "permission-management" // grants or edits access
 	Impersonation        = "impersonation"         // acts as or mints credentials for another identity
 	CodeAsIdentity       = "runs-code-as-identity" // starts code that runs with an attached identity
@@ -75,6 +78,9 @@ var awsExact = map[string]string{
 
 // Classify returns the risk category of a permission, or "" when it is ordinary.
 func Classify(platform, permission string) string {
+	if strings.ContainsAny(permission, "*?") {
+		return Wildcard
+	}
 	switch platform {
 	case "gcp":
 		if c, ok := gcpExact[permission]; ok {

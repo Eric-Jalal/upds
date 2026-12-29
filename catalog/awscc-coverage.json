@@ -14,10 +14,10 @@
  "types_without_update_handler": 183,
  "replace_triggers": 4390,
  "operations": 25662,
- "permissions": 8985,
+ "permissions": 8964,
  "wildcard_permissions": 32,
  "types_with_wildcards": 8,
- "permissions_not_in_service_reference": 236,
+ "permissions_not_in_service_reference": 193,
  "checked_against_service_reference": true,
  "gap_reasons": {
   "a declared permission is not an IAM action": 3,
