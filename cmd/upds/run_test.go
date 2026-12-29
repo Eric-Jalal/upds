@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,12 +20,18 @@ import (
 // The command a test hands to `upds run` is this test binary itself, told by a variable in its
 // environment to act as that command: it writes a line and ends with the status it was given.
 // Told by another variable, it is the upds command.
+// trapMode is the command of the signal test, where the system has signals of this kind.
+var trapMode func()
+
 func TestMain(m *testing.M) {
 	if os.Getenv("UPDS_TEST_AS_UPDS") != "" {
 		// This test binary stands in for the upds command itself, with the arguments it was
 		// given: a workflow's steps then run the real code.
 		main()
 		os.Exit(0)
+	}
+	if os.Getenv("UPDS_TEST_TRAP") != "" && trapMode != nil {
+		trapMode() // the command of the signal test
 	}
 	if status := os.Getenv("UPDS_TEST_COMMAND_EXIT"); status != "" {
 		os.Stdout.WriteString("the command ran\n")
@@ -51,6 +58,8 @@ type testBroker struct {
 	status  string // what the request becomes
 	done    int
 	calls   []string
+	// onPoll is called when the request's state is asked for, before the answer.
+	onPoll func()
 	// stuck makes the broker fail every call that ends a request.
 	stuck bool
 }
@@ -70,6 +79,9 @@ func newTestBroker(t *testing.T, status string) *testBroker {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "req1", "poll_token": "poll1", "approve_url": b.srv.URL + "/r/req1",
 				"permissions": []string{"apps/deployments:patch@shop#web"}, "platform": "kubernetes", "risky": 0, "grantee": "User:ci"})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/requests/req1":
+			if b.onPoll != nil {
+				b.onPoll()
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": b.status, "platform": "kubernetes", "denied_by": "alex",
 				"granted": []string{"apps/deployments:patch@shop#web"}, "expires": "2027-01-12T10:35:00Z"})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/requests/req1/done":
@@ -151,16 +163,56 @@ func TestRunAlwaysEndsTheGrant(t *testing.T) {
 
 func TestRunDoesNotRunWithoutAGrant(t *testing.T) {
 	b := newTestBroker(t, "denied")
+	// The command leaves a mark when it runs. Its own output does not come through this
+	// test's buffer, so the mark is a file.
+	marker := filepath.Join(t.TempDir(), "ran")
 	t.Setenv("UPDS_TEST_COMMAND_EXIT", "0")
+	t.Setenv("UPDS_TEST_MARKER", marker)
 	var out bytes.Buffer
 	err := cmdRun(runArgs(t, b), &out)
 	var ec exitCode
 	if !errors.As(err, &ec) || ec.code != exitDenied || !strings.Contains(ec.msg, "denied by alex") {
 		t.Errorf("a denied request gave %v", err)
 	}
-	if strings.Contains(out.String(), "the command ran") {
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Error("the command ran although the request was denied")
 	}
+	// The same mark is there when the command does run: the check above can fail.
+	granted := newTestBroker(t, "granted")
+	if err := cmdRun(runArgs(t, granted), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("a command that ran left no mark: %v", err)
+	}
+
+	// The plan file is changed while the request waits for its approval. What was approved is
+	// the file as it was, so nothing is run, and the grant that was made is ended.
+	b = newTestBroker(t, "granted")
+	plan := filepath.Join(t.TempDir(), "tf.plan")
+	if err := os.WriteFile(plan, []byte("the plan the approver was shown"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.onPoll = func() { _ = os.WriteFile(plan, []byte("another plan, put there meanwhile"), 0o600) }
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	err = cmdRun(runArgs(t, b, "--plan-file", plan), &bytes.Buffer{})
+	if !errors.As(err, &ec) || ec.code != 1 || !strings.Contains(ec.msg, "is not the plan that was approved, so nothing is run") {
+		t.Errorf("a plan that changed while the request waited: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Error("the command ran on a plan that is not the one that was approved")
+	}
+	if b.done != 1 {
+		t.Errorf("the grant for the plan that changed was ended %d time(s)", b.done)
+	}
+	// A setting in the environment that cannot be read is said, not passed over.
+	t.Setenv("UPDS_WAIT_IAM", "off")
+	if err := cmdRun(runArgs(t, newTestBroker(t, "granted")), &bytes.Buffer{}); !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(ec.msg, "UPDS_WAIT_IAM=off is not a length of time") {
+		t.Errorf("UPDS_WAIT_IAM=off: %v", err)
+	}
+	t.Setenv("UPDS_WAIT_IAM", "")
 	for name, args := range map[string][]string{
 		"no command":       {"plan.json", "--broker", b.srv.URL, "--target", "prod"},
 		"nothing after --": {"plan.json", "--broker", b.srv.URL, "--target", "prod", "--"},
@@ -217,6 +269,89 @@ func TestRunKeepsTheRecordUntilTheGrantIsEnded(t *testing.T) {
 	}
 	if prev, _ := json.Marshal(b.created["previous"]); string(prev) != `{"id":"req1","poll_token":"poll1"}` {
 		t.Errorf("the next request names as the one before it: %s", prev)
+	}
+}
+
+// Under Atlantis the record of a request is kept outside the pull request's clone, in a file
+// named after the repository, the pull request, the project and the workspace. The names come
+// from outside, so they are made safe for a path.
+func TestRecordOfAnAtlantisProject(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("UPDS_STATE_DIR", state)
+	for k, v := range map[string]string{"BASE_REPO_OWNER": "acme", "BASE_REPO_NAME": "infra", "PULL_NUM": "42", "PROJECT_NAME": "", "REPO_REL_DIR": "stacks/shop", "WORKSPACE": "default"} {
+		t.Setenv(k, v)
+	}
+	if got, want := recordPath("", true), filepath.Join(state, "atlantis", "acme", "infra", "42", "stacks_shop", "default.json"); got != want {
+		t.Errorf("the record of a project with no name: %s, want %s", got, want)
+	}
+	t.Setenv("PROJECT_NAME", "../../../../etc")
+	t.Setenv("WORKSPACE", "..")
+	t.Setenv("PULL_NUM", "")
+	got := recordPath("", true)
+	if rel, err := filepath.Rel(state, got); err != nil || strings.HasPrefix(rel, "..") || got != filepath.Join(state, "atlantis", "acme", "infra", "_", ".._.._.._.._etc", "_.json") {
+		t.Errorf("names that try to leave the state directory: %s", got)
+	}
+	// A file that is named wins, and without --atlantis the record is where it always was.
+	if recordPath("here.json", true) != "here.json" || recordPath("", false) != ".upds-request.json" {
+		t.Errorf("the record: %s, %s", recordPath("here.json", true), recordPath("", false))
+	}
+}
+
+// Google's provider runs terraform as the service account named in
+// GOOGLE_IMPERSONATE_SERVICE_ACCOUNT. The wait for a grant asks as that account too.
+func TestTheWaitAsksAsTheIdentityTerraformRunsAs(t *testing.T) {
+	var asked []string
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		asked = append(asked, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization")+" "+string(raw))
+		if r.Header.Get("Authorization") != "Bearer the-servers-own-token" {
+			w.WriteHeader(401)
+			return
+		}
+		if !strings.HasSuffix(r.URL.Path, "/serviceAccounts/terraform-apply@shop-prod.iam.gserviceaccount.com:generateAccessToken") {
+			w.WriteHeader(403)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": "Permission iam.serviceAccounts.getAccessToken denied"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "the-deploy-accounts-token", "expireTime": "2027-01-12T10:20:00Z"})
+	}))
+	defer google.Close()
+	before := iamCredentialsBase
+	iamCredentialsBase = google.URL + "/v1/"
+	defer func() { iamCredentialsBase = before }()
+	t.Setenv("GOOGLE_OAUTH_ACCESS_TOKEN", "the-servers-own-token")
+
+	// The client the wait uses carries the deploy account's token, not the server's own.
+	seen := ""
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r.Header.Get("Authorization") }))
+	defer api.Close()
+	t.Setenv("GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", "terraform-apply@shop-prod.iam.gserviceaccount.com")
+	client, err := gcpGranteeClient(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Get(api.URL); err != nil || seen != "Bearer the-deploy-accounts-token" {
+		t.Errorf("the wait asks with %q, %v", seen, err)
+	}
+	if len(asked) != 1 || !strings.Contains(asked[0], `"scope":["https://www.googleapis.com/auth/cloud-platform"]`) {
+		t.Errorf("asked Google: %v", asked)
+	}
+	// With no such account named, it is the identity at hand.
+	t.Setenv("GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", "")
+	if client, err = gcpGranteeClient(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Get(api.URL); err != nil || seen != "Bearer the-servers-own-token" {
+		t.Errorf("with no account to become, the wait asks with %q, %v", seen, err)
+	}
+	// An account the identity may not become, and a name that is no service account's.
+	t.Setenv("GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", "someone-else@shop-prod.iam.gserviceaccount.com")
+	if _, err := gcpGranteeClient(context.Background()); err == nil || !strings.Contains(err.Error(), "getAccessToken denied") {
+		t.Errorf("an account that may not be become: %v", err)
+	}
+	t.Setenv("GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", "terraform-apply@shop-prod.iam.gserviceaccount.com/../other")
+	if _, err := gcpGranteeClient(context.Background()); err == nil || len(asked) != 2 {
+		t.Errorf("a name that is no service account's: %v, and Google was asked %d time(s)", err, len(asked))
 	}
 }
 

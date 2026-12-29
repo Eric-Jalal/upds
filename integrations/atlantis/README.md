@@ -17,19 +17,40 @@ pull request. Two workflow files add upds to it.
 | plan | `terraform init -input=false -backend=false` | modules and providers, with no access to the cloud |
 | | `upds request --phase plan --ttl 10m --atlantis --token-file …` | asks for the reads a plan of this configuration needs, for ten minutes. A target with `plan_reads: auto` gives plain reads without a person |
 | | `init`, `plan` | Atlantis's own steps. A current Atlantis records the plan file's hash and applies no other file |
-| | `upds done` | ends the reads |
+| | `upds done --atlantis` | ends the reads |
 | | `terraform show -json`, `upds permissions` | the permission report, under the plan in the same comment. `--fail-closed` stops a plan with a resource type nobody declared |
 | apply | `terraform show -json $PLANFILE > $SHOWFILE` | reads the plan that is about to be applied again |
-| | `upds run … -- terraform apply -input=false $PLANFILE` | asks for the permissions of that plan, waits for the approval, applies, and ends the grant |
+| | `upds run … -- terraform apply -input=false $PLANFILE && rm -f $PLANFILE` | asks for the permissions of that plan, waits for the approval, applies, ends the grant, and removes the plan file after an apply that worked |
+
+Where the table says `terraform`, the file says
+`${ATLANTIS_TERRAFORM_DISTRIBUTION}${ATLANTIS_TERRAFORM_VERSION}`: the terraform or tofu binary
+Atlantis chose for the project. A plain `terraform` in a step is whatever is on the server's
+PATH, which may be another version than the one that made the plan.
 
 Atlantis runs no step after one that failed. So the apply and the end of its grant are one step:
 `upds run` starts the command once the grant is in effect, and ends the grant when the command
 is over, whether it worked, failed or was stopped. Its exit status is the command's.
 
+Three things in that step are there because Atlantis's own `apply` step is not used:
+
+* **The plan is checked again.** Atlantis checks the plan file's hash before the apply stage
+  starts. The approval can take half an hour after that, on a server that runs other pull
+  requests meanwhile. So `upds run` takes the file's hash when it asks, and takes it again right
+  before it starts terraform. A file that changed is not applied, and the grant is ended.
+* **The plan file is removed after an apply that worked**, as Atlantis's own step does. A plan
+  file that stays is applied again by the next `atlantis apply`.
+* **Signals reach terraform once.** Terraform stops cleanly when it is told once and quits at
+  once, with its lock held, when it is told twice. `upds run` gives the command a process group
+  of its own and passes each signal on once. It never kills a command that is slow to stop, and
+  it ends the grant only after the command has ended.
+
 ### What the server needs
 
 The `upds` binary, and three variables: `UPDS_BROKER` (the approval service's address),
-`UPDS_TARGET` (the server's target in the policy) and `UPDS_TOKEN_FILE`.
+`UPDS_TARGET` (the server's target in the policy) and `UPDS_TOKEN_FILE`. `UPDS_STATE_DIR` says
+where upds keeps the record of a request that is under way (`~/.upds` if it is not set). It has
+to be a place that stays when Atlantis removes a pull request's clone, and that only the server
+can read: a record lets its holder end that one request.
 
 `UPDS_TOKEN_FILE` is the server's own identity for the approval service: a service account token
 that Kubernetes projects into the pod, with the service's address as its audience.
@@ -70,14 +91,20 @@ targets:
     claims: {sub: "system:serviceaccount:atlantis:atlantis"}
     plan_reads: auto
     approvals: 2
+    slots: 12
 ```
+
+`slots` is how many grants the target may hold at once, and the whole server shares one target.
+Give it as many as the server runs plans and applies at the same time, and some more: the reads
+of a plan that failed keep their slot until they end. With the default of three, three failed
+plans within ten minutes would hold up every plan and apply on the server.
 
 Terraform runs as the empty deploy identity, which the server may become and which holds nothing
 between runs:
 
 | Platform | How the server becomes the deploy identity |
 |---|---|
-| Google Cloud | the server's own Google identity may impersonate the deploy service account and holds nothing else: `GOOGLE_IMPERSONATE_SERVICE_ACCOUNT` |
+| Google Cloud | the server's own Google identity may impersonate the deploy service account and holds nothing else: `GOOGLE_IMPERSONATE_SERVICE_ACCOUNT`. After a grant upds waits until it is in effect, and it asks as that service account, as terraform will |
 | AWS | the deploy role's trust names the server's identity. [deploy/aws-target](../../deploy/aws-target) writes a trust for a GitHub workflow today. A trust for an Atlantis server is not in the module yet |
 | Kubernetes | the target's subject is the server's own service account: `kubernetes.subject: "ServiceAccount:atlantis:atlantis"` |
 
@@ -122,9 +149,14 @@ in the pull request.
 |---|---|
 | the apply fails | `upds run` ends the grant. The step fails with terraform's status |
 | someone denies, or nobody decides in time | nothing was granted. The request is withdrawn and the step fails |
-| the approval service cannot be told that the run is over | the step's output says so in capitals. The grant lasts until its own end, and the record of the request stays in the project's directory. The next `upds request` or `upds run` there hands it to the service, which ends that grant |
-| the server is killed during an apply | the same: the record is still there for the next request |
-| the plan fails | no step runs after it, so its reads are not ended by a step. They end with the next plan of the project, or at their own end after ten minutes |
+| the approval service cannot be told that the run is over | the step's output says so in capitals. The grant lasts until its own end, and the record of the request stays. The next `upds request` or `upds run` of the same project hands it to the service, which ends that grant |
+| the server is killed during an apply | the same: the record is still there for the project's next request |
+| the plan fails | no step runs after it, so its reads are not ended by a step. They end with the next plan of the project, or at their own end after ten minutes. Until then they hold one of the target's slots |
+| the plan file changes while the apply waits for its approval | terraform is not started, the grant is ended, and the step fails |
+
+The record of a request is a small file under `UPDS_STATE_DIR`, named after the repository, the
+pull request, the project and the workspace. It is not in the pull request's clone, because
+Atlantis removes the clone and makes it anew when the pull request gets a new commit.
 
 ### What this does and does not protect
 
@@ -145,12 +177,23 @@ runners that are separate by design: see [docs/zero-standing.md](../../docs/zero
 `run` step through `sh -c` in the project's directory with the variables Atlantis gives a step,
 no step after one that failed, and stand-ins for Atlantis's own `init` and `plan`. It runs them
 against the real approval service with a stand-in for terraform: a plan, an approved apply, an
-apply that fails, an apply that is denied, and a plan that fails. A second test checks that every
-upds command and flag the two files name exists.
+apply that fails, an apply that is denied, a plan that fails, and a clone that is made anew
+between two plans. A second test checks that every upds command and flag the two files name
+exists.
 
-The names of Atlantis's variables, the rule that a failed step ends the workflow, and the hash
-Atlantis keeps of a plan file are from Atlantis's documentation of custom workflows, read on
-2026-12-29.
+What is said here about Atlantis itself was read on 2026-12-29 and not tried on a server:
+
+| What | Read in |
+|---|---|
+| the variables a step gets, and that a failed step ends the workflow | Atlantis's documentation of custom workflows |
+| the hash Atlantis keeps of a plan file, and when it checks it | the same page, and `server/events/project_command_runner.go` |
+| that the built-in apply step removes the plan file after an apply that worked, and that nothing else does | `server/core/runtime/apply_step_runner.go` and `project_command_runner.go` |
+| that a step's PATH ends with the directory of the binaries Atlantis downloads, and the two variables that name the project's binary | `server/core/runtime/run_step_runner.go` |
+| that a clone which is not at the pull request's commit is removed and made anew | `server/events/working_dir.go` |
+
+The wait for a grant on Google Cloud as the account in `GOOGLE_IMPERSONATE_SERVICE_ACCOUNT` asks
+Google's IAM Credentials API for a token. It is tested against a stand-in and has not asked
+Google.
 
 ## Without the approval service
 
@@ -158,8 +201,10 @@ Atlantis keeps of a plan file are from Atlantis's documentation of custom workfl
 
 * **plan**: after the plan, `upds permissions` prints the permission report under it.
 * **apply**: `upds grant` gives the apply identity exactly the permissions of the planned change
-  for an hour. `upds wait` blocks until Google Cloud reports them in effect. The apply and
-  `upds revoke` are one step, so the grant is removed also when the apply fails.
+  for an hour. `upds wait` blocks until Google Cloud reports them in effect, asking as the
+  apply identity. The wait, the apply and `upds revoke` are one step, so the grant is removed
+  also when the apply fails. The step fails when the apply failed, and also when the apply
+  worked and the grant could not be removed.
 
 | Identity | Holds at rest | Used for |
 |---|---|---|

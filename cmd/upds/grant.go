@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
-	"os/signal"
+	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -200,7 +200,7 @@ func cmdWait(args []string, stdout io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout+time.Minute)
 	defer cancel()
-	client, err := gcpClient(ctx)
+	client, err := gcpGranteeClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -249,29 +249,7 @@ func cmdExec(args []string, stdout io.Writer) error {
 	cmd := exec.Command(pos[1], pos[2:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, os.Stderr
 	cmd.Env = grant.ScopedEnv(os.Environ(), creds)
-	// Terraform stops cleanly on one interrupt and quits at once, lock held, on a second. At a
-	// terminal Ctrl-C already reaches the child (same process group), so upds must not repeat it.
-	// Without a terminal (CI) the child gets its own process group and upds forwards each signal
-	// once.
-	interactive := isTerminal(os.Stdin)
-	if !interactive {
-		ownProcessGroup(cmd)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		for s := range signals {
-			if interactive && s == os.Interrupt {
-				continue
-			}
-			_ = cmd.Process.Signal(s)
-		}
-	}()
-	err = cmd.Wait()
-	signal.Stop(signals)
+	err = runChild(cmd, nil)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return exitCode{exitErr.ExitCode(), ""}
@@ -301,6 +279,62 @@ func awsClients(ctx context.Context) (*grant.AWS, error) {
 }
 
 // isTerminal reports whether f is a terminal (a character device such as /dev/null is not).
+// iamCredentialsBase is where a token of another service account is asked for.
+var iamCredentialsBase = "https://iamcredentials.googleapis.com/v1/"
+
+var serviceAccountEmail = regexp.MustCompile(`^[a-z0-9-]{1,63}@[a-z0-9.-]{1,200}\.gserviceaccount\.com$`)
+
+// gcpGranteeClient is a client for the identity Terraform is going to run as. Google's provider
+// runs as the service account named in GOOGLE_IMPERSONATE_SERVICE_ACCOUNT when that is set. The
+// identity at hand may then only become that account and holds nothing itself, so a wait for a
+// grant has to ask as that account too, or it waits for something that never comes.
+func gcpGranteeClient(ctx context.Context) (*http.Client, error) {
+	base, err := gcpClient(ctx)
+	account := os.Getenv("GOOGLE_IMPERSONATE_SERVICE_ACCOUNT")
+	if err != nil || account == "" {
+		return base, err
+	}
+	token, err := accessTokenFor(ctx, base, account)
+	if err != nil {
+		return nil, fmt.Errorf("becoming %s (GOOGLE_IMPERSONATE_SERVICE_ACCOUNT): %w", account, err)
+	}
+	return oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})), nil
+}
+
+// accessTokenFor asks Google for a short-lived token of a service account, as the identity of
+// the client, which has to hold the right to make tokens for it.
+func accessTokenFor(ctx context.Context, client *http.Client, account string) (string, error) {
+	if !serviceAccountEmail.MatchString(account) {
+		return "", errors.New("not a service account's address")
+	}
+	body := strings.NewReader(`{"scope":["https://www.googleapis.com/auth/cloud-platform"],"lifetime":"900s"}`)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, iamCredentialsBase+"projects/-/serviceAccounts/"+url.PathEscape(account)+":generateAccessToken", body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		AccessToken string `json:"accessToken"`
+		Error       struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	if resp.StatusCode != http.StatusOK || out.AccessToken == "" {
+		if out.Error.Message == "" {
+			out.Error.Message = resp.Status
+		}
+		return "", errors.New(out.Error.Message)
+	}
+	return out.AccessToken, nil
+}
+
 func isTerminal(f *os.File) bool {
 	return term.IsTerminal(int(f.Fd()))
 }

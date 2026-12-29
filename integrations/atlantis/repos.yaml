@@ -10,6 +10,11 @@
 #   UPDS_TARGET       this server's target in the service's policy
 #   UPDS_TOKEN_FILE   the server's own identity token for the service: a service account token,
 #                     projected with the service's address as its audience
+#   UPDS_STATE_DIR    where upds keeps the record of a request that is under way (default ~/.upds).
+#                     It is outside the pull request's clone, which Atlantis removes and makes anew
+#
+# The steps call the terraform or tofu binary Atlantis chose for the project, by the two
+# variables Atlantis gives a step, and not whatever "terraform" is on the PATH.
 #
 # Not run on an Atlantis server yet. A test in the repository runs these steps the way Atlantis
 # runs them, against the real approval service and a stand-in for terraform. See README.md.
@@ -21,22 +26,24 @@ workflows:
     plan:
       steps:
         # Modules and providers, with no access to the cloud yet.
-        - run: terraform init -input=false -backend=false
+        - run: ${ATLANTIS_TERRAFORM_DISTRIBUTION}${ATLANTIS_TERRAFORM_VERSION} init -input=false -backend=false
         # The reads a plan of this configuration needs, for ten minutes. A target with
         # plan_reads: auto gives them without a person.
         - run: upds request --phase plan --ttl 10m --atlantis --token-file $UPDS_TOKEN_FILE
         - init
         - plan
         # The plan is made. The reads end here.
-        - run: upds done
-        - run: terraform show -json $PLANFILE > $SHOWFILE
+        - run: upds done --atlantis
+        - run: ${ATLANTIS_TERRAFORM_DISTRIBUTION}${ATLANTIS_TERRAFORM_VERSION} show -json $PLANFILE > $SHOWFILE
         # The permission report, under the plan in the same pull request comment.
         - run: upds permissions $SHOWFILE --title "Permissions for $PROJECT_NAME" --fail-closed
     apply:
       steps:
         # The plan that is about to be applied, read again: what is asked for is what this file
         # needs, and not what a file from an earlier plan said.
-        - run: terraform show -json $PLANFILE > $SHOWFILE
+        - run: ${ATLANTIS_TERRAFORM_DISTRIBUTION}${ATLANTIS_TERRAFORM_VERSION} show -json $PLANFILE > $SHOWFILE
         # Ask, wait for the approval, apply, and end the grant whatever the apply did. Atlantis
-        # runs no step after one that failed, so the three are one step.
-        - run: upds run $SHOWFILE --plan-file $PLANFILE --atlantis --token-file $UPDS_TOKEN_FILE -- terraform apply -input=false $PLANFILE
+        # runs no step after one that failed, so they are one step. After an apply that worked
+        # the plan file is removed, as Atlantis's own apply step does: a plan file that stays
+        # would be applied again by the next "atlantis apply".
+        - run: upds run $SHOWFILE --plan-file $PLANFILE --atlantis --token-file $UPDS_TOKEN_FILE -- ${ATLANTIS_TERRAFORM_DISTRIBUTION}${ATLANTIS_TERRAFORM_VERSION} apply -input=false $PLANFILE && rm -f $PLANFILE

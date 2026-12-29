@@ -231,9 +231,12 @@ read from a file, such as a service account token that Kubernetes projects into 
 **Runners with no step that always runs last.** `upds run plan.json --plan-file tf.plan --
 terraform apply tf.plan` asks, starts the command once the grant is in effect, and ends the grant
 when the command is over, whether it worked, failed or was stopped. Its exit status is the
-command's. The record of the request stays in the directory while the command runs. One that is
-still there afterwards was left by a run that was killed, and the next request in that directory
-hands it to the broker, which ends that grant too.
+command's. Right before it starts the command it takes the plan file's hash again, and runs
+nothing if the file is no longer the one the approver was shown. A signal reaches the command
+once, as terraform needs it, and the grant is ended only after the command has ended. The record
+of the request stays while the command runs. One that is still there afterwards was left by a
+run that was killed, and the next request under the same record hands it to the broker, which
+ends that grant too.
 
 ## Changing approvers and targets without a restart
 

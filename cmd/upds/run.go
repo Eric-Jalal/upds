@@ -29,10 +29,7 @@ func cmdRun(args []string, stdout io.Writer) error {
 	}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	var f requestFlags
-	// The record is kept while the command runs and removed when the grant was ended. One that
-	// is still there was left by a run that was killed: the next request in this directory
-	// hands it to the broker, which ends that grant too.
-	f.register(fs, ".upds-request.json")
+	f.register(fs)
 	own := args
 	if split >= 0 {
 		own = args[:split]
@@ -52,30 +49,89 @@ func cmdRun(args []string, stdout io.Writer) error {
 	if rec.ID != "" {
 		// From here on there is a request at the broker, and maybe a grant. Whatever happens
 		// next, it is ended: also when the grant never came into effect, and when this process
-		// is told to stop.
+		// is told to stop. The record is kept while the command runs and removed when the
+		// grant was ended. One that is still there afterwards was left by a run that was killed,
+		// or by this one if the broker could not be told: the next request under the same
+		// record hands it to the broker, which ends that grant too.
 		defer func() {
 			status, derr := endRequest(rec)
 			if derr != nil {
-				// Said where the run's output goes, because nobody reads another place. The
-				// record stays, so the next request here, or upds done, ends the grant.
-				fmt.Fprintf(stdout, "upds: WARNING: the grant of request %s could not be ended (%v). It lasts until its own end, or until the next upds request in this directory\n", rec.ID, derr)
+				// Said where the run's output goes, because nobody reads another place.
+				fmt.Fprintf(stdout, "upds: WARNING: the grant of request %s could not be ended (%v). It lasts until its own end, or until the next upds request of this project\n", rec.ID, derr)
 				return
 			}
 			fmt.Fprintf(stdout, "upds: request %s is %s\n", rec.ID, status)
-			forgetRecord(*f.out, rec)
+			forgetRecord(f.record(), rec)
 		}()
 	}
 	if err != nil {
 		return err
 	}
-	code, err := runCommand(ctx, command)
-	if err != nil {
-		return fmt.Errorf("run: %w", err)
+	if ctx.Err() != nil {
+		return exitCode{exitDenied, "told to stop before the command was started"}
 	}
-	if code != 0 {
-		return exitCode{code, ""}
+	// The approval may have taken half an hour. What is run now has to be what was approved.
+	if err := f.planUnchanged(); err != nil {
+		return exitCode{1, err.Error()}
 	}
-	return nil
+	cmd := exec.Command(command[0], command[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// From here the signals go to the command, and the grant is ended only when the command
+	// itself is over, however long it takes to stop.
+	err = runChild(cmd, stop)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &exit):
+		if code := exit.ExitCode(); code > 0 {
+			return exitCode{code, ""}
+		}
+		return exitCode{1, ""} // ended by a signal
+	}
+	return fmt.Errorf("run: %w", err)
+}
+
+// runChild starts a prepared command and waits until it is over. Signals are handed to it the
+// way terraform needs them: terraform stops cleanly on one interrupt, and on a second one it
+// quits at once with its lock held. At a terminal Ctrl-C reaches the command already, because it
+// is in the same process group, so it is not repeated. Without a terminal, as in CI, the command
+// gets a process group of its own and each signal is passed on once. The command is never
+// killed for being slow to stop: terraform may be waiting for the cloud to finish what it began.
+//
+// before is called once this function has taken over the signals, for a caller that held them
+// until now.
+func runChild(cmd *exec.Cmd, before func()) error {
+	interactive := isTerminal(os.Stdin)
+	if !interactive {
+		ownProcessGroup(cmd)
+	}
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	if before != nil {
+		before()
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	over := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case s := <-signals:
+				if interactive && s == os.Interrupt {
+					continue
+				}
+				_ = cmd.Process.Signal(s)
+			case <-over:
+				return
+			}
+		}
+	}()
+	err := cmd.Wait()
+	close(over)
+	return err
 }
 
 // forgetRecord removes the record of a request that is over, if the file still holds that one.
@@ -88,43 +144,6 @@ func forgetRecord(path string, rec requestRecord) {
 	if err == nil && json.Unmarshal(raw, &kept) == nil && kept.ID == rec.ID {
 		_ = os.Remove(path)
 	}
-}
-
-// runCommand runs the command with this process's input and output and returns its exit status.
-// When this process is told to stop, the command is told too, and is given half a minute.
-func runCommand(ctx context.Context, command []string) (int, error) {
-	cmd := exec.Command(command[0], command[1:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Start(); err != nil {
-		return 0, err
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var err error
-	select {
-	case err = <-done:
-	case <-ctx.Done():
-		if cmd.Process.Signal(syscall.SIGTERM) != nil {
-			_ = cmd.Process.Kill() // a platform with no such signal
-		}
-		select {
-		case err = <-done:
-		case <-time.After(30 * time.Second):
-			_ = cmd.Process.Kill()
-			err = <-done
-		}
-	}
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return 0, nil
-	case errors.As(err, &exit):
-		if code := exit.ExitCode(); code > 0 {
-			return code, nil
-		}
-		return 1, nil // ended by a signal
-	}
-	return 0, err
 }
 
 // endRequest tells the broker that the run is over: its grant is taken away, and a request

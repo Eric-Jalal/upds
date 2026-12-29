@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -36,12 +37,16 @@ type requestRecord struct {
 type requestFlags struct {
 	brokerURL, target, phase, planFile, typesFrom, types, ttl, audience, tokenEnv, tokenFile, out *string
 	wait, waitIAM                                                                                 *time.Duration
-	pr                                                                                            *int
-	atlantis                                                                                      *bool
-	reported                                                                                      keyValues
+	// envErr is a setting in the environment that could not be read.
+	envErr error
+	// approvedPath and approvedSum are the file whose hash the approver is shown, and that hash.
+	approvedPath, approvedSum string
+	pr                        *int
+	atlantis                  *bool
+	reported                  keyValues
 }
 
-func (f *requestFlags) register(fs *flag.FlagSet, record string) {
+func (f *requestFlags) register(fs *flag.FlagSet) {
 	f.brokerURL = fs.String("broker", os.Getenv("UPDS_BROKER"), "broker URL (or UPDS_BROKER)")
 	f.target = fs.String("target", os.Getenv("UPDS_TARGET"), "broker target (or UPDS_TARGET)")
 	f.phase = fs.String("phase", "apply", "apply: grant what the plan needs; plan: grant the reads a plan needs, before planning")
@@ -53,20 +58,99 @@ func (f *requestFlags) register(fs *flag.FlagSet, record string) {
 	f.audience = fs.String("audience", "", "OIDC token audience (default: the broker URL)")
 	f.tokenEnv = fs.String("token-env", "", "read the CI's OIDC token from this variable (GitLab id_tokens); default: GitHub Actions")
 	f.tokenFile = fs.String("token-file", "", "read the runner's OIDC token from this file (a projected Kubernetes service account token)")
-	f.waitIAM = fs.Duration("wait-iam", envDuration("UPDS_WAIT_IAM", 5*time.Minute), "Google Cloud: after the grant, wait until it is in effect for this identity (0 to skip; or UPDS_WAIT_IAM)")
-	f.out = fs.String("o", record, "where to keep the request for upds done")
+	waitIAM, err := envDuration("UPDS_WAIT_IAM", 5*time.Minute)
+	f.envErr = err
+	f.waitIAM = fs.Duration("wait-iam", waitIAM, "Google Cloud: after the grant, wait until it is in effect for the identity terraform runs as (0 to skip; or UPDS_WAIT_IAM)")
+	f.out = fs.String("o", "", "where to keep the request for upds done (default: .upds-request.json, or with --atlantis a file per project under UPDS_STATE_DIR or ~/.upds)")
 	f.pr = fs.Int("pr", 0, "the pull request of the /upds comment flow (a target with require_lock)")
 	f.atlantis = fs.Bool("atlantis", false, "report the pull request, commit and commenter from Atlantis's variables")
 	fs.Var(&f.reported, "reported", "name=value the runner reports about the run and its token does not prove (repeatable): pull_request, commit, commenter, ...")
 }
 
-// envDuration is a duration from the environment, or the default when the variable is not set
-// or cannot be read as one.
-func envDuration(name string, otherwise time.Duration) time.Duration {
-	if d, err := time.ParseDuration(os.Getenv(name)); err == nil {
-		return d
+// envDuration is a duration from the environment, or the default when the variable is not set.
+// A value that is no duration is an error: read as unset, a setting such as 30 or off would be
+// ignored without a word.
+func envDuration(name string, otherwise time.Duration) (time.Duration, error) {
+	v := os.Getenv(name)
+	if v == "" {
+		return otherwise, nil
 	}
-	return otherwise
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return otherwise, fmt.Errorf("%s=%s is not a length of time such as 0, 30s or 5m", name, v)
+	}
+	return d, nil
+}
+
+// record is where the request is kept while it lives: the file given with -o, or a file of
+// the Atlantis project's own outside its clone, or .upds-request.json in this directory.
+func (f *requestFlags) record() string { return recordPath(*f.out, *f.atlantis) }
+
+// recordPath is where a request's record is kept.
+//
+// Under Atlantis it is not kept in the project's directory. Atlantis removes and clones that
+// directory again when the pull request gets a new commit, and a record that went with it could
+// not be handed to the broker by the next request. It is kept under UPDS_STATE_DIR (or ~/.upds),
+// in a file named after the repository, the pull request, the project and the workspace.
+func recordPath(explicit string, atlantis bool) string {
+	if explicit != "" {
+		return explicit
+	}
+	if atlantis {
+		if p := atlantisRecord(); p != "" {
+			return p
+		}
+	}
+	return ".upds-request.json"
+}
+
+func atlantisRecord() string {
+	state := os.Getenv("UPDS_STATE_DIR")
+	if state == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		state = filepath.Join(home, ".upds")
+	}
+	project := os.Getenv("PROJECT_NAME")
+	if project == "" {
+		project = os.Getenv("REPO_REL_DIR")
+	}
+	return filepath.Join(state, "atlantis", pathPart(os.Getenv("BASE_REPO_OWNER")), pathPart(os.Getenv("BASE_REPO_NAME")),
+		pathPart(os.Getenv("PULL_NUM")), pathPart(project), pathPart(os.Getenv("WORKSPACE"))+".json")
+}
+
+// pathPart makes one name of a path from text that comes from outside: letters, digits, dots,
+// dashes and underscores stay, everything else becomes an underscore, and a name of dots alone
+// or of nothing is an underscore too.
+func pathPart(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			b[i] = '_'
+		}
+	}
+	if strings.Trim(string(b), ".") == "" {
+		return "_"
+	}
+	return string(b)
+}
+
+// planUnchanged reports whether the file whose hash the approver was shown is still that file.
+// Between the request and the approval other things run on the same machine.
+func (f *requestFlags) planUnchanged() error {
+	if f.approvedPath == "" {
+		return nil
+	}
+	now, err := os.ReadFile(f.approvedPath)
+	if err != nil {
+		return fmt.Errorf("the plan that was approved can no longer be read, so nothing is run: %w", err)
+	}
+	if sum := sha256.Sum256(now); hex.EncodeToString(sum[:]) != f.approvedSum {
+		return fmt.Errorf("%s changed while the request waited: it is not the plan that was approved, so nothing is run", f.approvedPath)
+	}
+	return nil
 }
 
 // keyValues is a repeatable name=value flag.
@@ -111,7 +195,7 @@ func fromAtlantis() map[string]string {
 func cmdRequest(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("request", flag.ContinueOnError)
 	var f requestFlags
-	f.register(fs, ".upds-request.json")
+	f.register(fs)
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitCode{exitUsage, ""}
@@ -127,7 +211,11 @@ func cmdRequest(args []string, stdout io.Writer) error {
 // something has to end the request whatever came after.
 func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) (rec requestRecord, err error) {
 	brokerURL, target, phase, planFile, typesFrom, types, ttl := f.brokerURL, f.target, f.phase, f.planFile, f.typesFrom, f.types, f.ttl
-	wait, audience, tokenEnv, waitIAM, out, pr := f.wait, f.audience, f.tokenEnv, f.waitIAM, f.out, f.pr
+	wait, audience, tokenEnv, waitIAM, pr := f.wait, f.audience, f.tokenEnv, f.waitIAM, f.pr
+	out := f.record()
+	if f.envErr != nil {
+		return rec, exitCode{exitUsage, f.envErr.Error()}
+	}
 	if *brokerURL == "" || *target == "" {
 		return rec, exitCode{exitUsage, "request: --broker and --target are required"}
 	}
@@ -173,7 +261,12 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 		} else {
 			fmt.Fprintln(os.Stderr, "upds: no --plan-file: the approver sees the hash of the plan JSON, not of the saved plan")
 		}
+		f.approvedPath = pos[0]
+		if *planFile != "" {
+			f.approvedPath = *planFile
+		}
 		sum := sha256.Sum256(hashed)
+		f.approvedSum = hex.EncodeToString(sum[:])
 		body["plan"] = json.RawMessage(reduced)
 		body["plan_sha256"] = hex.EncodeToString(sum[:])
 	case "plan":
@@ -194,7 +287,7 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 
 	// The job's earlier request (the plan phase) is chained to this one, proved by its poll token;
 	// the broker revokes its grant when this one is granted, denied or ended.
-	if raw, err := os.ReadFile(*out); err == nil {
+	if raw, err := os.ReadFile(out); err == nil {
 		var prev requestRecord
 		if json.Unmarshal(raw, &prev) == nil && prev.Broker == base && prev.ID != "" {
 			body["previous"] = map[string]string{"id": prev.ID, "poll_token": prev.PollToken}
@@ -216,10 +309,8 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
 	}
-	if *out != "" {
-		if err := writeRequestRecord(*out, rec); err != nil {
-			return rec, err
-		}
+	if err := writeRequestRecord(out, rec); err != nil {
+		return rec, err
 	}
 	if list, _ := created["reported_dropped"].([]any); len(list) > 0 {
 		dropped := toStrings(list)
@@ -311,7 +402,8 @@ func poll(ctx context.Context, rec requestRecord, wait time.Duration, stdout io.
 }
 
 func waitInEffect(ctx context.Context, project string, perms []string, timeout time.Duration, stdout io.Writer) error {
-	client, err := gcpClient(ctx)
+	// As the identity terraform is going to run as, which is not always the one at hand.
+	client, err := gcpGranteeClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -337,10 +429,13 @@ func withdraw(rec requestRecord) {
 
 func cmdDone(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("done", flag.ContinueOnError)
-	in := fs.String("record", ".upds-request.json", "the file upds request wrote")
+	record := fs.String("record", "", "the file upds request wrote (default: .upds-request.json, or with --atlantis the project's own file)")
+	atlantis := fs.Bool("atlantis", false, "end the request of this Atlantis project")
 	if _, err := parseArgs(fs, args); err != nil {
 		return exitCode{exitUsage, ""}
 	}
+	path := recordPath(*record, *atlantis)
+	in := &path
 	raw, err := os.ReadFile(*in)
 	if errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(stdout, "upds: no request to end")
@@ -363,6 +458,12 @@ func cmdDone(args []string, stdout io.Writer) error {
 
 func writeRequestRecord(path string, rec requestRecord) error {
 	b, _ := json.MarshalIndent(rec, "", "  ")
+	// The record lets its holder end the request. It is kept for its owner alone.
+	if dir := filepath.Dir(path); dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
 	return os.WriteFile(path, append(b, '\n'), 0o600)
 }
 

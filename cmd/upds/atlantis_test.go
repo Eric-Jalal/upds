@@ -122,9 +122,11 @@ func newAtlantis(t *testing.T, l *loop, file string) *atlantis {
 		t.Fatal(err)
 	}
 	write(filepath.Join(bin, "upds"), "#!/bin/sh\nUPDS_TEST_AS_UPDS=1 exec '"+self+"' \"$@\"\n", 0o700)
-	// terraform: every call is written down. show prints the example's plan, apply ends with
-	// the status the test asks for.
-	write(filepath.Join(bin, "terraform"), `#!/bin/sh
+	// A terraform on the PATH that is not the project's own: a workflow that calls it is wrong.
+	write(filepath.Join(bin, "terraform"), "#!/bin/sh\necho 'the workflow called terraform from the PATH, not the binary Atlantis chose for the project' >&2\nexit 97\n", 0o700)
+	// The project's terraform, as Atlantis names it: every call is written down. show prints
+	// the example's plan, apply ends with the status the test asks for.
+	write(filepath.Join(bin, "terraform1.9.8"), `#!/bin/sh
 echo "terraform $*" >> "$FAKE_TERRAFORM_LOG"
 case "$1" in
   init) exit 0 ;;
@@ -157,7 +159,8 @@ esac
 	// of this machine's own environment goes in, so no credentials of it can be used.
 	a.env = []string{
 		"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + root,
-		"UPDS_BROKER=" + l.ts.URL, "UPDS_TARGET=prod", "UPDS_TOKEN_FILE=" + token, "UPDS_WAIT_IAM=0",
+		"UPDS_BROKER=" + l.ts.URL, "UPDS_TARGET=prod", "UPDS_TOKEN_FILE=" + token, "UPDS_WAIT_IAM=0", "UPDS_STATE_DIR=" + filepath.Join(root, "state"),
+		"ATLANTIS_TERRAFORM_DISTRIBUTION=terraform", "ATLANTIS_TERRAFORM_VERSION=1.9.8", "REPO_REL_DIR=.",
 		"FAKE_TERRAFORM_LOG=" + filepath.Join(root, "terraform.log"), "FAKE_PLAN_JSON=" + planJSON, "FAKE_APPLY_STATUS=" + filepath.Join(root, "apply-status"),
 		"PLANFILE=" + a.planFile, "SHOWFILE=" + a.planFile + ".json", "DIR=" + dir, "WORKSPACE=default", "PROJECT_NAME=shop",
 		"PULL_NUM=42", "PULL_URL=https://github.com/acme/infra/pull/42", "PULL_AUTHOR=carol", "USER_NAME=alex",
@@ -303,9 +306,28 @@ func TestAtlantisWorkflow(t *testing.T) {
 	if out := a.out.String(); !strings.Contains(out, "is revoked") {
 		t.Errorf("the apply stage does not say the grant was ended:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(a.dir, ".upds-request.json")); !os.IsNotExist(err) {
+	// The record of the request was kept outside the clone, in a file of this project's own,
+	// and is gone now that the request is over. Nothing was left in the clone.
+	record := filepath.Join(filepath.Dir(a.dir), "state", "atlantis", "acme", "infra", "42", "shop", "default.json")
+	if _, err := os.Stat(filepath.Dir(record)); err != nil {
+		t.Errorf("no record was kept where an Atlantis project's record belongs: %v", err)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
 		t.Errorf("the record of a request that is over is still there: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(a.dir, ".upds-request.json")); !os.IsNotExist(err) {
+		t.Errorf("a record was written into the clone: %v", err)
+	}
+	// After an apply that worked the plan file is gone, as after Atlantis's own apply step: a
+	// plan file that stays would be applied again by the next "atlantis apply".
+	if _, err := os.Stat(a.planFile); !os.IsNotExist(err) {
+		t.Errorf("the plan file is still there after the apply: %v", err)
+	}
+	// The next applies need a plan again.
+	if err := <-run("plan"); err != nil {
+		t.Fatalf("the second plan: %v\n%s", err, a.out.String())
+	}
+	wantCounts("after the second plan", 3, 3)
 
 	// An apply that fails. Atlantis runs no step after it. The grant is ended all the same.
 	// The branch of this one has a name the approval service does not show: the apply is asked
@@ -343,7 +365,11 @@ func TestAtlantisWorkflow(t *testing.T) {
 	if !strings.Contains(a.out.String(), "not shown to the approver, because the value has not the shape the approval service takes: branch") {
 		t.Errorf("the step does not say what was not shown:\n%s", a.out.String())
 	}
-	wantCounts("after the failed apply", 3, 3)
+	wantCounts("after the failed apply", 4, 4)
+	// The plan of an apply that failed stays, to be applied again.
+	if _, err := os.Stat(a.planFile); err != nil {
+		t.Errorf("the plan file after an apply that failed: %v", err)
+	}
 
 	// An apply nobody lets through: terraform does not run, and nothing was granted.
 	before := strings.Count(a.file("terraform.log"), "terraform apply")
@@ -356,7 +382,7 @@ func TestAtlantisWorkflow(t *testing.T) {
 	if after := strings.Count(a.file("terraform.log"), "terraform apply"); after != before {
 		t.Error("terraform apply ran although the request was denied")
 	}
-	wantCounts("after the denied apply", 3, 3)
+	wantCounts("after the denied apply", 4, 4)
 
 	// A plan that fails. Its reads are not ended by a step, because no step runs after the one
 	// that failed. They end with the next plan of the project, or by themselves in ten minutes.
@@ -365,12 +391,30 @@ func TestAtlantisWorkflow(t *testing.T) {
 	if err := <-run("plan"); err == nil || !strings.Contains(err.Error(), "terraform plan failed") {
 		t.Fatalf("a plan that failed: %v", err)
 	}
-	wantCounts("after the failed plan", 4, 3)
+	wantCounts("after the failed plan", 5, 4)
+	if _, err := os.Stat(record); err != nil {
+		t.Errorf("the record of the reads that were not ended: %v", err)
+	}
+	// The author pushes a fix, and Atlantis removes the clone and makes it anew. The record is
+	// not in the clone, so the next plan still hands it to the service, which ends those reads.
+	if err := os.RemoveAll(a.dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(a.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config, _ := os.ReadFile("../../examples/gcp-app/main.tf")
+	if err := os.WriteFile(filepath.Join(a.dir, "main.tf"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	a.failPlan = false
 	if err := <-run("plan"); err != nil {
 		t.Fatalf("the next plan: %v\n%s", err, a.out.String())
 	}
-	wantCounts("after the next plan", 5, 5)
+	wantCounts("after the next plan", 6, 6)
+	if strings.Contains(a.file("terraform.log"), "from the PATH") || !strings.Contains(a.file("terraform.log"), "terraform init -input=false -backend=false") {
+		t.Errorf("terraform's calls:\n%s", a.file("terraform.log"))
+	}
 }
 
 // Every upds command a workflow file names exists, and takes the flags it is given.
