@@ -8,7 +8,7 @@
 # is a guard rail, so the pipeline it guards must never be the one that applies it.
 
 terraform {
-  required_version = ">= 1.7"
+  required_version = ">= 1.5"
   required_providers {
     aws = { source = "hashicorp/aws", version = ">= 5.0" }
   }
