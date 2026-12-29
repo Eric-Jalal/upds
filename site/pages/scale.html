@@ -48,9 +48,10 @@ one of its own runs is applying.</p>
   every account. One service that can write grants everywhere would be a smaller copy of the same
   mistake. So the work is split three ways, and no part can do another's job.</p>
   <aside class="note"><b>State</b>Built for AWS and Google Cloud: the approval service signs grant
-  orders, and a grantor beside each account or project carries them out. The two are tested together
-  over HTTPS against a stand-in for IAM. They have not run against a real account. One process that
-  does both is still there for a small setup.</aside>
+  orders, and a grantor beside each account or project carries them out. On AWS the two are tested
+  together over HTTPS against a stand-in for IAM. On Google Cloud the grantor uses the same grant
+  code as the one-process setup, and the two together have no test yet. Nothing has run against a
+  real account. One process that does both is still there for a small setup.</aside>
 </div>
 <figure class="fig wide">
   <div class="scroll">{{figPlanes}}</div>
