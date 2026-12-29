@@ -112,7 +112,10 @@ enforces holds even if the broker is taken over: a permissions boundary on the A
    service account (no roles) and workload identity federation for the repository. It is the one
    deployment that cannot go through the broker itself; `upds permissions` on its plan lists the
    27 permissions it needs. With `organization_id` it also sets the ceiling above the broker
-   (below), which needs the Organization Policy Administrator role on the organization.
+   (below). That part needs the Organization Policy Administrator role on the organization and
+   the Organization Policy API (`orgpolicy.googleapis.com`) enabled. With a person's own
+   credentials that API usually wants a project to count requests against: set
+   `user_project_override = true` and a `billing_project` in the Google provider.
 2. **Configure** it: copy [broker.example.yaml](../deploy/gcp-cloud-run/broker.example.yaml)
    (the URL, the state bucket, the trusted issuers, notifications), store it as the
    `upds-broker-config` secret, and add a broker key:
@@ -468,6 +471,9 @@ Only the organization's policy administrators can change it. The broker cannot.
 
 * It limits who can be given a grant. It does not limit what a grant holds: that is the ceiling
   in the approval policy.
+* A target whose grants go to the run itself (`member: principalSet://.../attribute.run_id/{run_id}`,
+  above) needs those members in the rule, or every approved grant is refused. Name the start of
+  their names in `grant_member_prefixes`.
 * Other custom roles of the project can no longer be bound in the project. Keep them at the
   organization, which the paragraph above asks for anyway.
 * A project without an organization cannot have it.
