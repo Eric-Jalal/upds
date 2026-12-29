@@ -61,7 +61,9 @@ data:
     kubernetes:
       subject: "User:ci:{run_id}"                # who a grant goes to, as in the service's policy
       namespaces: [shop]                         # the namespaces bound above
-    state: /var/lib/upds-grantor
+    # A directory of the grantor's own inside the volume. The volume's root belongs to root, and
+    # the grantor keeps its state where nobody but itself can read.
+    state: /var/lib/upds-grantor/ledger
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

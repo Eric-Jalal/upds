@@ -53,7 +53,7 @@ grantor.yaml:
 What it needs on the platform, and nothing else:
   AWS:          iam:GetRolePolicy, iam:PutRolePolicy, iam:DeleteRolePolicy on the one role
   Google Cloud: Role Administrator, and Project IAM Admin limited to the grant roles
-  Kubernetes:   create, get and delete on roles and rolebindings in its namespaces, with escalate and bind
+  Kubernetes:   create, get, list and delete on roles and rolebindings in its namespaces, with escalate and bind
 `
 
 func main() {

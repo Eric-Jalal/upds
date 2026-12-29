@@ -37,6 +37,15 @@ type Reconciler interface {
 	Reconcile(ctx context.Context, c *Config) error
 }
 
+// Finder is a platform where a grant can be found without the grantor's record of it, because
+// what it writes is named after the grant alone. The grantor asks it when an order to end names
+// a grant it has no record of, as after its state was lost.
+type Finder interface {
+	// RemoveByID removes what the grant of that id has on the platform, and says whether
+	// anything was there.
+	RemoveByID(ctx context.Context, c *Config, id string) (found bool, err error)
+}
+
 // Left is the error of a Write that could not take back what it had written before the platform
 // refused the rest. The grantor keeps the grant's record then and removes what is left as soon
 // as it can.

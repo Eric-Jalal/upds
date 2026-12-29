@@ -169,8 +169,18 @@ const (
 	managedBy      = "upds-grantor"
 )
 
-// objectName is the name of every object of one grant.
+// grantPrefix starts the name of every object of a grant, and of nothing else the grantor has:
+// its own service account, role and binding are called upds-grantor.
+const grantPrefix = "upds-o-"
+
+// objectName is the name of every object of one grant. The grantor's grant ids start with "o-".
 func objectName(id string) string { return "upds-" + id }
+
+// isGrantObject reports whether an object in the cluster is one the grantor wrote for a grant:
+// it carries the grantor's label, and it is named after the grant its own label says.
+func isGrantObject(name string, labels map[string]string) bool {
+	return labels[labelManagedBy] == managedBy && strings.HasPrefix(name, grantPrefix) && name == objectName(labels[labelGrant])
+}
 
 // Intend implements Platform.
 func (p *OnKubernetes) Intend(c *Config, o *order.Order, id string) *grant.Record {
@@ -305,15 +315,10 @@ func (p *OnKubernetes) EndsByItself() bool { return false }
 // An object under the grantor's label and name with no end that can be read is removed too. A
 // grant is for a time, and one that says no time must not stay.
 func (p *OnKubernetes) Reconcile(ctx context.Context, c *Config) error {
-	places := append([]string{}, c.Kubernetes.Namespaces...)
-	sort.Strings(places)
-	if c.Kubernetes.Cluster {
-		places = append(places, "")
-	}
 	now := p.now()
 	var errs []error
 	for _, suffix := range []string{"Binding", ""} {
-		for _, ns := range places {
+		for _, ns := range c.Kubernetes.places() {
 			kind := "Role" + suffix
 			if ns == "" {
 				kind = "ClusterRole" + suffix
@@ -363,9 +368,10 @@ func (p *OnKubernetes) ended(ctx context.Context, collection string, now time.Ti
 		}
 		for _, item := range list.Items {
 			m := item.Metadata
-			// Only what carries the grantor's label and name is the grantor's to remove,
-			// whatever the server sent back.
-			if m.Labels[labelManagedBy] != managedBy || !strings.HasPrefix(m.Name, "upds-") {
+			// Only an object of a grant is the grantor's to remove, whatever the server sent
+			// back: under its label, and named after the grant its own label says. The
+			// grantor's own binding, upds-grantor, is not one, whatever labels it was given.
+			if !isGrantObject(m.Name, m.Labels) {
 				continue
 			}
 			if end, err := time.Parse(time.RFC3339, m.Annotations[noteExpires]); err != nil || !end.After(now) {
@@ -410,28 +416,87 @@ func (p *OnKubernetes) create(ctx context.Context, collection, name, id string, 
 	case status != http.StatusConflict:
 		return apiFailure(status, raw)
 	}
-	status, raw, err = p.call(ctx, http.MethodGet, collection+"/"+url.PathEscape(name), nil)
+	labels, there, err := p.labelsOf(ctx, collection, name)
 	if err != nil {
 		return err
 	}
-	if status != http.StatusOK {
-		return apiFailure(status, raw)
+	if !there || labels[labelGrant] != id || !isGrantObject(name, labels) {
+		return fmt.Errorf("an object named %s is there already and is not this grant's", name)
+	}
+	return nil
+}
+
+// labelsOf reads the labels of one object, and says whether the object is there.
+func (p *OnKubernetes) labelsOf(ctx context.Context, collection, name string) (labels map[string]string, there bool, err error) {
+	status, raw, err := p.call(ctx, http.MethodGet, collection+"/"+url.PathEscape(name), nil)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case status == http.StatusNotFound:
+		return nil, false, nil
+	case status != http.StatusOK:
+		return nil, false, apiFailure(status, raw)
 	}
 	var existing struct {
 		Metadata struct {
 			Labels map[string]string `json:"labels"`
 		} `json:"metadata"`
 	}
-	if err := json.Unmarshal(raw, &existing); err != nil || existing.Metadata.Labels[labelGrant] != id || existing.Metadata.Labels[labelManagedBy] != managedBy {
-		return fmt.Errorf("an object named %s is there already and is not this grant's", name)
+	if err := json.Unmarshal(raw, &existing); err != nil {
+		return nil, false, fmt.Errorf("the object %s cannot be read: %w", name, err)
 	}
-	return nil
+	return existing.Metadata.Labels, true, nil
+}
+
+// places are where this grantor grants: its namespaces in order, and "" for the cluster.
+func (k *Kube) places() []string {
+	out := append([]string{}, k.Namespaces...)
+	sort.Strings(out)
+	if k.Cluster {
+		out = append(out, "")
+	}
+	return out
+}
+
+// RemoveByID implements Finder. A grant's objects are named after the grant, so they can be
+// found without a record: in every place this grantor grants in, the binding and the role of
+// that name are removed if they are the grantor's own. An object of that name that someone else
+// wrote is left alone.
+func (p *OnKubernetes) RemoveByID(ctx context.Context, c *Config, id string) (bool, error) {
+	name := objectName(id)
+	if !strings.HasPrefix(name, grantPrefix) {
+		return false, fmt.Errorf("%q is no grant's id", id)
+	}
+	found := false
+	var errs []error
+	for _, suffix := range []string{"Binding", ""} {
+		for _, ns := range c.Kubernetes.places() {
+			kind := "Role" + suffix
+			if ns == "" {
+				kind = "ClusterRole" + suffix
+			}
+			collection := kindPath(kind, ns)
+			labels, there, err := p.labelsOf(ctx, collection, name)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("looking for the %s in %s: %w", kind, placeName(ns), err))
+				continue
+			}
+			if !there || labels[labelGrant] != id || !isGrantObject(name, labels) {
+				continue
+			}
+			found = true
+			if err := p.delete(ctx, collection, name); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return found, errors.Join(errs...)
 }
 
 // Remove implements Platform. Bindings go first, so access ends before the roles do. What is
 // gone already is no error.
 func (p *OnKubernetes) Remove(ctx context.Context, rec *grant.Record) error {
-	if rec.Role == "" || !strings.HasPrefix(rec.Role, "upds-") {
+	if !strings.HasPrefix(rec.Role, grantPrefix) {
 		return errors.New("the record names no objects of a grant")
 	}
 	roles, err := kube.Roles(rec.Permissions)

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -672,13 +675,27 @@ func TestKubernetesGrantEndsWithoutTheLedger(t *testing.T) {
 	}
 	x.noOrders()
 	// Others' objects, and odd ones.
+	grantOf := func(id string) map[string]any {
+		return map[string]any{"app.kubernetes.io/managed-by": "upds-grantor", "upds.dev/grant": id}
+	}
 	mine, later := map[string]any{"app.kubernetes.io/managed-by": "upds-grantor"}, map[string]any{"upds.dev/expires": now.Add(2 * time.Hour).Format(time.RFC3339)}
 	past := map[string]any{"upds.dev/expires": now.Add(-time.Hour).Format(time.RFC3339)}
-	x.cluster.put("namespaces/shop/roles/upds-o-live", mine, later)                                                      // a grant that has not ended
-	x.cluster.put("namespaces/shop/roles/upds-o-no-end", mine, map[string]any{"upds.dev/expires": "tomorrow"})           // a grant with no end that can be read
-	x.cluster.put("namespaces/shop/roles/upds-o-not-mine", map[string]any{"app.kubernetes.io/managed-by": "helm"}, past) // someone else's, under a grant's name
-	x.cluster.put("namespaces/shop/roles/admin", mine, past)                                                             // the label, but no grant's name
-	x.cluster.put("namespaces/shop/rolebindings/team", nil, nil)                                                         // someone else's
+	// A grant that has not ended.
+	x.cluster.put("namespaces/shop/roles/upds-o-live", grantOf("o-live"), later)
+	// A grant with no end that can be read.
+	x.cluster.put("namespaces/shop/roles/upds-o-no-end", grantOf("o-no-end"), map[string]any{"upds.dev/expires": "tomorrow"})
+	// Someone else's, under a grant's name.
+	x.cluster.put("namespaces/shop/roles/upds-o-not-mine", map[string]any{"app.kubernetes.io/managed-by": "helm", "upds.dev/grant": "o-not-mine"}, past)
+	// Named after one grant and labelled as another.
+	x.cluster.put("namespaces/shop/roles/upds-o-mislabelled", grantOf("o-another"), past)
+	// The grantor's label, but no grant's name.
+	x.cluster.put("namespaces/shop/roles/admin", mine, past)
+	// Someone else's.
+	x.cluster.put("namespaces/shop/rolebindings/team", nil, nil)
+	// The grantor's own binding, which someone labelled like everything else of the grantor's.
+	// It has no end written on it, and it is not a grant: removing it would take the grantor's
+	// own rights in the namespace away.
+	x.cluster.put("namespaces/shop/rolebindings/upds-grantor", mine, nil)
 
 	// The grantor comes back with nothing: a new process and an empty state.
 	fresh := *x.g
@@ -690,7 +707,7 @@ func TestKubernetesGrantEndsWithoutTheLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Before the grant's end: the grant is there, and the one with no end is gone.
-	if got := len(x.cluster.paths()); got != 4+4 {
+	if got := len(x.cluster.paths()); got != 4+6 {
 		t.Fatalf("a minute before the end the cluster holds %v", x.cluster.paths())
 	}
 	if x.cluster.get("namespaces/shop/roles/upds-o-no-end") != nil {
@@ -703,7 +720,7 @@ func TestKubernetesGrantEndsWithoutTheLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	left := strings.Join(x.cluster.paths(), " ")
-	if left != "namespaces/shop/rolebindings/team namespaces/shop/roles/admin namespaces/shop/roles/upds-o-live namespaces/shop/roles/upds-o-not-mine" {
+	if left != "namespaces/shop/rolebindings/team namespaces/shop/rolebindings/upds-grantor namespaces/shop/roles/admin namespaces/shop/roles/upds-o-live namespaces/shop/roles/upds-o-mislabelled namespaces/shop/roles/upds-o-not-mine" {
 		t.Errorf("after the end the cluster holds %s", left)
 	}
 	var kinds []string
@@ -721,6 +738,108 @@ func TestKubernetesGrantEndsWithoutTheLedger(t *testing.T) {
 	}
 	if calls := x.cluster.called(func(string, string) bool { return true }); len(calls) != 0 {
 		t.Errorf("the next round asked the cluster again: %v", calls)
+	}
+}
+
+// An order to end names a grant the grantor has no record of. On Kubernetes that does not mean
+// there is none: the record may be lost, and the grant stays until someone removes it. A grant's
+// objects are named after it, so the grantor looks for them and removes them.
+func TestKubernetesEndWithNoRecord(t *testing.T) {
+	x := newKubeBench(t, "")
+	o := x.kubeOrder(kubePermissions, nil)
+	x.b.queue(o, nil)
+	if err := x.g.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.cluster.paths()) != 4 {
+		t.Fatalf("objects: %v", x.cluster.paths())
+	}
+	// The grantor comes back with an empty state, long before the grant's end. The run is
+	// over, and the approval service orders the end.
+	g := &grantor.Grantor{Config: x.g.Config, Key: x.g.Key, Trusted: x.g.Trusted, Ledger: grantor.NewMemory(), HTTP: x.g.HTTP, Platform: x.g.Platform, Now: x.g.Now, Log: x.g.Log}
+	x.noOrders()
+	x.b.queue(x.endOrder(), nil)
+	x.cluster.forget()
+	if err := g.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r := x.b.last()
+	if r == nil || r.Status != order.StatusEnded || !strings.Contains(r.Detail, "had no record of it and found it on the platform") {
+		t.Fatalf("receipt: %+v", r)
+	}
+	if left := x.cluster.paths(); len(left) != 0 {
+		t.Fatalf("still in the cluster: %v", left)
+	}
+	var kinds []string
+	for _, c := range x.cluster.called(func(method, _ string) bool { return method == http.MethodDelete }) {
+		parts := strings.Split(c, "/")
+		kinds = append(kinds, parts[len(parts)-2])
+	}
+	if strings.Join(kinds, ",") != "rolebindings,rolebindings,roles,roles" {
+		t.Errorf("removed in the order %v, want the bindings first", kinds)
+	}
+
+	// An order to end a grant that is nowhere: nothing is found, and it says so. Someone else's
+	// object under the name that order's grant would have is left alone.
+	other := newKubeBench(t, "")
+	end := other.endOrder()
+	sum := sha256.Sum256([]byte(end.ID))
+	imposter := "namespaces/shop/roles/upds-o-" + hex.EncodeToString(sum[:12])
+	other.cluster.put(imposter, map[string]any{"app.kubernetes.io/managed-by": "helm"}, nil)
+	other.b.queue(end, nil)
+	if err := other.g.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r := other.b.last(); r == nil || r.Status != order.StatusEnded || !strings.Contains(r.Detail, "no grant was written under that id here") {
+		t.Errorf("an end with nothing to find: %+v", r)
+	}
+	if other.cluster.get(imposter) == nil {
+		t.Error("someone else's object under a grant's name was removed")
+	}
+	if calls := other.cluster.called(writesAndRemovals); len(calls) != 0 {
+		t.Errorf("looking for a grant changed the cluster: %v", calls)
+	}
+}
+
+// flakyLedger is a ledger whose next writes fail, as on a full disk.
+type flakyLedger struct {
+	grantor.Ledger
+	fail int
+}
+
+func (l *flakyLedger) Put(e *grantor.Entry) error {
+	if l.fail > 0 {
+		l.fail--
+		return errors.New("no space left on device")
+	}
+	return l.Ledger.Put(e)
+}
+
+// The grantor was stopped in the middle of a grant, and when it comes back it cannot write its
+// ledger. Nothing is granted then, and what the first try wrote is not left behind over it.
+func TestKubernetesStoppedMidwayAndThenTheLedgerFails(t *testing.T) {
+	x := newKubeBench(t, "")
+	x.cluster.hang = rbacBase + "namespaces/shop/roles"
+	x.cluster.srv.Client().Timeout = 300 * time.Millisecond
+	x.b.queue(x.kubeOrder(kubePermissions, nil), nil)
+	if err := x.g.Once(context.Background()); err == nil || !strings.Contains(err.Error(), "not finished") {
+		t.Fatalf("a round whose write was never answered: %v", err)
+	}
+	if left := x.cluster.paths(); len(left) != 2 {
+		t.Fatalf("the first try left %v", left)
+	}
+	x.cluster.hang = ""
+	x.cluster.srv.Client().Timeout = 0
+	x.g.Ledger = &flakyLedger{Ledger: x.g.Ledger, fail: 1}
+	if err := x.g.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r := x.b.last()
+	if r == nil || r.Status != order.StatusFailed || !strings.Contains(r.Detail, "the ledger could not be written, so nothing was granted") {
+		t.Fatalf("receipt: %+v", r)
+	}
+	if left := x.cluster.paths(); len(left) != 0 {
+		t.Errorf("the receipt says nothing was granted, and the cluster holds %v", left)
 	}
 }
 
@@ -902,12 +1021,26 @@ func TestKubernetesManifestsFitTheGrantor(t *testing.T) {
 		t.Errorf("the pod runs as %v:%v, and the image does not say the same", security["runAsUser"], security["runAsGroup"])
 	}
 
+	// The state is kept in a directory of the grantor's own inside the volume, not at the
+	// volume's root: that one belongs to root, and the grantor could not close it to others.
+	var mount string
+	for _, c := range pod["containers"].([]any) {
+		for _, m := range c.(map[string]any)["volumeMounts"].([]any) {
+			if m.(map[string]any)["name"] == "state" {
+				mount = m.(map[string]any)["mountPath"].(string)
+			}
+		}
+	}
+
 	// The configuration in the ConfigMap is one the grantor accepts, with a real key in place.
 	pub, _, _ := order.NewKey()
 	config := find(grantorDocs, "ConfigMap", "upds-grantor")["data"].(map[string]any)["grantor.yaml"].(string)
 	cfg, err := grantor.ParseConfig([]byte(strings.Replace(config, "ed25519:REPLACE", order.FormatPublic(pub), 1)))
 	if err != nil {
 		t.Fatalf("the ConfigMap's configuration: %v", err)
+	}
+	if mount == "" || !strings.HasPrefix(cfg.State, mount+"/") {
+		t.Errorf("the state directory %q is not a directory inside the volume mounted at %q", cfg.State, mount)
 	}
 	bound := find(grantorDocs, "RoleBinding", "upds-grantor")["metadata"].(map[string]any)["namespace"]
 	if len(cfg.Kubernetes.Namespaces) != 1 || cfg.Kubernetes.Namespaces[0] != bound {

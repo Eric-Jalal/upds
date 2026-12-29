@@ -175,8 +175,9 @@ account of its pod.
 
 On Kubernetes a grant's end depends on the grantor running. A grantor that is down at that moment
 removes the grant when it is back. It finds the grants in two ways: in its own record, and in the
-cluster itself, where every object it wrote carries its label and the grant's end. So a grant
-ends also after the grantor's state was lost. A removal that fails is tried again in every round,
+cluster itself, where every object it wrote is named after its grant and carries its label and
+the grant's end. So a grant ends also after the grantor's state was lost, at its end and when its
+end is ordered. A removal that fails is tried again in every round,
 and a grant is never given up while it may still be in the cluster. An order to end a grant early
 waits an hour for the grantor. A grantor that was away for longer removes the grant at its own
 end.

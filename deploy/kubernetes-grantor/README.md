@@ -24,6 +24,12 @@ write:
 The grantor has no right to change the policies. A grantor that was taken over can still write
 only what a grant could hold, and give it only to the pipeline's identities.
 
+The policies cover what the grantor writes, not what it removes. It may delete any Role and
+RoleBinding in a namespace it is bound in, because it has to remove grants. A grantor that was
+taken over could remove others' roles and bindings there. That takes access away and gives none.
+A policy on deletes is not in these files: a mistake in one would keep the grantor from removing
+grants, and no API server has read these expressions yet.
+
 The grantor's own configuration says the same things (`kubernetes.namespaces`, `kubernetes.subject`,
 no permission-management and no impersonation unless allowed), and it refuses an order that
 reaches further before it calls the API server. The ceiling is for the case where the grantor
@@ -44,12 +50,18 @@ approval service orders its end. A grantor that is down at that moment removes t
 is back. So on Kubernetes a grant's end depends on the grantor running, which it does not on AWS
 or Google Cloud.
 
-The grantor does not rely on its own memory alone for that. Every object it writes carries its
-label (`app.kubernetes.io/managed-by: upds-grantor`) and the grant's end (`upds.dev/expires`).
-When it starts, and every five minutes after, it asks the cluster for the objects under its label
-in its namespaces and removes those whose time is up, bindings first. So a grant ends also after
-the grantor's state was lost. That is what the verb `list` in `grantor.yaml` is for. An object
-under the label with no end that can be read is removed too.
+The grantor does not rely on its own memory alone for that. Every object it writes is named
+after its grant (`upds-o-…`) and carries the grantor's label
+(`app.kubernetes.io/managed-by: upds-grantor`), the grant's id (`upds.dev/grant`) and the grant's
+end (`upds.dev/expires`). When it starts, and every five minutes after, it asks the cluster for
+the objects under its label in its namespaces and removes the grants whose time is up, bindings
+first. So a grant ends also after the grantor's state was lost. That is what the verb `list` in
+`grantor.yaml` is for. A grant with no end that can be read is removed too. Only an object that
+is named after the grant its own label says counts as a grant: the grantor's own binding,
+`upds-grantor`, is never one, whatever labels it carries.
+
+An order to end a grant the grantor has no record of is looked for in the same way, by the name
+that follows from the order, and removed if it is there.
 
 A removal that fails is tried again in every round, and the grantor never gives a grant up while
 it may still be in the cluster.
@@ -82,8 +94,9 @@ All of it as a cluster administrator, and in this order: the ceiling is there be
 Written and read by tests that hold the two files against each other and against what the grantor
 writes: the service account the policies name is the one the grantor runs as, the configuration in
 the ConfigMap is one the grantor accepts, the objects of a grant have the names, the label and the
-role reference the policies ask for, the namespace is made by the file that is applied first, and
-the pod runs as the user the image has, by number.
+role reference the policies ask for, the namespace is made by the file that is applied first, the
+pod runs as the user the image has, by number, and the state directory is one of the grantor's
+own inside the volume.
 
 **Not applied to a cluster.** No API server has read these policies, so their expressions have
 not been evaluated. Apply them to a test cluster and try a grant before relying on them.

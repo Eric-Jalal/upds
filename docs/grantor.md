@@ -144,11 +144,13 @@ is.
 * On Kubernetes a grant's end depends on the grantor running, because a binding has no end of
   its own there. The grantor removes a grant at its end, tries a removal that failed again in
   every round, never gives up a grant that may still be in the cluster, and finds its grants by
-  their label in the cluster when its own record is lost. A grantor that stays down leaves an
-  ended grant in place until it is back.
+  their name and label in the cluster when its own record is lost, at their end and when their
+  end is ordered. A grantor that stays down leaves an ended grant in place until it is back.
 * A grant is written whole or not at all. Where a platform refuses part of it, what was written
-  before is taken back. A slot limits how many grants a target holds at once on AWS and Google
-  Cloud, where grants share one role or one project. On Kubernetes every grant has objects of
-  its own and an order's slot limits nothing.
+  before is taken back.
+* A slot is a place for a grant on AWS and Google Cloud, where the grants of a target share one
+  role or one project. On Kubernetes every grant has objects of its own, so the grantor does not
+  hold an order to its slot. The target's `slots` in the approval service still limits how many
+  grants the target holds at once, on every platform.
 * It has been tested against stand-ins for the three platforms and, end to end on each of them,
   with the real broker over HTTPS. It has not run against a real account or cluster.

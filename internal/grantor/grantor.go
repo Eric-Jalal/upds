@@ -178,15 +178,27 @@ func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status
 		switch {
 		case err != nil:
 			return order.StatusFailed, "the ledger could not be read: " + err.Error(), false
-		case written == nil:
-			// Nothing was written under that id here, and now nothing will be: an order to
-			// grant it that is still on its way is not carried out any more.
-			cancel := &Entry{Key: o.ID + "/" + order.ActionGrant, State: done, Cancelled: true, Forget: now.Add(order.MaxWait + 2*order.Skew)}
-			if err := g.Ledger.Put(cancel); err != nil {
-				return order.StatusFailed, "the ledger could not be written: " + err.Error(), false
+		case written == nil, written.Cancelled && written.Record == nil:
+			if written == nil {
+				// Nothing is on record under that id, and now nothing will be written under
+				// it: an order to grant it that is still on its way is not carried out any more.
+				cancel := &Entry{Key: o.ID + "/" + order.ActionGrant, State: done, Cancelled: true, Forget: now.Add(order.MaxWait + 2*order.Skew)}
+				if err := g.Ledger.Put(cancel); err != nil {
+					return order.StatusFailed, "the ledger could not be written: " + err.Error(), false
+				}
 			}
-			return order.StatusEnded, "no grant was written under that id here, and none will be", false
-		case written.Cancelled:
+			// No record is not the same as no grant where the record can be lost and the grant
+			// stays: on such a platform the grant is looked for by its id.
+			if f, ok := g.Platform.(Finder); ok {
+				switch found, err := f.RemoveByID(ctx, g.Config, grantID(o.ID)); {
+				case err != nil && unfinished(ctx, err):
+					return "", err.Error(), true
+				case err != nil:
+					return order.StatusFailed, "the grantor has no record of that grant, and could not look for it on the platform. If it is there, it is removed when its time is up: " + err.Error(), false
+				case found:
+					return order.StatusEnded, "the grant was removed. The grantor had no record of it and found it on the platform", false
+				}
+			}
 			return order.StatusEnded, "no grant was written under that id here, and none will be", false
 		case written.Record == nil:
 			return order.StatusEnded, "the order to grant was refused here before anything was written, so there is no grant to remove", false
@@ -240,8 +252,9 @@ func (g *Grantor) act(ctx context.Context, o *order.Order, entry *Entry) (status
 		entry.Forget = keep
 	}
 	if err := g.Ledger.Put(entry); err != nil {
-		entry.Record = earlier
-		return order.StatusFailed, "the ledger could not be written, so nothing was granted: " + err.Error(), false
+		// Nothing is written without being written down first. What an earlier try may have
+		// left is not forgotten over it.
+		return g.refused(ctx, entry, earlier, "the ledger could not be written, so nothing was granted: "+err.Error())
 	}
 	rec, where, err := g.Platform.Write(ctx, g.Config, o, id, reason(o))
 	if err != nil {
