@@ -1,0 +1,94 @@
+{{define "content"}}
+<section class="hero">
+  <p class="label">Adoption</p>
+  <h1>What it would take.</h1>
+  <p class="lede">UPDS asks little of each party, and nothing that has not been done elsewhere. Software
+  that declares the permissions it needs, a decision at the moment of use, and access that ends: phones,
+  browsers and CI systems already work this way. Infrastructure providers are where it has not happened
+  yet.</p>
+</section>
+
+<h2>The pattern is already everywhere else</h2>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col style="width:21%"><col style="width:29%"><col style="width:25%"><col></colgroup>
+  <thead><tr><th>Where</th><th>What is declared, and where</th><th>When someone decides</th><th>How long it lasts</th></tr></thead>
+  <tbody>
+  <tr><td>Android apps</td><td>Permissions, in the app's manifest</td><td>At install, or when the app first needs a dangerous one</td><td>Until it is taken back</td></tr>
+  <tr><td>Chrome extensions</td><td><code>activeTab</code>, in the extension's manifest</td><td>When the user invokes the extension</td><td>Until the user leaves the page or closes the tab</td></tr>
+  <tr><td>GitHub Actions</td><td><code>permissions</code>, in the workflow file</td><td>When the workflow is reviewed</td><td>The token expires when the job finishes</td></tr>
+  <tr><td>Kubernetes operators</td><td>RBAC rules, in the operator's ClusterServiceVersion</td><td>At install</td><td>While it is installed</td></tr>
+  <tr><td>AWS CloudFormation resource types</td><td>Permissions per handler, in the type's schema</td><td>When the execution role is set up</td><td>Standing</td></tr>
+  <tr><td><strong>Terraform and OpenTofu providers</strong></td><td><strong>Nothing</strong></td><td><strong>Nobody does</strong></td><td><strong>The pipeline's role, standing</strong></td></tr>
+  </tbody>
+  <caption>Read in each platform's own documentation on 29 December 2026: the Android permissions
+  overview, Chrome's activeTab page, GitHub's page on the GITHUB_TOKEN, the Operator Lifecycle Manager
+  documentation, and the CloudFormation resource type schema guide.</caption>
+</table>
+</div>
+
+<h2>The closest precedent is AWS's own</h2>
+<div class="noted">
+  <p>A CloudFormation resource type has to list, in its schema, the permissions each of its handlers
+  needs: create, read, update, delete and list. The Terraform provider <code>awscc</code> is generated
+  from these schemas and carries {{n "awscc_schemas"}} of them. So for that provider the declaration
+  exists today. It is in another format, it serves one tool, and it is used to set up a standing role.</p>
+  <aside class="note"><b>What UPDS adds to it</b>The order of the calls, the conditions under which each
+  runs, the reason for each, checks made inside other calls, and one format for every tool and cloud. A
+  converter from these schemas to UPDS manifests is in progress.</aside>
+</div>
+
+<h2>What each party would do</h2>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col style="width:22%"><col style="width:40%"><col></colgroup>
+  <thead><tr><th>Who</th><th>The smallest step</th><th>Why it is small</th></tr></thead>
+  <tbody>
+  <tr><td>A provider's authors</td><td>Write declarations and pack them into the release</td><td>No change to the provider protocol or to a registry</td></tr>
+  <tr><td>AWS, for <code>awscc</code></td><td>Publish the handler permissions it already has as manifests</td><td>The data exists for every resource type</td></tr>
+  <tr><td>AWS, for <code>aws</code></td><td>Emit manifests in the provider's build</td><td>AWS publishes which actions each API operation authorizes</td></tr>
+  <tr><td>Google</td><td>Emit manifests from the generator behind its provider, and publish which permission each API method checks</td><td>The generator already knows every call</td></tr>
+  <tr><td>Terraform and OpenTofu</td><td>Show a provider's manifest beside its documentation</td><td>A display change. A protocol field can come later</td></tr>
+  <tr><td>CI systems and runners</td><td>Send a permission request and wait for the grant before the apply</td><td>One step in a job</td></tr>
+  <tr><td>Cloud IAM teams</td><td>Accept an approved permission list for one run natively</td><td>Each platform is one step short. <a href="/grant">The Grants page</a> lists the steps</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>Nothing has to change before it can start</h2>
+<p>A provider release already carries a small metadata file and a signed list of checksums. A manifest
+can travel as one more file under the same signature, or inside the binary as a marked block that a tool
+finds without running it. Until a provider ships one, the generated catalogs cover
+{{n "gcp_types"}} Google Cloud types and {{n "aws_types"}} AWS types, so a pipeline can use UPDS today
+with providers that have never heard of it.</p>
+
+<h2>Where the work stands</h2>
+<dl class="terms">
+  <dt>The manifest format</dt>
+  <dd>Version 1.1, with a JSON Schema and a validator. Versioned so that a later version reads an earlier
+  manifest.</dd>
+  <dt>The reference tools</dt>
+  <dd>Release v1.0.0: the <code>upds</code> command, the approval service, a library for providers, and
+  the generator. One static binary each, under the Apache License 2.0.</dd>
+  <dt>The request and the grant order</dt>
+  <dd>Working in the reference tools. Their written specification is in draft.</dd>
+  <dt>The paper</dt>
+  <dd>"Declare Before You Deploy: Permission Manifests for Infrastructure-as-Code Providers", to appear
+  at ICSE 2027, New Ideas and Emerging Results. The artifact is archived at
+  <a href="https://doi.org/10.5281/zenodo.25500464">doi.org/10.5281/zenodo.25500464</a>.</dd>
+  <dt>Its home</dt>
+  <dd>One repository, kept by its author. The specification moves to a vendor-neutral home once a second
+  implementation exists.</dd>
+</dl>
+
+<h2>How to take part</h2>
+<p>Run it on one plan of your own. It reads the plan and touches nothing.</p>
+<pre class="tape">go install github.com/Eric-Jalal/upds/cmd/upds@v1.0.0
+terraform plan -out tf.plan
+terraform show -json tf.plan > plan.json
+upds permissions plan.json</pre>
+<p>If a number in the report is wrong for your provider, that is the most useful thing to say in an
+<a href="https://github.com/Eric-Jalal/upds/issues">issue</a>. If you maintain a provider, the
+<a href="https://github.com/Eric-Jalal/upds/blob/main/docs/providers.md">guide for provider authors</a>
+takes one resource type from nothing to a plan that says what it needs.</p>
+{{end}}
