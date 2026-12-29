@@ -101,8 +101,9 @@ page of a policy change, whatever lets more through is marked as loosening: the 
 a new `allow` pattern, a `deny` pattern gone.
 
 This ceiling is the broker's own rule. It holds as long as the broker does. A limit the platform
-enforces holds even if the broker is taken over: a permissions boundary on the AWS role, an
-organisation policy on Google Cloud. Use both where you can.
+enforces holds even if the broker is taken over: a permissions boundary on the AWS role
+([deploy/aws-target](../deploy/aws-target)), an organization policy on Google Cloud
+([a ceiling above the broker](#threats-and-what-stops-them)). Use both where you can.
 
 ## Setting it up (Google Cloud)
 
@@ -110,7 +111,11 @@ organisation policy on Google Cloud. Use both where you can.
    a Cloud Run service with its own service account, a state bucket, two secrets, the apply
    service account (no roles) and workload identity federation for the repository. It is the one
    deployment that cannot go through the broker itself; `upds permissions` on its plan lists the
-   27 permissions it needs.
+   27 permissions it needs. With `organization_id` it also sets the ceiling above the broker
+   (below). That part needs the Organization Policy Administrator role on the organization and
+   the Organization Policy API (`orgpolicy.googleapis.com`) enabled. With a person's own
+   credentials that API usually wants a project to count requests against: set
+   `user_project_override = true` and a `billing_project` in the Google provider.
 2. **Configure** it: copy [broker.example.yaml](../deploy/gcp-cloud-run/broker.example.yaml)
    (the URL, the state bucket, the trusted issuers, notifications), store it as the
    `upds-broker-config` secret, and add a broker key:
@@ -445,6 +450,37 @@ know: Google Cloud cannot restrict `iam.roles.update` to some custom roles, so t
 edit any custom role defined in the project. Define the custom roles other identities use at
 organization level or in another project. The broker logs a warning at start for every other
 custom role it can reach.
+
+**A ceiling above the broker.** The broker's condition says which roles it may bind. It does
+not say to whom, so a broker that was taken over could bind a `upds_*` role to itself. An
+organization policy closes that. With `organization_id`, the module creates a custom constraint
+on allow policies and enforces it on the project:
+
+```
+resource.bindings.all(binding,
+  RoleNameStartsWith(binding.role, ['roles/', 'organizations/']) ||
+  (RoleNameStartsWith(binding.role, ['projects/shop-prod/roles/upds_']) &&
+   binding.members.all(member,
+     MemberSubjectMatches(member, ['serviceAccount:terraform-apply@shop-prod.iam.gserviceaccount.com']))))
+```
+
+A change to an allow policy passes when every binding it adds is a predefined or organization
+role, which the rule leaves alone, or a `upds_*` role of the project bound to the apply identity
+and nobody else. The rule is written as what is allowed because these conditions have no "not".
+Only the organization's policy administrators can change it. The broker cannot.
+
+* It limits who can be given a grant. It does not limit what a grant holds: that is the ceiling
+  in the approval policy.
+* A target whose grants go to the run itself (`member: principalSet://.../attribute.run_id/{run_id}`,
+  above) needs those members in the rule, or every approved grant is refused. Name the start of
+  their names in `grant_member_prefixes`.
+* Other custom roles of the project can no longer be bound in the project. Keep them at the
+  organization, which the paragraph above asks for anyway.
+* A project without an organization cannot have it.
+* A new policy takes up to 15 minutes to apply.
+
+The rule's text is tested in CI. It has not been applied to a real organization, so that Google
+Cloud reads it as intended is not verified.
 
 ## Limits
 

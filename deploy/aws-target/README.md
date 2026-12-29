@@ -81,5 +81,6 @@ the deploy role is denied every change to it.
 
 `terraform test` runs the module against a stand-in provider and checks the documents it would
 send: the trust, the boundary and the grantor's policy, and that slips are refused
-(`tests/target.tftest.hcl`). CI runs it on Terraform 1.7, the oldest the module supports, and on
-the newest. It has not been applied to a real account.
+(`tests/target.tftest.hcl`). CI validates the module on Terraform 1.5.7, the oldest it supports,
+and runs the tests on 1.7.5 and on the newest, because the stand-in provider of the test
+framework came with 1.7. It has not been applied to a real account.

@@ -68,15 +68,16 @@ jobs:
           go test -mod=readonly ./...
           git checkout -- go.mod go.sum
 
-  # The Terraform modules that set up a target and the broker: valid, and for the AWS target,
-  # tested against a stand-in provider (the trust, the ceiling and what the grantor may do).
+  # The Terraform modules that set up a target and the broker. Both are validated on the oldest
+  # Terraform they say they support. Both are tested against a stand-in provider on the oldest
+  # Terraform that has one (1.7) and on the newest: the AWS target's trust, ceiling and grantor
+  # policy, and the text of the Google Cloud ceiling.
   deploy-modules:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # The oldest Terraform the modules say they support, and the newest.
-        terraform: ["1.7.5", "latest"]
+        terraform: ["1.5.7", "1.7.5", "latest"]
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -85,17 +86,24 @@ jobs:
           terraform_wrapper: false
       - name: Formatting
         run: terraform fmt -check -recursive deploy
-      - name: The AWS target module is valid and its tests pass
+      - name: The AWS target module is valid
         working-directory: deploy/aws-target
         run: |
           terraform init -backend=false -input=false
           terraform validate
-          terraform test
+      - name: The AWS target module's tests pass
+        if: matrix.terraform != '1.5.7'
+        working-directory: deploy/aws-target
+        run: terraform test
       - name: The Google Cloud broker module is valid
         working-directory: deploy/gcp-cloud-run
         run: |
           terraform init -backend=false -input=false
           terraform validate
+      - name: The Google Cloud broker module's tests pass
+        if: matrix.terraform != '1.5.7'
+        working-directory: deploy/gcp-cloud-run
+        run: terraform test
 
   # The action itself, used from this checkout on each kind of runner: it builds the upds it came
   # with and reports on an example plan.
