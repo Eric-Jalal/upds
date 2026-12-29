@@ -76,7 +76,7 @@ func cmdLock(args []string, stdout io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	token, err := ciToken(ctx, aud, *tokenEnv)
+	token, err := ciToken(ctx, aud, *tokenEnv, "")
 	if err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func planTransfer(sub, base, target string, pr int, head, file, jsonFile, out, a
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	token, err := ciToken(ctx, audience, tokenEnv)
+	token, err := ciToken(ctx, audience, tokenEnv, "")
 	if err != nil {
 		return err
 	}

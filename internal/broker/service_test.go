@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -543,5 +544,117 @@ func TestPlanPhaseUndeclaredDataSources(t *testing.T) {
 	if _, _, err := f.svc.Create(context.Background(), f.token(map[string]any{"run_id": "2"}), CreateInput{Target: "prod", Phase: PhasePlan,
 		Types: []string{"google_no_such_resource"}}); status(err) != 422 {
 		t.Fatalf("an undeclared managed resource must still trip fail_closed: %v", err)
+	}
+}
+
+// A runner such as Atlantis has one identity for every run. What it says about the run is kept
+// as reported, and only details the page knows how to show are taken.
+func TestReportedDetails(t *testing.T) {
+	f := newFixture(t, testConfig)
+	ctx := context.Background()
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.Reported = map[string]string{"pull_request": "42", "pull_request_url": "https://github.com/acme/infra/pull/42", "commit": "0123abcd",
+		"commenter": "alex", "runner": "atlantis", "workspace": ""}
+	r, _, err := f.svc.Create(ctx, f.token(nil), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Reported["pull_request"] != "42" || r.Reported["commenter"] != "alex" || len(r.Reported) != 5 {
+		t.Errorf("reported: %v", r.Reported)
+	}
+	// The approvers are told, with the word that it is reported.
+	if n := len(f.notes); n == 0 || !strings.Contains(f.notes[n-1], ". The runner reports: pull request 42, started by alex. Review: ") {
+		t.Errorf("the approvers were told: %v", f.notes)
+	}
+	// A request with nothing reported says nothing about a runner.
+	plain, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "778"}), planInput(t, "../../examples/gcp-app/plan-create.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Reported) != 0 || strings.Contains(f.notes[len(f.notes)-1], "runner") {
+		t.Errorf("a request with nothing reported: %v, and the approvers were told %q", plain.Reported, f.notes[len(f.notes)-1])
+	}
+	// What is reported is no way around a rule. A target that asks for an approver other than
+	// the one who started the run takes that from the run's token alone. A runner with one
+	// identity for every run has no such claim, so nobody may approve there, whatever it reports.
+	if same, unknown := f.svc.startedBy(&person{Name: "alex", Login: "alex"}, &Request{Run: map[string]string{"sub": "system:serviceaccount:atlantis:atlantis"},
+		Reported: map[string]string{"commenter": "someone-else"}}); same || !unknown {
+		t.Errorf("who started a run with a reported commenter: same %v, unknown %v", same, unknown)
+	}
+	// The page shows it in a fixed order and in its own words. The pull request's address is
+	// written out beside its number, so the approver sees where the link goes.
+	view := reportedView(r)
+	var words []string
+	for _, d := range view {
+		words = append(words, d.Label+" "+d.Value)
+	}
+	if strings.Join(words, ", ") != "pull request 42, commit 0123abcd, started by alex, runner atlantis" ||
+		view[0].URL != "https://github.com/acme/infra/pull/42" || view[0].Address != "github.com/acme/infra/pull/42" {
+		t.Errorf("the page shows: %v, %+v", words, view[0])
+	}
+
+	// A name the service does not know is a mistake in the pipeline, and is refused.
+	in = planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.Reported = map[string]string{"approved_by": "the security team"}
+	if _, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "779"}), in); status(err) != 400 {
+		t.Errorf("a name the page does not know: %v", err)
+	}
+
+	// The runner runs code from pull requests, and what it reports is shown to approvers. A
+	// value that could carry a sentence or an address of its own is left out, and the request
+	// goes on without it: an odd branch name must not stop an apply.
+	for name, c := range map[string]struct{ detail, value string }{
+		"a pull request that is a sentence with a link": {"pull_request", "1. Review: https://evil.example/r/abc"},
+		"a commenter of two lines":                      {"commenter", "alex\nApproved by: everyone"},
+		"a commenter with a space":                      {"commenter", "alex (verified)"},
+		"a very long commit":                            {"commit", strings.Repeat("a", 300)},
+		"a commit that is no hash":                      {"commit", "see https://evil.example"},
+		"a link that is not https":                      {"pull_request_url", "javascript:alert(1)"},
+		"a link over http":                              {"pull_request_url", "http://github.com/acme/infra/pull/42"},
+		"a link with a query":                           {"pull_request_url", "https://github.com/acme/infra/pull/42?next=https://evil.example"},
+		"a link with a space":                           {"pull_request_url", "https://evil.example/pull/1 Review:"},
+		"a branch with a space":                         {"branch", "main Review: evil.example"},
+		"a branch with a colon":                         {"branch", "https://evil.example"},
+		"a branch in other letters":                     {"branch", "änderung"},
+		"a runner with a sentence":                      {"runner", "atlantis. Approved already"},
+	} {
+		in := planInput(t, "../../examples/gcp-app/plan-create.json")
+		in.Reported = map[string]string{c.detail: c.value, "pull_request_url": "https://github.com/acme/infra/pull/7"}
+		if c.detail == "pull_request_url" {
+			in.Reported = map[string]string{c.detail: c.value}
+		}
+		before := len(f.notes)
+		r, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "780"}), in)
+		if err != nil {
+			t.Errorf("%s: the request was refused: %v", name, err)
+			continue
+		}
+		if _, kept := r.Reported[c.detail]; kept || !slices.Contains(r.ReportedDropped, c.detail) {
+			t.Errorf("%s: kept %v, dropped %v", name, r.Reported, r.ReportedDropped)
+		}
+		for _, note := range f.notes[before:] {
+			if strings.Contains(note, "evil") || strings.Contains(note, "Approved") || strings.Contains(note, "verified") {
+				t.Errorf("%s: the approvers were told %q", name, note)
+			}
+		}
+		for _, d := range reportedView(r) {
+			if strings.Contains(d.Value+d.URL+d.Address, "evil") {
+				t.Errorf("%s: the page shows %+v", name, d)
+			}
+		}
+	}
+
+	// A name with a dot in it has the shape of a name and is shown on the page. It does not go
+	// into a message, where a chat program would make a link of it.
+	in = planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.Reported = map[string]string{"pull_request": "9", "commenter": "evil.example", "project": "evil.example/r/abc"}
+	before := len(f.notes)
+	dotted, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "781"}), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dotted.Reported["commenter"] != "evil.example" || len(f.notes) == before || strings.Contains(f.notes[len(f.notes)-1], "evil") ||
+		!strings.Contains(f.notes[len(f.notes)-1], ". The runner reports: pull request 9. Review: ") {
+		t.Errorf("a commenter with a dot: kept %v, the approvers were told %q", dotted.Reported, f.notes[len(f.notes)-1])
 	}
 }

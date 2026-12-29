@@ -111,6 +111,7 @@ happen for every run.</p>
   <tr><td>Signed grant orders, and a grantor beside each account, project or cluster</td><td>Built for AWS, Google Cloud and Kubernetes, after v1.0.0. On each of the three the approval service and the grantor are tested together against a stand-in. Not run against a real account or cluster yet</td></tr>
   <tr><td>Kubernetes: permissions placed in a namespace and on an object's name, and the exact roles for a plan</td><td>Built, after v1.0.0, for the two resource types that have a declaration</td></tr>
   <tr><td>Writing those roles into a cluster, and removing them at the grant's end</td><td>Built, after v1.0.0, tested against a stand-in for the API server. Not applied to a real cluster yet</td></tr>
+  <tr><td>A workflow for an Atlantis server: the server holds nothing between runs, and an apply's grant is ended whatever the apply did</td><td>Built, after v1.0.0. A test runs its steps the way Atlantis runs them, against the real approval service. Not run on an Atlantis server yet</td></tr>
   </tbody>
 </table>
 </div>

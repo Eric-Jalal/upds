@@ -189,7 +189,8 @@ jobs:
 ```
 
 For plan and apply from pull request comments instead of a merge to `main`, see
-[pull request comments](pr-comments.md).
+[pull request comments](pr-comments.md). On an Atlantis server, see
+[upds with Atlantis](../integrations/atlantis/README.md).
 
 `upds request` prints the approval link in the job log and the job summary, and the broker sends
 it to the configured chat webhooks and [ntfy](https://ntfy.sh) topics, which push it to phones.
@@ -221,6 +222,30 @@ account), the grant can go to the run itself:
 `member: principalSet://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/upds-ci/attribute.run_id/{run_id}`.
 Another run of the same repository then holds nothing, even during the grant. Not every Google
 Cloud service accepts federated identities directly; check the service before relying on it.
+
+**Runners with one identity for every run.** A server such as Atlantis has one token for every
+pull request it serves, so its token cannot say which run a request is for. `upds request
+--reported name=value` sends what the runner knows about the run (`pull_request`,
+`pull_request_url`, `commit`, `branch`, `commenter`, `author`, `repository`, `project`,
+`workspace`, `runner`), and `--atlantis` takes these from Atlantis's own variables. The approval
+page shows them under "The runner says", with the note that the runner's token does not prove
+them. Each value has to have the shape of its detail: a pull request is a number, a commit a
+hash, a name has no spaces, the address is an https address with no query. A value of another
+shape is left out and the page says which detail is missing, so that what a runner reports
+cannot carry a sentence or a link of its own to the approver. No rule rests on reported details:
+a target with `distinct_approver` refuses every approval of such a run, because the service
+cannot tell who started it. With `--token-file` the runner's token is
+read from a file, such as a service account token that Kubernetes projects into a pod.
+
+**Runners with no step that always runs last.** `upds run plan.json --plan-file tf.plan --
+terraform apply tf.plan` asks, starts the command once the grant is in effect, and ends the grant
+when the command is over, whether it worked, failed or was stopped. Its exit status is the
+command's. Right before it starts the command it takes the plan file's hash again, and runs
+nothing if the file is no longer the one the approver was shown. A signal reaches the command
+once, as terraform needs it, and the grant is ended only after the command has ended. The record
+of the request stays while the command runs. One that is still there afterwards was left by a
+run that was killed, and the next request under the same record hands it to the broker, which
+ends that grant too.
 
 ## Changing approvers and targets without a restart
 
