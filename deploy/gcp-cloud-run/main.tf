@@ -4,9 +4,12 @@
 # account, and it is limited to the upds roles. The apply identity holds nothing until a person
 # approves a run on their phone. Apply this once by hand, as a project owner; it is the one
 # deployment that cannot go through the broker itself.
+#
+# With organization_id, an organization policy stands above the broker: the upds roles of the
+# project can be bound to the apply identity and to nobody else, whoever asks.
 
 terraform {
-  required_version = ">= 1.5"
+  required_version = ">= 1.7"
   required_providers {
     google = { source = "hashicorp/google", version = ">= 6.0" }
   }
@@ -45,6 +48,15 @@ variable "deploy_ref" {
   type        = string
   default     = "refs/heads/main"
 }
+variable "organization_id" {
+  description = "Numeric ID of the organization the project belongs to. With it, an organization policy lets the upds roles of the project be bound to the apply identity only: a ceiling the broker cannot change. Applying it needs the Organization Policy Administrator role on the organization. Leave empty for a project without an organization, which cannot have this ceiling"
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.organization_id == "" || can(regex("^[0-9]+$", var.organization_id))
+    error_message = "Give the organization's numeric ID, without the organizations/ prefix."
+  }
+}
 variable "github_app" {
   description = "Approvers from GitHub teams and the sign-in with GitHub: secrets for the GitHub App's private key and client secret"
   type        = bool
@@ -57,6 +69,20 @@ locals {
     for n in range(var.slots) : "projects/${var.project}/roles/upds_${replace(t, "-", "_")}${n == 0 ? "" : "_${n}"}"
   ]])
   workflow_ref = "${var.github_repository}/${var.deploy_workflow}@${var.deploy_ref}"
+  # The apply identity as an allow policy names it. Written out, so that it is known before the
+  # account exists.
+  apply_member = "serviceAccount:terraform-apply@${var.project}.iam.gserviceaccount.com"
+  # The ceiling, in the functions Google's custom constraints for allow policies offer. They
+  # have no "not", so the rule says what is allowed: a change to an allow policy passes when
+  # every binding it adds is either a predefined or organization role, which this rule leaves
+  # alone, or a upds role of this project bound to the apply identity and nobody else.
+  ceiling_condition = join("", [
+    "resource.bindings.all(binding, ",
+    "RoleNameStartsWith(binding.role, ['roles/', 'organizations/']) || ",
+    "(RoleNameStartsWith(binding.role, ['projects/${var.project}/roles/upds_']) && ",
+    "binding.members.all(member, MemberSubjectMatches(member, ['${local.apply_member}'])))",
+    ")",
+  ])
 }
 
 # The broker: the only identity that may grant, and only the upds roles. Both roles are
@@ -87,6 +113,35 @@ resource "google_project_iam_member" "broker_grants" {
   }
 }
 
+# The ceiling above the broker. The broker's own condition says which roles it may bind. This
+# says to whom they may be bound, and it is not the broker's to change: an organization policy
+# is changed by the organization's policy administrators only. A broker that was taken over can
+# then bind a upds role to the apply identity and to nobody else, itself included.
+#
+# The rule also stops project-level custom roles other than the upds roles from being bound in
+# this project. Keep such roles at the organization, where the broker cannot write them either.
+# A new policy takes up to 15 minutes to apply.
+resource "google_org_policy_custom_constraint" "ceiling" {
+  count          = var.organization_id == "" ? 0 : 1
+  parent         = "organizations/${var.organization_id}"
+  name           = "custom.updsCeiling${replace(var.project, "-", "")}"
+  display_name   = "upds: the grant roles of ${var.project} go to the apply identity only"
+  description    = "The upds roles of project ${var.project} carry what an approved run may do. They can be bound to ${local.apply_member} only. Other custom roles of the project cannot be bound here: keep them at the organization."
+  action_type    = "ALLOW"
+  condition      = local.ceiling_condition
+  method_types   = ["CREATE", "UPDATE"]
+  resource_types = ["iam.googleapis.com/AllowPolicy"]
+}
+resource "google_org_policy_policy" "ceiling" {
+  count  = var.organization_id == "" ? 0 : 1
+  name   = "projects/${var.project}/policies/${google_org_policy_custom_constraint.ceiling[0].name}"
+  parent = "projects/${var.project}"
+  spec {
+    rules {
+      enforce = "TRUE"
+    }
+  }
+}
 # State: requests, enrolled passkeys (public keys) and sealed one-time code secrets.
 resource "google_storage_bucket" "state" {
   project                     = var.project
@@ -266,6 +321,10 @@ resource "google_service_account_iam_member" "ci_becomes_apply" {
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.ci.name}/attribute.repository/${var.github_repository}"
 }
 
+output "ceiling_constraint" {
+  description = "The organization policy constraint that is the ceiling, or empty when the project has none"
+  value       = var.organization_id == "" ? "" : google_org_policy_custom_constraint.ceiling[0].name
+}
 output "broker_url" {
   value = google_cloud_run_v2_service.broker.uri
 }
