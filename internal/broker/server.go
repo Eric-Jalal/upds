@@ -96,6 +96,14 @@ func NewServer(svc *Service, keys *Keys) (*Server, error) {
 }
 
 // human writes a duration for people: "30 min", "1 h 15 min".
+// span writes a longer length of time: whole days as days.
+func span(d time.Duration) string {
+	if h := int(d.Hours()); h >= 48 && h%24 == 0 && d == time.Duration(h)*time.Hour {
+		return fmt.Sprintf("%d days", h/24)
+	}
+	return human(d)
+}
+
 func human(d time.Duration) string {
 	d = d.Round(time.Minute)
 	h, m := int(d.Hours()), int(d.Minutes())%60
@@ -767,6 +775,9 @@ type pageView struct {
 	Outcome string
 	// PRURL links to the pull request of the comment flow.
 	PRURL string
+	// Standing is how long an approval of this request stands for later ones (the target's
+	// repeat_within), where it would. Empty where it would not.
+	Standing string
 	// Reported is what the runner said about the run, in a fixed order.
 	Reported []reportedDetail
 }
@@ -850,6 +861,12 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 		}
 	}
 	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req)}
+	if perr == nil && v.Pending {
+		// The approver is told before deciding that a yes stands for later requests too.
+		if t := p.Target(req.Target); t != nil && t.RepeatWithin > 0 && repeatable(req) {
+			v.Standing = span(time.Duration(t.RepeatWithin))
+		}
+	}
 	if perr == nil && v.Pending {
 		if names, err := s.Svc.deciders(r.Context(), p, req); err == nil {
 			v.Approvers = names

@@ -85,20 +85,28 @@ days. With it, an apply is granted without a person when all of this holds:
 * every permission it asks for was in **one** earlier request of the same target, not gathered
   from several;
 * it comes from the same pipeline as that request: the same issuer and subject, the same
-  repository, branch and environment where the token names them, and the same of every claim the
-  target restricts. What differs from run to run (the run's id, the commit, who started it) is
-  not part of that. A target that lets several repositories or branches ask does not let one of
-  them rest on an approval given to another;
+  repository, branch, environment and workflow where the token names them, started the same way
+  (a push, by hand, on a schedule), and the same of every claim the target restricts. What
+  differs from run to run (the run's id, the commit, who started it) is not part of that. A
+  target that lets several repositories or branches ask does not let one of them rest on an
+  approval given to another;
 * its grant lasts no longer than the one people approved;
-* people approved that request and its grant was made, within the time the target sets;
+* people approved that request and its grant was made, within the time the target sets, and
+  within the time the target had set when they approved. An approval given while the rule was
+  off does not come to stand when the rule is turned on, and one given under a shorter time
+  does not come to stand for a longer one;
+* nobody has denied a request of that pipeline since. A person who denies has seen something
+  they did not like, and what the pipeline was approved for before is then asked for again;
 * as many of those people as the target asks for today are still approvers of the target. On a
   target with `distinct_approver`, whoever started this run does not count among them, and a run
   whose starter cannot be told is never a repeat;
 * the target is what it was then: where grants go, who may ask, its ceiling.
 
-The request's page and history say that it was granted as a repeat, of which request, approved
-by whom and when. A grant made by this rule is not itself something to repeat: when the time has
-passed since people last approved, a person is asked again.
+The approver is told before deciding. On a target with the rule, the page of a request whose
+approval would stand says for how long it stands, for what, and that a denial ends it. The page
+and history of a request that was granted as a repeat say of which request, approved by whom and
+when. A grant made by this rule is not itself something to repeat: when the time has passed
+since people last approved, a person is asked again.
 
 What the rule does not look at is the plan. People approved a set of permissions for a change
 they could see. A repeat gives the same permissions, or fewer, to a change that nobody looked at
@@ -108,11 +116,18 @@ change that turns it on or makes it longer is marked as one that lets more throu
 
 Before turning it on, its effect can be counted. While the rule is off, the broker writes a log
 line (`request.repeat_candidate`) for every request that would have been a repeat with a window
-of a week.
+of a week. It counts as the rule itself would work: a request that is counted is not taken for
+an approval, so a week after people last decided on something new the count stops, as the rule
+would.
+
+The rule needs a subject that stays the same from one commit to the next. Where an issuer puts
+the commit into the subject of its tokens, every run is another pipeline to this rule, and a
+person is asked every time.
 
 What the broker keeps for the rule is one small document per target: the sets of permissions
-people approved, at most 200 of them, and of each the latest eight approvals. Nothing older than
-thirty days stays. Looking for a repeat is one read, however many applies a target has had.
+people approved, at most 200 of them, and of each the latest two approvals per pipeline, at most
+64. Nothing older than thirty days stays. Looking for a repeat is one read, however many applies
+a target has had.
 
 ### A ceiling per target
 

@@ -285,6 +285,15 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	if err := s.link(ctx, in.Previous, r); err != nil {
 		return nil, "", err
 	}
+	// The repeat rule is off for this target: whether it would have applied is written down,
+	// so that the share of applies it would take off people's hands can be counted before
+	// anyone turns it on. A week is the time it is counted for.
+	would := (*repeat)(nil)
+	if t.RepeatWithin == 0 {
+		if would = s.repeatOf(ctx, p, t, r, 7*24*time.Hour, true); would != nil {
+			r.RepeatCandidate = true
+		}
+	}
 	if _, err := putJSON(ctx, s.Store, "requests/"+r.ID+".json", r, ""); err != nil {
 		return nil, "", err
 	}
@@ -303,28 +312,22 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	}
 	// The repeat rule: everything this apply asks for was approved by people for this target a
 	// short while ago. The decision is taken again inside Decide, on the request as stored.
-	if earlier := s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin)); earlier != nil {
+	if earlier := s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin), false); earlier != nil {
 		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "repeat_within", At: now}, true, r.Hash)
-		var refused *Error
-		switch {
-		case err == nil:
+		if err == nil {
 			return granted, poll, nil
-		case errors.As(err, &refused) && refused.Status == 403:
-			// At the second look the rule no longer held: the approvals could not be read, or
-			// something changed in between. That is no fault of the pipeline's. The request
-			// waits for a person like any other.
-			s.Log.Info("a repeat that did not hold at the second look waits for a person", "event", "request.repeat_lapsed", "request", r.ID)
-		default:
+		}
+		// The rule did not hold at the second look, or the look could not be taken: the
+		// approvals could not be read, the store was away, something changed in between. That
+		// is no fault of the pipeline's. If the request is still waiting, it waits for a
+		// person like any other, and the approvers are told below.
+		if cur, gerr := s.Get(ctx, r.ID); gerr != nil || cur.Status != StatusPending {
 			return nil, "", err
 		}
+		s.Log.Info("a repeat that could not be confirmed waits for a person", "event", "request.repeat_lapsed", "request", r.ID, "error", err.Error())
 	}
-	if t.RepeatWithin == 0 {
-		// The rule is off for this target. Whether it would have applied is written down, so
-		// that the share of applies it would take off people's hands can be counted before
-		// anyone turns it on. A week is the time it is counted for.
-		if would := s.repeatOf(ctx, p, t, r, 7*24*time.Hour); would != nil {
-			s.Log.Info("a repeat, had the target's repeat_within been a week", "event", "request.repeat_candidate", "request", r.ID, "target", t.Name, "of", would.Request)
-		}
+	if would != nil {
+		s.Log.Info("a repeat, had the target's repeat_within been a week", "event", "request.repeat_candidate", "request", r.ID, "target", t.Name, "of", would.Request)
 	}
 	if s.Notify != nil {
 		s.Notify(ctx, r, s.announce(r))
@@ -649,7 +652,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			// The other rule the policy may decide by. It is looked at here, on the request
 			// as it is stored and under the policy in force now, and what is written down is
 			// what was found here.
-			if earlier = s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin)); earlier != nil {
+			if earlier = s.repeatOf(ctx, p, t, r, time.Duration(t.RepeatWithin), false); earlier != nil {
 				auto = true
 				d.Method = "repeat_within: request " + earlier.Request
 			}
@@ -702,6 +705,9 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		if r.Status == StatusDenied || r.Status == StatusSuperseded {
 			if err := s.endPrevious(ctx, r, "the job's later request was "+r.Status); err != nil {
 				s.Log.Error("revoking the job's earlier grant", "event", "request.revoke_failed", "request", id, "error", err.Error())
+			}
+			if r.Status == StatusDenied && d.Approver != "policy" && t != nil {
+				s.forgetPipeline(ctx, t, r)
 			}
 			if r.Status == StatusDenied && s.Notify != nil {
 				s.Notify(ctx, r, fmt.Sprintf("upds: %s denied the request of %s for %s.", d.Approver, r.Repository(), r.Target))

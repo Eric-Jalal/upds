@@ -58,6 +58,13 @@
   </section>
   {{end}}
 
+  {{if .Standing}}
+  <section class="warn">
+    <h2>An approval here stands for {{.Standing}}</h2>
+    <p>This target lets the same pipeline have these permissions again, or fewer of them, without asking anyone, for {{.Standing}} from this approval (<code>repeat_within</code>). That holds for changes that need nothing risky and destroy nothing. Their plans are not shown here. A denial of any request of this pipeline ends it.</p>
+  </section>
+  {{end}}
+
   {{if .Pending}}{{template "decide" .}}{{end}}
 
   {{if .Writes}}

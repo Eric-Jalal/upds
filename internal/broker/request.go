@@ -97,6 +97,9 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
+	// RepeatCandidate marks a request that would have been a repeat, on a target that has the
+	// rule off. It is counted, and not kept as an approval to repeat.
+	RepeatCandidate bool `json:"repeat_candidate,omitempty"`
 	// RepeatOf is the earlier request people approved, when this one was granted without a
 	// person because everything it asks for was in that one (the target's repeat_within).
 	RepeatOf string `json:"repeat_of,omitempty"`
