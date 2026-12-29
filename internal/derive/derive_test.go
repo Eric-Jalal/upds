@@ -103,3 +103,63 @@ func TestReadsKeepsConditionalReads(t *testing.T) {
 		t.Fatalf("pubsub.topics.get not derived: %v", perms)
 	}
 }
+
+// On Kubernetes a plan names every object, so a permission is placed: in the object's namespace,
+// and on its name where a rule can carry one.
+func TestKubernetesPermissionsArePlaced(t *testing.T) {
+	rep := load(t, "testdata/kubernetes-plan.json")
+	if len(rep.Missing) != 0 {
+		t.Fatalf("missing declarations: %+v", rep.Missing)
+	}
+	got := map[string][]string{}
+	for _, r := range rep.Records {
+		for _, p := range r.Permissions {
+			if !contains(got[r.Address], p) {
+				got[r.Address] = append(got[r.Address], p)
+			}
+		}
+	}
+	for address, want := range map[string][]string{
+		// Creating: the name is not part of a create request, so the rule is for the namespace.
+		// Reading the new Secret back is by its name.
+		"kubernetes_secret_v1.token": {"core/secrets:create@shop", "core/secrets:get@shop#token"},
+		// A name the API server makes up is not known before the apply: the namespace is.
+		"kubernetes_secret_v1.generated": {"core/secrets:create@shop", "core/secrets:get@shop"},
+		"kubernetes_deployment_v1.web":   {"apps/deployments:get@shop#web", "apps/deployments:patch@shop#web"},
+		// A destroyed object is read from the prior state.
+		"kubernetes_deployment_v1.old": {"apps/deployments:get@shop#old", "apps/deployments:delete@shop#old"},
+		// The refresh of an object that does not change reads it, in its own namespace.
+		"kubernetes_secret_v1.other": {"core/secrets:get@billing#key"},
+	} {
+		if len(got[address]) != len(want) {
+			t.Errorf("%s: %v, want %v", address, got[address], want)
+			continue
+		}
+		for _, p := range want {
+			if !contains(got[address], p) {
+				t.Errorf("%s: %v lacks %s", address, got[address], p)
+			}
+		}
+	}
+	// Reading a Secret is reading secret material, with or without a place, and a placed read
+	// is still a read.
+	for _, u := range rep.Usages() {
+		switch {
+		case u.Permission == "core/secrets:get@shop#token" && (u.Risk != "secret-access" || u.Write):
+			t.Errorf("reading a Secret: %+v", u)
+		case u.Permission == "apps/deployments:patch@shop#web" && !u.Write:
+			t.Errorf("patching a Deployment is a write: %+v", u)
+		case u.Permission == "apps/deployments:get@shop#web" && u.Write:
+			t.Errorf("reading a Deployment is a read: %+v", u)
+		}
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

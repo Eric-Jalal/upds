@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/plan"
 	"github.com/Eric-Jalal/upds/internal/policy"
@@ -229,11 +230,11 @@ func cmdRole(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("role", flag.ContinueOnError)
 	var c common
 	c.register(fs)
-	platform := fs.String("platform", "", "gcp or aws (default: the only platform the plan touches)")
+	platform := fs.String("platform", "", "gcp, aws or kubernetes (default: the only platform the plan touches)")
 	identity := fs.String("identity", "apply", "apply: everything the apply needs; plan: only the refresh reads a read-only plan identity needs")
-	format := fs.String("format", "", "gcp: yaml (default), json or terraform; aws: json")
+	format := fs.String("format", "", "gcp: yaml (default), json or terraform; aws: json; kubernetes: yaml (default) or json")
 	title := fs.String("title", "", "role title (gcp)")
-	roleID := fs.String("role-id", "upds_deployer", "custom role id (gcp, terraform format)")
+	roleID := fs.String("role-id", "upds_deployer", "custom role id (gcp, terraform format); on kubernetes the name of the roles, with dashes for underscores")
 	expires := fs.String("expires", "", "aws: make the policy stop working after a duration (1h) or at an RFC 3339 time")
 	compress := fs.Bool("compress-reads", false, "aws: replace read-only actions with Get*/List*/Describe* to fit a size limit")
 	maxSize := fs.Int("max-size", policy.AWSManagedPolicyLimit, "aws: refuse a policy longer than this (6144 managed, 2048 session)")
@@ -275,6 +276,8 @@ func cmdRole(args []string, stdout io.Writer) error {
 		out, err = renderGCP(set[p], *title, desc, *format, *roleID)
 	case "aws":
 		out, err = renderAWS(set[p], *format, *expires, *compress, *maxSize)
+	case "kubernetes":
+		out, err = renderKubernetes(set[p], strings.ReplaceAll(*roleID, "_", "-"), *format)
 	default:
 		return fmt.Errorf("rendering a %s role is not supported yet", p)
 	}
@@ -521,4 +524,39 @@ func cmdBundle(args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "wrote %s (%d bytes)\n", *out, len(b))
 	return nil
+}
+
+// renderKubernetes writes the roles that grant exactly the permissions: a Role for each
+// namespace and a ClusterRole for what is not in one.
+func renderKubernetes(perms []string, name, format string) (string, error) {
+	roles, err := kube.Roles(perms)
+	if err != nil {
+		return "", err
+	}
+	objects, err := kube.RoleObjects(name, roles)
+	if err != nil {
+		return "", err
+	}
+	switch format {
+	case "", "yaml":
+		var b strings.Builder
+		for i, o := range objects {
+			if i > 0 {
+				b.WriteString("---\n")
+			}
+			raw, err := yaml.Marshal(o)
+			if err != nil {
+				return "", err
+			}
+			b.Write(raw)
+		}
+		return b.String(), nil
+	case "json":
+		raw, err := json.MarshalIndent(map[string]any{"apiVersion": "v1", "kind": "List", "items": objects}, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		return string(raw) + "\n", nil
+	}
+	return "", exitCode{exitUsage, fmt.Sprintf("--format %q: kubernetes roles are written as yaml or json", format)}
 }

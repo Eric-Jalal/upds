@@ -2,7 +2,11 @@
 // act as another identity, or read secrets. Reports ask for a second look at these.
 package risk
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/Eric-Jalal/upds/internal/kube"
+)
 
 // Categories, most severe first.
 const (
@@ -108,6 +112,8 @@ func Classify(platform, permission string) string {
 				return PermissionManagement
 			}
 		}
+	case "kubernetes":
+		return kubernetes(permission)
 	default:
 		// Any other platform: the common names for editing who may do what.
 		lower := strings.ToLower(permission)
@@ -115,6 +121,22 @@ func Classify(platform, permission string) string {
 		if strings.HasPrefix(last, "setiampolicy") || strings.Contains(lower, "rolebindings") && !strings.HasSuffix(lower, "get") && !strings.HasSuffix(lower, "list") {
 			return PermissionManagement
 		}
+	}
+	return ""
+}
+
+// kubernetes classifies a Kubernetes permission, with or without the place it is for.
+func kubernetes(permission string) string {
+	resource, verb, _ := strings.Cut(kube.Plain(permission), ":")
+	reads := verb == "get" || verb == "list" || verb == "watch"
+	switch {
+	case strings.HasPrefix(resource, "rbac.authorization.k8s.io/") && !reads:
+		// Writing roles and bindings, and the verbs bind and escalate, decide who may do what.
+		return PermissionManagement
+	case verb == "impersonate", resource == "core/serviceaccounts/token" && verb == "create":
+		return Impersonation
+	case resource == "core/secrets" && reads:
+		return SecretAccess
 	}
 	return ""
 }

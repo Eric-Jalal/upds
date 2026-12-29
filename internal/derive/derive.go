@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Eric-Jalal/upds/internal/cond"
+	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/plan"
 	"github.com/Eric-Jalal/upds/internal/registry"
@@ -137,6 +138,9 @@ func record(ch *plan.Change, m *manifest.Manifest, action string, op *manifest.O
 		} else if c == "" && m.Sensitive(p) && rec.Risk == "" {
 			rec.Risk = "sensitive"
 		}
+	}
+	if m.Platform == "kubernetes" {
+		rec.Permissions = kubePlaced(rec.Permissions, ch, m)
 	}
 	return rec
 }
@@ -278,7 +282,7 @@ func IsReadPermission(platform, permission string) bool {
 	case "azure":
 		return strings.HasSuffix(permission, "/read")
 	case "kubernetes":
-		_, verb, _ = strings.Cut(permission, ":")
+		verb = kube.Verb(permission)
 		return verb == "get" || verb == "list" || verb == "watch"
 	default:
 		verb = permission[strings.LastIndexAny(permission, ".:/")+1:]
@@ -374,4 +378,70 @@ func Reads(tool string, types, dataTypes []string, reg *registry.Registry) *Repo
 		}
 	}
 	return rep
+}
+
+// kubePlaced gives a Kubernetes change's permissions the place the plan names: the object's
+// namespace, and its name where a rule can carry one. A manifest declares "apps/deployments:patch".
+// The plan says which Deployment, so the permission becomes "apps/deployments:patch@shop#web".
+//
+// The name goes only onto permissions for the resource the manifest is about, which is the one
+// its read action reads. A Secret's manifest also lists Events, and they are not named after the
+// Secret. A permission that cannot be placed stays as the manifest wrote it, which is wider.
+func kubePlaced(permissions []string, ch *plan.Change, m *manifest.Manifest) []string {
+	object := ch.After
+	unknown := ch.AfterUnknown
+	if object == nil {
+		object, unknown = ch.Before, nil
+	}
+	meta := firstMap(field(object, "metadata"))
+	namespace, namespaced := meta["namespace"].(string)
+	if _, has := meta["namespace"]; has {
+		namespaced = true // set, or known only after the apply
+	}
+	name, _ := meta["name"].(string)
+	if u := firstMap(field(unknown, "metadata")); u["name"] == true {
+		name = ""
+	}
+	if u := firstMap(field(unknown, "metadata")); u["namespace"] == true {
+		// The namespace itself is not known yet: the permission cannot be placed.
+		return permissions
+	}
+	own := ""
+	if ops := m.Operations(manifest.ActionRead); len(ops) > 0 && len(ops[0].Permissions) > 0 {
+		own, _, _ = strings.Cut(ops[0].Permissions[0], ":")
+	}
+	out := make([]string, 0, len(permissions))
+	for _, p := range permissions {
+		resource, _, _ := strings.Cut(p, ":")
+		objectName := ""
+		if own != "" && (resource == own || strings.HasPrefix(resource, own+"/")) {
+			objectName = name
+		}
+		placed, err := kube.Place(p, namespaced, namespace, objectName)
+		if err != nil {
+			placed = p
+		}
+		out = append(out, placed)
+	}
+	return out
+}
+
+// field returns a named field of a JSON object, or nil.
+func field(v any, name string) any {
+	m, _ := v.(map[string]any)
+	return m[name]
+}
+
+// firstMap returns a JSON object, or the first object of a list: a Terraform block is a list.
+func firstMap(v any) map[string]any {
+	switch x := v.(type) {
+	case map[string]any:
+		return x
+	case []any:
+		if len(x) > 0 {
+			m, _ := x[0].(map[string]any)
+			return m
+		}
+	}
+	return nil
 }
