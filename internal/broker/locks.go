@@ -238,6 +238,7 @@ func (s *Service) StorePlan(ctx context.Context, keys *Keys, token, target strin
 		return nil, err
 	}
 	if err := s.fill(t, probe, rep); err != nil {
+		s.Log.Warn("plan refused", "event", "request.refused", "target", t.Name, "reason", err.Error(), "sub", run["sub"])
 		return nil, err
 	}
 	in.perms, in.permCount = permissionsDigest(probe.Permissions), len(probe.Permissions)

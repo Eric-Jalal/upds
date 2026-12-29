@@ -1,0 +1,167 @@
+{{define "content"}}
+<section class="hero">
+  <p class="label">Part one: the permission manifest</p>
+  <h1>The provider knows. So the provider declares.</h1>
+  <p class="lede">A provider turns one line of configuration into a chain of API calls. Only its authors
+  know the whole chain: the read after the create, the check a service makes inside another call, the
+  delete hidden in a replacement. A manifest writes that chain down, once, next to the code that makes
+  the calls.</p>
+</section>
+
+<h2>What a declaration says</h2>
+<p>One file per resource type. This one is the Pub/Sub topic of the Google provider, shortened. The file
+is on the left, what each part is for on the right.</p>
+<div class="anatomy wide">
+  <pre>upds: "1.1"
+resource: gcp/pubsub/topic
+aliases:
+  terraform: [google_pubsub_topic]
+  pulumi: ["gcp:pubsub/topic:Topic"]
+provider: {name: hashicorp/google, versions: v8.12.0}</pre>
+  <p><b>What it is about</b>The resource has a name that belongs to no tool. The aliases say what each
+  tool calls it. The declaration is tied to a provider version, because a provider changes which calls
+  it makes.</p>
+
+  <pre>actions:
+  create:
+    operations:
+      - call: pubsub.projects.topics.create
+        permissions: [pubsub.topics.create]</pre>
+  <p><b>Calls and permissions</b>For each action, create, read, update and delete, every call the
+  provider makes and the permission the platform checks for it, in the platform's own words.</p>
+
+  <pre>      - call: iam.serviceAccounts.actAs
+        purpose: Attach the service account
+                 the resource runs as
+        permissions: [iam.serviceAccounts.actAs]
+        cross_service: true
+        when: {attr: ingestion_data_source_settings
+                     .aws_kinesis.gcp_service_account,
+               op: exists}</pre>
+  <p><b>What no log shows</b>Some permissions are checked by the service inside another call. They
+  appear in no client log, so only a declaration can name them. <code>when</code> says under which
+  configuration the check happens. <code>purpose</code> is the line the approver reads.</p>
+
+  <pre>lifecycle:
+  update_strategy: conditional
+  replace_triggers: [name, project]
+  data_loss_on_replace: true</pre>
+  <p><b>In place, or delete and create</b>Changing one of these attributes replaces the resource. A
+  replacement needs the delete and the create permissions, and it can lose data. The plan-time
+  derivation asks for exactly that.</p>
+
+  <pre>risk:
+  sensitive_permissions: [iam.serviceAccounts.actAs]
+  destructive_actions: [delete]</pre>
+  <p><b>What a reviewer sees first</b>Permissions that can widen access, act as another identity or read
+  secrets, and actions that destroy.</p>
+
+  <pre>provenance:
+  method: generated
+  sources: ["terraform-provider-google v8.12.0"]
+gaps: []</pre>
+  <p><b>Where it comes from, and what it does not know</b>How the declaration was made and from which
+  source. Requests whose permission is unknown are listed as gaps, never left out silently.</p>
+</div>
+
+<h2>The set follows the change, not the type</h2>
+<div class="noted">
+  <p>A standing role has to cover everything a resource type could ever need. A declaration carries
+  conditions on the configuration, so the derived set covers what this change does. In the generated
+  Google catalog, {{n "gcp_operations_conditional"}} of {{n "gcp_operations"}} operations carry a
+  condition, in {{n "gcp_types_conditional"}} resource types.</p>
+  <aside class="note"><b>Three answers</b>A condition is decided against the plan: the operation runs, it
+  does not run, or it cannot be known before the apply. An operation that cannot be decided stays in
+  the set and is listed separately for the approver.</aside>
+</div>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>The plan says</th><th>The derivation asks for</th></tr></thead>
+  <tbody>
+  <tr><td>create</td><td>create, and the read that follows it</td></tr>
+  <tr><td>update in place</td><td>read and update</td></tr>
+  <tr><td>replace</td><td>read, delete and create</td></tr>
+  <tr><td>delete</td><td>read and delete</td></tr>
+  <tr><td>no change</td><td>the refresh read</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>Four ways a declaration reaches a runner</h2>
+<p>UPDS is useful before any provider adopts it. Each declaration records how it was made. Where several
+exist for one type, the one closer to the provider's authors wins.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="w13"><col class="w27"><col class="w30"><col></colgroup>
+  <thead><tr><th>Route</th><th>Who writes it</th><th>How far to trust it</th><th>Today</th></tr></thead>
+  <tbody>
+  <tr><td><strong>Shipped</strong></td><td>The provider's authors, inside the provider's release</td><td>It always matches the code of that release</td><td>The demo provider in the repository, run through <code>terraform plan</code> and <code>apply</code> on every commit. No public provider ships one yet.</td></tr>
+  <tr><td><strong>Converted</strong></td><td>The vendor, in a format of its own</td><td>As good as the vendor's own data</td><td>AWS lists permissions per handler in {{n "awscc_schemas"}} CloudFormation schemas that the <code>awscc</code> provider carries. The converter is in progress.</td></tr>
+  <tr><td><strong>Generated</strong></td><td>A generator that reads the provider's source</td><td>Broad. It stops where the source does not show a request</td><td>{{n "gcp_types"}} Google Cloud types and {{n "aws_types"}} AWS types</td></tr>
+  <tr><td><strong>Curated</strong></td><td>People, from documentation and source, read twice</td><td>Precise and slow</td><td>{{n "curated_manifests"}} types on four platforms</td></tr>
+  </tbody>
+</table>
+</div>
+
+<figure class="fig wide">
+  <div class="scroll">{{figCoverage}}</div>
+  <figcaption><b>FIG. 4</b>The two generated catalogs. A type is complete when every request the
+  provider's source makes for it is explained by a permission. Types with unexplained requests are kept
+  and marked, so a pipeline can refuse them.</figcaption>
+</figure>
+
+<h2>Checked against what the provider really does</h2>
+<div class="noted">
+  <p>A declaration is a claim, and a claim can be tested. <code>upds verify</code> compares the declared
+  permissions with the calls a provider made, read from its debug log. On the seven-resource AWS stack
+  of the repository, applied against a local emulator, no call needed a permission outside the derived
+  set, in any of the three phases.</p>
+  <aside class="note"><b>Why precision is not 100 %</b>A declaration lists what a provider may do. Checks
+  made inside other calls never show in client traffic, and some operations depend on remote state the
+  plan cannot see. Both lower the measured precision without being wrong.</aside>
+</div>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Phase</th><th>Recall: observed and declared</th><th>Precision: declared and observed</th></tr></thead>
+  <tbody>
+  <tr><td>create</td><td class="num">{{n "verify_recall_percent"}} %</td><td class="num">{{n "verify_precision_create_percent"}} %</td></tr>
+  <tr><td>update with a replacement</td><td class="num">{{n "verify_recall_percent"}} %</td><td class="num">{{n "verify_precision_update_percent"}} %</td></tr>
+  <tr><td>destroy</td><td class="num">{{n "verify_recall_percent"}} %</td><td class="num">{{n "verify_precision_destroy_percent"}} %</td></tr>
+  </tbody>
+  <caption>One small stack on an emulator. It shows the check works. It is not a claim about every
+  resource type or about a real cloud.</caption>
+</table>
+</div>
+
+<h2>What a provider does to adopt it</h2>
+<div class="noted">
+  <p>Three steps, and none of them changes the provider protocol or a registry. Write a declaration per
+  resource type. Pack the declarations into the provider binary at build time. Call one function from
+  the plan step. From then on <code>terraform plan</code> itself says what an apply will need, and
+  whether the identity that runs it holds it.</p>
+  <aside class="note"><b>Found without running it</b>The packed declarations are a small block inside
+  the binary with a marker and a checksum. A tool finds it by reading the file. A provider written in
+  any language can produce the same block.</aside>
+</div>
+<pre class="tape">Warning: UPDS: applying this updsdemo_topic needs 4 permissions; this identity lacks 4
+
+  with updsdemo_topic.events,
+  on main.tf line 9, in resource "updsdemo_topic" "events":
+
+✗ demo.topics.setIamPolicy [permission-management]
+      create PUT /v1/topics/{name}/iam: say who may publish
+✗ demo.topics.create
+      create POST /v1/topics: create the topic
+✗ demo.topics.get
+      read GET /v1/topics/{name}: refresh the topic
+✗ demo.topics.update
+      create POST /v1/topics (labels): the service checks label rights when a
+      topic is created with labels</pre>
+<p>That is the demo provider of the repository, run against a stand-in cloud that enforces every
+permission. Change only the labels later and the plan asks for <code>demo.topics.update</code> alone.</p>
+
+<h2>It costs a plan step almost nothing</h2>
+<p>Deriving the permissions of the seven-resource example takes {{n "bench_small_seconds"}} seconds,
+with the start of the process and the loading of both catalogs included. A plan of
+{{n "bench_large_changes"}} resource changes takes {{n "bench_large_seconds"}} seconds.</p>
+{{end}}

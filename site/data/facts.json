@@ -1,0 +1,202 @@
+{
+  "owner_permissions": {
+    "value": 14329,
+    "source": "gcloud iam roles describe roles/owner, length of includedPermissions",
+    "read": "2026-12-29"
+  },
+  "editor_permissions": {
+    "value": 12634,
+    "source": "gcloud iam roles describe roles/editor, length of includedPermissions",
+    "read": "2026-12-29"
+  },
+  "example_resources": {
+    "value": 12,
+    "source": "examples/gcp-app/plan-create.json in the upds repository, release v1.0.0"
+  },
+  "example_needed": {
+    "value": 53,
+    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+  },
+  "example_needed_write": {
+    "value": 32,
+    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+  },
+  "example_needed_read": {
+    "value": 21,
+    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+  },
+  "example_needed_risky": {
+    "value": 5,
+    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+  },
+  "example_needed_in_owner": {
+    "value": 50,
+    "source": "the 53 permissions of the example compared with includedPermissions of roles/owner",
+    "read": "2026-12-29"
+  },
+  "example_needed_outside_owner": {
+    "value": 3,
+    "source": "the 53 permissions of the example compared with includedPermissions of roles/owner: storage.buckets.get, storage.buckets.getIamPolicy and storage.buckets.setIamPolicy are not in the list",
+    "read": "2026-12-29"
+  },
+  "example_needed_outside_editor": {
+    "value": 6,
+    "source": "the 53 permissions of the example compared with includedPermissions of roles/editor",
+    "read": "2026-12-29"
+  },
+  "default_grant_minutes": {
+    "value": 30,
+    "source": "the default grant length of a broker target, internal/broker/config.go, release v1.0.0"
+  },
+  "example_runs_per_month": {
+    "value": 20,
+    "source": "an assumption made for the illustration, not a measurement"
+  },
+  "gcp_types": {
+    "value": 1421,
+    "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0, release v1.0.0"
+  },
+  "gcp_types_complete": {
+    "value": 897,
+    "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0, release v1.0.0"
+  },
+  "aws_types": {
+    "value": 1725,
+    "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0, release v1.0.0"
+  },
+  "aws_types_complete": {
+    "value": 1646,
+    "source": "catalog/aws-coverage.json, generated from hashicorp/aws v6.66.0, release v1.0.0"
+  },
+  "example_plan_reads": {
+    "value": 14,
+    "source": "upds permissions examples/gcp-app/plan-create.json, the read_permissions of the report, release v1.0.0"
+  },
+  "gcp_propagation_typical_minutes": {
+    "value": 2,
+    "source": "Google Cloud, Access change propagation: a policy change takes effect in 'typically 2 minutes, potentially 7 minutes or longer'",
+    "read": "2026-12-22"
+  },
+  "gcp_types_with_gaps": {
+    "value": 273,
+    "source": "catalog/gcp-coverage.json, release v1.0.0"
+  },
+  "gcp_types_empty": {
+    "value": 251,
+    "source": "catalog/gcp-coverage.json, release v1.0.0"
+  },
+  "aws_types_with_gaps": {
+    "value": 79,
+    "source": "catalog/aws-coverage.json, release v1.0.0"
+  },
+  "gcp_operations": {
+    "value": 11079,
+    "source": "operations in catalog/gcp.jsonl, release v1.0.0 (catalog/README.md says how to count)"
+  },
+  "gcp_operations_conditional": {
+    "value": 755,
+    "source": "operations with a condition in catalog/gcp.jsonl, release v1.0.0"
+  },
+  "gcp_types_conditional": {
+    "value": 179,
+    "source": "resource types with a conditional operation in catalog/gcp.jsonl, release v1.0.0"
+  },
+  "curated_manifests": {
+    "value": 19,
+    "source": "the manifests directory of the repository, release v1.0.0"
+  },
+  "awscc_schemas": {
+    "value": 1849,
+    "source": "CloudFormation schema files in internal/service/cloudformation/schemas of hashicorp/terraform-provider-awscc, main branch",
+    "read": "2026-12-29"
+  },
+  "verify_recall_percent": {
+    "value": 100,
+    "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0, create, update and destroy"
+  },
+  "verify_precision_create_percent": {
+    "value": 58,
+    "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0"
+  },
+  "verify_precision_update_percent": {
+    "value": 75,
+    "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0"
+  },
+  "verify_precision_destroy_percent": {
+    "value": 81,
+    "source": "upds verify on the emulator logs in examples/aws-localstack, release v1.0.0"
+  },
+  "bench_small_seconds": {
+    "value": 0.1,
+    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0: 7 resource changes"
+  },
+  "bench_large_changes": {
+    "value": 10003,
+    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0"
+  },
+  "bench_large_seconds": {
+    "value": 1.02,
+    "source": "go run ./scripts/bench, the Speed table of the README, release v1.0.0: 10,003 resource changes, 23.9 MB of plan"
+  },
+  "scale_targets": {
+    "value": 130,
+    "source": "an assumption made for the illustration, not a measurement"
+  },
+  "scale_runs_per_target_per_working_day": {
+    "value": 0.5,
+    "source": "an assumption made for the illustration, not a measurement"
+  },
+  "aws_session_policy_limit": {
+    "value": 2048,
+    "source": "AWS STS API reference, AssumeRole and GetScopedCredentials: a session or scope-down policy cannot exceed 2,048 characters",
+    "read": "2026-12-22"
+  },
+  "aws_inline_policy_limit": {
+    "value": 10240,
+    "source": "AWS IAM quotas: the inline policies of a role cannot exceed 10,240 characters in total",
+    "read": "2026-12-22"
+  },
+  "gcp_custom_role_supported": {
+    "value": 2523,
+    "source": "the 2,637 distinct permissions of the generated Google catalog compared with Google's table of custom role support",
+    "read": "2026-12-22"
+  },
+  "gcp_catalog_permissions": {
+    "value": 2637,
+    "source": "distinct permissions in catalog/gcp.jsonl, release v1.0.0"
+  },
+  "gcp_custom_role_unsupported": {
+    "value": 12,
+    "source": "permissions of the generated Google catalog that Google's table marks as not supported in custom roles",
+    "read": "2026-12-22"
+  },
+  "mercari_applies_per_day": {
+    "value": 300,
+    "source": "Mercari Engineering, 'Introducing Platform Infra Team at Mercari', 21 January 2022: 'executes 300+ terraform-apply jobs a day'",
+    "read": "2026-12-29"
+  },
+  "mercari_states": {
+    "value": 1000,
+    "source": "Mercari Engineering, 'Introducing Platform Infra Team at Mercari', 21 January 2022: 'manages 1000+ terraform states'",
+    "read": "2026-12-29"
+  },
+  "slack_states": {
+    "value": 1400,
+    "source": "Slack Engineering, 'How We Use Terraform At Slack', 25 October 2022: 'close to 1,400 Terraform state files'",
+    "read": "2026-12-29"
+  },
+  "google_reviews_per_week": {
+    "value": 4,
+    "source": "Sadowski et al., 'Modern Code Review: A Case Study at Google', ICSE-SEIP 2018: 'the median for changes reviewed by developers per week is 4'",
+    "read": "2026-12-29"
+  },
+  "dora_low_performer_factor": {
+    "value": 2.6,
+    "source": "Accelerate State of DevOps 2019 (DORA): with a formal external approval, respondents 'were 2.6 times more likely to be low performers'",
+    "read": "2026-12-29"
+  },
+  "central_approvers": {
+    "value": 10,
+    "source": "an assumption made for the arithmetic, not a measurement"
+  }
+}
