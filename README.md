@@ -156,6 +156,7 @@ The broker's container image is built from [Dockerfile.broker](Dockerfile.broker
 | `upds done` | end the run's grant |
 | `upds grant`, `wait`, `revoke`, `exec` | time-boxed grants without a broker ([docs/ci.md](docs/ci.md)) |
 | `upds verify plan.json apply.log` | declared versus observed permissions |
+| `upds doctor aws`, `upds doctor gcp` | read a real setup: is the deploy identity empty, under a ceiling, and safe from its grantor ([docs](docs/zero-standing.md#checking-a-setup-upds-doctor)) |
 | `upds bundle upds/ -o upds.bundle` | pack a provider's declarations for its binary |
 | `upds explain <type>`, `upds catalog`, `upds validate` | what upds knows, coverage, manifest checks |
 | `upds-broker serve`, `enroll-link`, `reset`, `check` | run the broker, enroll an approver's phone |
