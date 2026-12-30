@@ -95,6 +95,7 @@
  "requests": [
   {
    "name": "an apply on Google Cloud",
+   "rule": "R-14",
    "request": {
     "id": "k3x7q2vd5mz9a1b4",
     "target": "prod",
@@ -116,6 +117,7 @@
   },
   {
    "name": "the reads of a plan, before any plan exists",
+   "rule": "R-14",
    "request": {
     "id": "r-plan-1",
     "target": "prod",
@@ -135,6 +137,7 @@
   },
   {
    "name": "an approval that stands for a week",
+   "rule": "R-14",
    "request": {
     "id": "r-2",
     "target": "prod",
@@ -153,6 +156,7 @@
   },
   {
    "name": "the same request, standing for nothing",
+   "rule": "R-14",
    "request": {
     "id": "r-2",
     "target": "prod",
@@ -171,6 +175,7 @@
   },
   {
    "name": "permissions with a place, on Kubernetes",
+   "rule": "R-14",
    "request": {
     "id": "r-3",
     "target": "shop",
@@ -191,6 +196,7 @@
   },
   {
    "name": "characters that JSON would escape, and some outside ASCII",
+   "rule": "R-14",
    "request": {
     "id": "r-4",
     "target": "prod",
@@ -209,6 +215,7 @@
   },
   {
    "name": "a member that holds a colon and looks like another member",
+   "rule": "R-14",
    "request": {
     "id": "r-5",
     "target": "prod: staging",
@@ -228,6 +235,7 @@
   },
   {
    "name": "no permissions at all",
+   "rule": "R-14",
    "request": {
     "id": "r-6",
     "target": "prod",

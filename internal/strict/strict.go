@@ -18,13 +18,20 @@ import (
 	"sync"
 )
 
+// MaxDepth is how deep the objects and lists of a document may be nested. The document itself
+// is the first level: an object in a list in an object is three levels. A text or a number
+// inside adds none.
+const MaxDepth = 100
+
 // JSON decodes one JSON value into a Go value. It refuses:
 //
 //   - a member the Go type does not have, or one of its members under another spelling,
 //   - a name that appears twice in one object, in any spelling (decoders differ on which wins),
 //   - null where the Go type says what stands there: Go reads it as if the member were absent,
 //     and a reader in another language refuses it or reads a zero,
-//   - anything after the value.
+//   - anything after the value,
+//   - a value nested deeper than MaxDepth. The documents read this way are a few levels deep,
+//     and a text of a million opening brackets is an attack on whoever walks it.
 //
 // Names are checked through structs, pointers, lists and the values of maps. The names of a map
 // are data and are free. A type that decodes itself (a time, for one) is left to itself. The
@@ -33,7 +40,7 @@ func JSON(b []byte, into any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 	var unknown error
-	if err := names(dec, reflect.TypeOf(into), &unknown); err != nil {
+	if err := names(dec, reflect.TypeOf(into), &unknown, 0); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -53,10 +60,15 @@ func JSON(b []byte, into any) error {
 // and the walk goes on: a name that stands twice anywhere in the value is the graver fault and
 // is reported first. A nil type is a free value: nothing is known about its names but that none
 // may stand twice. Null is refused wherever the type is known, and is free inside a free value.
-func names(dec *json.Decoder, t reflect.Type, unknown *error) error {
+func names(dec *json.Decoder, t reflect.Type, unknown *error, depth int) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
+	}
+	// Objects and lists are what nests. The walk goes one call deeper with each, so it stops
+	// here, before it follows one more.
+	if _, opens := tok.(json.Delim); opens && depth >= MaxDepth {
+		return fmt.Errorf("nested deeper than %d levels", MaxDepth)
 	}
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -103,7 +115,7 @@ func names(dec *json.Decoder, t reflect.Type, unknown *error) error {
 				}
 				member = mt // nil for a name the struct does not have: its value is walked as free
 			}
-			if err := names(dec, member, unknown); err != nil {
+			if err := names(dec, member, unknown, depth+1); err != nil {
 				return err
 			}
 		}
@@ -113,7 +125,7 @@ func names(dec *json.Decoder, t reflect.Type, unknown *error) error {
 			items = t.Elem()
 		}
 		for dec.More() {
-			if err := names(dec, items, unknown); err != nil {
+			if err := names(dec, items, unknown, depth+1); err != nil {
 				return err
 			}
 		}

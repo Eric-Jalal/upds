@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -46,14 +47,95 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", origin, err)
 	}
+	if tooDeep(&doc, 0) {
+		return nil, fmt.Errorf("%s: nested deeper than %d levels", origin, strict.MaxDepth)
+	}
 	if at := emptyMember(&doc, false); at != nil {
 		return nil, fmt.Errorf("%s: line %d: a member is written with no value. Leave the member out, or give it one", origin, at.Line)
+	}
+	var choices choices
+	if err := yaml.Unmarshal(data, &choices); err == nil {
+		if err := choices.check(); err != nil {
+			return nil, fmt.Errorf("%s: %w", origin, err)
+		}
 	}
 	if at := notText(&doc, reflect.TypeOf(m)); at != nil {
 		return nil, fmt.Errorf("%s: line %d: %s is a number or a truth value where a text is expected. Write it in quotes", origin, at.Line, at.Value)
 	}
 	m.Origin = origin
 	return &m, nil
+}
+
+// tooDeep reports whether the document is nested deeper than a reader follows. The document's
+// own mapping is the first level, as in the strict reader of JSON.
+func tooDeep(n *yaml.Node, depth int) bool {
+	for n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+		if depth++; depth > strict.MaxDepth { // an alias that leads to itself
+			return true
+		}
+	}
+	switch n.Kind {
+	case yaml.DocumentNode:
+		for _, c := range n.Content {
+			if tooDeep(c, depth) {
+				return true
+			}
+		}
+	case yaml.MappingNode, yaml.SequenceNode:
+		if depth >= strict.MaxDepth {
+			return true
+		}
+		for i, c := range n.Content {
+			if n.Kind == yaml.MappingNode && i%2 == 0 {
+				continue // a name
+			}
+			if tooDeep(c, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// choices are the members that take one of a few words, or a day, and that the format lets a
+// manifest leave out. Written as an empty text they are not left out and they are none of the
+// words, and Go cannot tell the two apart once the manifest is decoded. So they are read once
+// more, as pointers.
+type choices struct {
+	Lifecycle *struct {
+		UpdateStrategy *string `json:"update_strategy" yaml:"update_strategy"`
+	} `json:"lifecycle" yaml:"lifecycle"`
+	Provenance *struct {
+		LastReviewed *string `json:"last_reviewed" yaml:"last_reviewed"`
+	} `json:"provenance" yaml:"provenance"`
+	Actions map[string]*struct {
+		Operations []*struct {
+			Call             string  `json:"call" yaml:"call"`
+			PermissionSource *string `json:"permission_source" yaml:"permission_source"`
+		} `json:"operations" yaml:"operations"`
+	} `json:"actions" yaml:"actions"`
+}
+
+func (c *choices) check() error {
+	empty := func(s *string) bool { return s != nil && *s == "" }
+	if c.Lifecycle != nil && empty(c.Lifecycle.UpdateStrategy) {
+		return errors.New("lifecycle.update_strategy is written and empty. Leave it out, or give it one of its values")
+	}
+	if c.Provenance != nil && empty(c.Provenance.LastReviewed) {
+		return errors.New("provenance.last_reviewed is written and empty. Leave it out, or give it a day")
+	}
+	for name, a := range c.Actions {
+		if a == nil {
+			continue
+		}
+		for _, op := range a.Operations {
+			if op != nil && empty(op.PermissionSource) {
+				return fmt.Errorf("actions.%s (%s): permission_source is written and empty. Leave it out, or give it one of its values", name, op.Call)
+			}
+		}
+	}
+	return nil
 }
 
 // emptyMember finds a member, or an item of a list, that is null: written with nothing after
@@ -108,7 +190,9 @@ func notText(n *yaml.Node, t reflect.Type) *yaml.Node {
 			}
 		}
 	case n.Kind == yaml.ScalarNode && t.Kind() == reflect.String:
-		if n.ShortTag() != "!!str" {
+		// A day without quotes is a text in YAML 1.2, which this format is written in. The
+		// reader here tags it as a time, as YAML 1.1 did, and takes it all the same.
+		if tag := n.ShortTag(); tag != "!!str" && tag != "!!timestamp" {
 			return n
 		}
 	case n.Kind == yaml.SequenceNode && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array):
@@ -192,7 +276,12 @@ func parseJSONL(r io.Reader, origin string, wanted map[string]bool, strictly boo
 		var m Manifest
 		var err error
 		if strictly {
-			err = strict.JSON(b, &m)
+			if err = strict.JSON(b, &m); err == nil {
+				var choices choices
+				if json.Unmarshal(b, &choices) == nil {
+					err = choices.check()
+				}
+			}
 		} else {
 			dec := json.NewDecoder(bytes.NewReader(b))
 			dec.DisallowUnknownFields()
@@ -304,7 +393,9 @@ func Validate(m *Manifest) []string {
 			}
 		}
 	}
-	if len(m.Actions) == 0 && len(m.Gaps) == 0 {
+	if m.Actions == nil {
+		bad("actions: the member is required. Where gaps say why there is no action, it is empty")
+	} else if len(m.Actions) == 0 && len(m.Gaps) == 0 {
 		bad("actions: none declared")
 	}
 	for name, act := range m.Actions {
@@ -314,6 +405,9 @@ func Validate(m *Manifest) []string {
 		}
 		if act == nil {
 			continue
+		}
+		if act.Operations == nil {
+			bad("actions.%s: an action lists its operations", name)
 		}
 		for i, op := range act.Operations {
 			where := fmt.Sprintf("actions.%s.operations[%d]", name, i)
@@ -355,14 +449,15 @@ func ValidateCondition(c *Condition) []string {
 	if c == nil {
 		return nil
 	}
+	// A list that is written and empty is written: `any: []` beside `not` is two forms.
 	forms := 0
 	if c.Attr != "" || c.Op != "" {
 		forms++
 	}
-	if len(c.All) > 0 {
+	if c.All != nil {
 		forms++
 	}
-	if len(c.Any) > 0 {
+	if c.Any != nil {
 		forms++
 	}
 	if c.Not != nil {
@@ -370,6 +465,14 @@ func ValidateCondition(c *Condition) []string {
 	}
 	if forms != 1 {
 		return []string{"exactly one of attr/op, all, any, not must be set"}
+	}
+	if c.Attr == "" && c.Op == "" {
+		if c.Value != nil {
+			return []string{"a value stands beside attr and op only"}
+		}
+		if (c.All != nil && len(c.All) == 0) || (c.Any != nil && len(c.Any) == 0) {
+			return []string{"all and any take a list that is not empty"}
+		}
 	}
 	var errs []string
 	switch {

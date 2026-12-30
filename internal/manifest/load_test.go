@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"strconv"
@@ -149,7 +150,6 @@ func TestParseYAMLRefusesANumberForAText(t *testing.T) {
 		"a number in permissions":    strings.Replace(plainManifest, "[demo.things.get]", "[demo.things.get, 42]", 1),
 		"a number for a tool's name": plainManifest + "aliases: {terraform: [example_thing, 7]}\n",
 		"a number in a provider":     strings.Replace(plainManifest, "{name: example/example}", "{name: example/example, versions: 6.0}", 1),
-		"a day without quotes":       strings.Replace(plainManifest, "  method: documentation\n", "  method: documentation\n  last_reviewed: 2026-12-30\n", 1),
 		"a number in gaps":           plainManifest + "gaps: [12]\n",
 		"through a merge key":        strings.Replace(plainManifest, "provider: {name: example/example}", "provider: {<<: {name: example/example, versions: 6}}", 1),
 	} {
@@ -166,6 +166,14 @@ func TestParseYAMLRefusesANumberForAText(t *testing.T) {
 		if _, err := ParseYAML([]byte(text), name); err != nil {
 			t.Errorf("%s as what a condition compares with: %v", name, err)
 		}
+	}
+	// A day without quotes is a text in YAML 1.2. An older YAML read it as a date, and the reader
+	// here still tags it so. It is taken, and held to being a day like a quoted one.
+	day := func(d string) string {
+		return strings.Replace(plainManifest, "  method: documentation\n", "  method: documentation\n  last_reviewed: "+d+"\n", 1)
+	}
+	if m, err := ParseYAML([]byte(day("2026-12-30")), "a day without quotes"); err != nil || m.Provenance.LastReviewed != "2026-12-30" || len(Validate(m)) != 0 {
+		t.Errorf("a day without quotes: %v, %+v", err, m)
 	}
 	// Words that an older YAML read as truth values are texts.
 	if _, err := ParseYAML([]byte(strings.Replace(plainManifest, "call: demo.things.get", "call: demo.things.get\n        purpose: yes", 1)), "yes"); err != nil {
@@ -281,5 +289,106 @@ func TestValidateHoldsToTheSchema(t *testing.T) {
 		if errs := Validate(parse(text)); len(errs) > 0 {
 			t.Errorf("%s: %v", name, errs)
 		}
+	}
+}
+
+// Where the schema says no, the reader says no: these passed the reader and failed the schema.
+func TestTheReaderRefusesWhatTheSchemaRefuses(t *testing.T) {
+	when := func(c string) string {
+		return strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        when: "+c+"\n", 1)
+	}
+	gaps := "gaps: [\"entry function not found\"]\n"
+	noActions := strings.Replace(plainManifest, "actions:\n  read:\n    operations:\n      - call: demo.things.get\n        permissions: [demo.things.get]\n", "", 1)
+	for name, tc := range map[string]struct{ text, want string }{
+		"a value beside all":            {when("{all: [{attr: a, op: exists}], value: 1}"), "beside attr and op only"},
+		"a value beside any":            {when("{any: [{attr: a, op: exists}], value: x}"), "beside attr and op only"},
+		"a value beside not":            {when("{not: {attr: a, op: exists}, value: [1]}"), "beside attr and op only"},
+		"an empty any beside not":       {when("{not: {attr: a, op: exists}, any: []}"), "exactly one of"},
+		"an empty all beside a leaf":    {when("{attr: a, op: exists, all: []}"), "exactly one of"},
+		"an empty all":                  {when("{all: []}"), "not empty"},
+		"an action with no operations":  {strings.Replace(plainManifest, "  read:\n", "  create: {notes: nothing is said}\n  read:\n", 1), "lists its operations"},
+		"gaps and no actions member":    {noActions + gaps, "the member is required"},
+		"no actions member and no gaps": {noActions, "the member is required"},
+	} {
+		if tc.text == plainManifest || tc.text == gaps {
+			t.Fatalf("%s: the manifest did not change", name)
+		}
+		m, err := ParseYAML([]byte(tc.text), name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if errs := Validate(m); len(errs) != 1 || !strings.Contains(errs[0], tc.want) {
+			t.Errorf("%s: %v, want one problem that says %q", name, errs, tc.want)
+		}
+	}
+	// An action with a list of no operations, and no action with a gap that says why, stay valid.
+	for name, text := range map[string]string{
+		"an empty list of operations": strings.Replace(plainManifest, "  read:\n", "  create: {operations: []}\n  read:\n", 1),
+		"actions: {} with gaps":       noActions + "actions: {}\n" + gaps,
+	} {
+		m, err := ParseYAML([]byte(text), name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if errs := Validate(m); len(errs) > 0 {
+			t.Errorf("%s: %v", name, errs)
+		}
+	}
+	// A member that takes one of a few words, written as an empty text: not left out, and none
+	// of the words. In YAML and in JSON.
+	for name, text := range map[string]string{
+		"an empty update_strategy":   plainManifest + "lifecycle: {update_strategy: \"\"}\n",
+		"an empty permission_source": strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        permission_source: \"\"\n", 1),
+		"an empty last_reviewed":     strings.Replace(plainManifest, "  method: documentation\n", "  method: documentation\n  last_reviewed: \"\"\n", 1),
+	} {
+		if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), "written and empty") {
+			t.Errorf("%s in YAML: %v", name, err)
+		}
+	}
+	plain, _ := ParseYAML([]byte(plainManifest), "plain")
+	b, _ := json.Marshal(plain)
+	line := string(b)
+	for name, text := range map[string]string{
+		"an empty update_strategy":   strings.Replace(line, `"platform":"gcp"`, `"platform":"gcp","lifecycle":{"update_strategy":""}`, 1),
+		"an empty permission_source": strings.Replace(line, `"call":"demo.things.get"`, `"call":"demo.things.get","permission_source":""`, 1),
+		"an empty last_reviewed":     strings.Replace(line, `"method":"documentation"`, `"method":"documentation","last_reviewed":""`, 1),
+	} {
+		if text == line {
+			t.Fatalf("%s: the line did not change", name)
+		}
+		if _, err := ParseJSONL(strings.NewReader(text+"\n"), name); err == nil || !strings.Contains(err.Error(), "written and empty") {
+			t.Errorf("%s in JSON: %v", name, err)
+		}
+	}
+}
+
+// A manifest is a few levels deep. One that is nested deeper than a reader follows is refused,
+// in YAML as in JSON, and takes nothing down with it.
+func TestAManifestNestedTooDeepIsRefused(t *testing.T) {
+	// The document is level 1, actions 2, read 3, operations 4, the operation 5, when 6: its
+	// value is at level 7. n lists inside each other end at level 6+n.
+	nested := func(n int) string {
+		return strings.Replace(plainManifest, "        permissions: [demo.things.get]\n",
+			"        permissions: [demo.things.get]\n        when: {attr: a, op: in, value: "+strings.Repeat("[", n)+"1"+strings.Repeat("]", n)+"}\n", 1)
+	}
+	if _, err := ParseYAML([]byte(nested(94)), "100 levels"); err != nil {
+		t.Errorf("a manifest of 100 levels: %v", err)
+	}
+	for _, n := range []int{95, 500, 5000} {
+		if _, err := ParseYAML([]byte(nested(n)), "deep"); err == nil || !strings.Contains(err.Error(), "nested deeper") {
+			t.Errorf("%d lists in each other: %v", n, err)
+		}
+	}
+	m, err := ParseYAML([]byte(nested(94)), "100 levels")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(m)
+	if _, err := ParseJSONL(bytes.NewReader(append(b, '\n')), "100 levels in JSON"); err != nil {
+		t.Errorf("the same manifest in JSON: %v", err)
+	}
+	deep := strings.Replace(string(b), "[[", "[[[", 1)
+	if _, err := ParseJSONL(strings.NewReader(deep+"\n"), "101 levels in JSON"); err == nil || !strings.Contains(err.Error(), "nested deeper") {
+		t.Errorf("one level more in JSON: %v", err)
 	}
 }

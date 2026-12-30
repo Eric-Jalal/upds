@@ -201,6 +201,21 @@ declaration does not list. This is how the generated catalogs are checked, too.
   `registry.terraform.io` and `registry.opentofu.org` name the same providers, and case does not
   matter. So one provider cannot change what is asked for another provider's resources, whatever
   type names it lists.
+* Which provider a binary is comes from where it is installed, not from what its bundle says.
+  Under `.terraform/providers` the path names the provider, and a bundle that says it ships in
+  another one is not used. The approval broker takes the provider from its configuration, or
+  from the path where that is a plugin directory:
+
+  ```yaml
+  declarations:
+    - /etc/upds/manifests                      # the operator's own manifests
+    - {path: /opt/providers/terraform-provider-google, provider: registry.terraform.io/hashicorp/google}
+  ```
+
+  A file with no provider given, in a place that names none, is taken by its own word, and the
+  broker's log says so (`declarations.unpinned`).
+* A binary whose bundle is whole and is not used, because a manifest in it is not valid, is
+  named with the reason. upds goes on without it, and the broker does not start.
 * The [approval broker](zero-standing.md) derives permissions itself and never takes a list from
   the pipeline. Give it the provider binaries or bundles under `declarations:` in its
   configuration.

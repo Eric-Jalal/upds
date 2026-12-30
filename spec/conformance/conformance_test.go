@@ -77,13 +77,56 @@ func keys(t *testing.T, texts []string) []ed25519.PublicKey {
 	return out
 }
 
-// rulesUsed collects the rules the vectors name, to hold them against the documents.
-var rulesUsed = map[string]bool{}
-
-func uses(rule string) {
-	for _, r := range strings.Split(rule, ",") {
-		rulesUsed[strings.TrimSpace(r)] = true
+// rulesOfVectors reads the rules the vectors name out of the vectors' own files: every "rule"
+// and every "rules" of every JSON file under this directory.
+func rulesOfVectors(t *testing.T) map[string]bool {
+	t.Helper()
+	rules := map[string]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for name, member := range x {
+				switch text := member.(type) {
+				case string:
+					if name == "rule" {
+						for _, r := range strings.Split(text, ",") {
+							rules[strings.TrimSpace(r)] = true
+						}
+					}
+				case []any:
+					if name == "rules" {
+						for _, r := range text {
+							rules[fmt.Sprint(r)] = true
+						}
+					}
+				}
+				walk(member)
+			}
+		case []any:
+			for _, item := range x {
+				walk(item)
+			}
+		}
 	}
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") || strings.HasSuffix(path, "plan.json") {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var doc any
+		if json.Unmarshal(raw, &doc) == nil { // a manifest case that is not JSON on purpose names no rule in itself
+			walk(doc)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rules
 }
 
 // ---- document 1: manifests ----
@@ -149,7 +192,6 @@ func TestManifests(t *testing.T) {
 			valid++
 		} else {
 			invalid++
-			uses(c.Rule)
 			if c.Rule == "" || c.Why == "" {
 				t.Errorf("%s: a manifest to refuse names the rule and says why", c.File)
 			}
@@ -250,9 +292,6 @@ func TestDerive(t *testing.T) {
 			DataWithoutManifest []string                       `json:"data_sources_without_manifest"`
 		}
 		readJSON(t, filepath.Join(dir, "expect.json"), &want)
-		for _, r := range want.Rules {
-			uses(r)
-		}
 		layers := registry.Layers{
 			Generated: layer(t, filepath.Join(dir, "manifests", "generated")),
 			Curated:   layer(t, filepath.Join(dir, "manifests", "curated")),
@@ -432,6 +471,7 @@ func TestRequestDigests(t *testing.T) {
 		About    string `json:"about"`
 		Requests []struct {
 			Name    string  `json:"name"`
+			Rule    string  `json:"rule"`
 			Request request `json:"request"`
 			Text    string  `json:"text"`
 			Digest  string  `json:"digest"`
@@ -444,7 +484,6 @@ func TestRequestDigests(t *testing.T) {
 		} `json:"invalid"`
 	}
 	readJSON(t, "request/cases.json", &file)
-	uses("R-14")
 	if len(file.Requests) < 6 || len(file.Invalid) < 4 {
 		t.Fatalf("%d requests and %d without a digest: some are gone", len(file.Requests), len(file.Invalid))
 	}
@@ -468,7 +507,6 @@ func TestRequestDigests(t *testing.T) {
 		seen[c.Digest] = c.Name
 	}
 	for _, c := range file.Invalid {
-		uses(c.Rule)
 		if got, err := broker.ApprovalDigest(c.Request.reference()); err == nil {
 			t.Errorf("%s has no digest (%s), and the reference gives it %s", c.Name, c.Why, got)
 		}
@@ -485,6 +523,7 @@ func TestBundles(t *testing.T) {
 			Rule      string   `json:"rule"`
 			Why       string   `json:"why"`
 			Manifests []string `json:"manifests"`
+			Refused   bool     `json:"refused"`
 		} `json:"cases"`
 	}
 	readJSON(t, "bundle/cases.json", &file)
@@ -492,22 +531,27 @@ func TestBundles(t *testing.T) {
 		t.Fatalf("%d bundle cases: some are gone", len(file.Cases))
 	}
 	for _, c := range file.Cases {
-		uses(c.Rule)
 		raw, err := os.ReadFile(filepath.Join("bundle", c.File))
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := []string{}
-		for _, m := range sdk.Find(raw) {
+		found, err := sdk.FindIn(raw)
+		for _, m := range found {
 			got = append(got, m.Resource)
 		}
 		sort.Strings(got)
 		if !reflect.DeepEqual(got, c.Manifests) {
 			t.Errorf("%s (%s): found %v, want %v", c.File, c.Why, got, c.Manifests)
 		}
+		// A whole bundle that is not used is said to be refused. No bundle is no error.
+		var refused *sdk.Refused
+		if errors.As(err, &refused) != c.Refused || (err != nil && !c.Refused) {
+			t.Errorf("%s (%s): refused is %v, the reference says: %v", c.File, c.Why, c.Refused, err)
+		}
 		// The reader of files finds what the reader of bytes finds.
 		fromFile, err := sdk.FindFile(filepath.Join("bundle", c.File))
-		if err != nil || len(fromFile) != len(c.Manifests) {
+		if len(fromFile) != len(c.Manifests) || errors.As(err, &refused) != c.Refused || (err != nil && !c.Refused) {
 			t.Errorf("%s read as a file: %d manifests (%v), want %d", c.File, len(fromFile), err, len(c.Manifests))
 		}
 	}
@@ -575,7 +619,6 @@ func TestOrders(t *testing.T) {
 	trusted := keys(t, g.Trusted)
 	accepted, refused := 0, 0
 	for _, c := range cases {
-		uses(c.Rule)
 		if !c.Many && payloadOf(t, c.Envelope) != c.Payload {
 			t.Errorf("%s: payload_text is not the envelope's payload", c.Name)
 		}
@@ -815,7 +858,6 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 	for _, s := range file.Scenarios {
-		uses(s.Rule)
 		b := newBench(t, file.Grantor, s.Grantor.Ceiling.Allow)
 		for i, r := range s.Rounds {
 			var envelopes []json.RawMessage
@@ -860,7 +902,6 @@ func TestReceipts(t *testing.T) {
 		t.Fatalf("%d receipt cases: some are gone", len(file.Cases))
 	}
 	for _, c := range file.Cases {
-		uses(c.Rule)
 		if payloadOf(t, c.Order) != c.OrderText || payloadOf(t, c.Receipt) != c.ReceiptText {
 			t.Errorf("%s: a payload text is not its envelope's payload", c.Name)
 		}
@@ -904,7 +945,6 @@ func TestPolls(t *testing.T) {
 		t.Fatalf("%d poll cases: some are gone", len(file.Cases))
 	}
 	for _, c := range file.Cases {
-		uses(c.Rule)
 		if payloadOf(t, c.Poll) != c.Payload {
 			t.Errorf("%s: payload_text is not the envelope's payload", c.Name)
 		}
@@ -968,8 +1008,9 @@ var withoutVectors = map[string]string{
 }
 
 // Every rule a vector names is a rule of the documents, and every rule of the documents has a
-// vector or a reason why it has none. It runs last: the tests before it say which rules they use.
-func TestZRulesAndVectors(t *testing.T) {
+// vector or a reason why it has none.
+func TestRulesAndVectors(t *testing.T) {
+	rulesUsed := rulesOfVectors(t)
 	defined := map[string]bool{}
 	for _, doc := range []string{"../1-permission-manifest.md", "../2-permission-request.md", "../3-grant-order.md"} {
 		raw, err := os.ReadFile(doc)
@@ -983,8 +1024,8 @@ func TestZRulesAndVectors(t *testing.T) {
 			defined[m[1]] = true
 		}
 	}
-	if len(rulesUsed) < 20 {
-		t.Skip("run with the other tests of the package: they say which rules the vectors use")
+	if len(rulesUsed) < 40 {
+		t.Fatalf("the vectors name %d rules: some are gone", len(rulesUsed))
 	}
 	for rule := range rulesUsed {
 		if strings.Contains(rule, "-") && !defined[rule] {

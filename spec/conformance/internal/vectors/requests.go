@@ -45,6 +45,7 @@ func approvalText(r request) string {
 func requestCases() (any, error) {
 	type valid struct {
 		Name    string  `json:"name"`
+		Rule    string  `json:"rule"`
 		Request request `json:"request"`
 		Text    string  `json:"text"`
 		Digest  string  `json:"digest"`
@@ -80,7 +81,7 @@ func requestCases() (any, error) {
 	} {
 		text := approvalText(c.r)
 		sum := sha256.Sum256([]byte(text))
-		valids = append(valids, valid{c.name, c.r, text, fmt.Sprintf("%x", sum)})
+		valids = append(valids, valid{c.name, "R-14", c.r, text, fmt.Sprintf("%x", sum)})
 	}
 	invalids := []invalid{
 		{"a grantee with a line feed", "R-13", "In the text the digest is taken over, the second line would pass for the plan.",
@@ -136,6 +137,10 @@ type bundleCase struct {
 	Rule      string   `json:"rule"`
 	Why       string   `json:"why"`
 	Manifests []string `json:"manifests"`
+	// Refused marks a file that carries a whole bundle, right by its length and its digest,
+	// which is not used because of what is in it. A reader says so. The other files with no
+	// manifests carry no bundle at all.
+	Refused bool `json:"refused,omitempty"`
 }
 
 func bundleSet() ([]bundleCase, map[string][]byte) {
@@ -147,7 +152,11 @@ func bundleSet() ([]bundleCase, map[string][]byte) {
 	var cases []bundleCase
 	put := func(file, rule, why string, manifests []string, b []byte) {
 		files[file] = b
-		cases = append(cases, bundleCase{file, rule, why, manifests})
+		cases = append(cases, bundleCase{File: file, Rule: rule, Why: why, Manifests: manifests})
+	}
+	refuse := func(file, rule, why string, b []byte) {
+		files[file] = b
+		cases = append(cases, bundleCase{File: file, Rule: rule, Why: why, Manifests: none, Refused: true})
 	}
 	put("plain.bin", "M-20", "A bundle and nothing else.", both, good)
 	// A provider binary: code, the 14 bytes as a constant of the program that wrote the bundle,
@@ -164,21 +173,29 @@ func bundleSet() ([]bundleCase, map[string][]byte) {
 	inside[len(magic)+4+12] ^= 0x40
 	put("changed-payload.bin", "M-20", "One byte of the payload is changed, so the digest does not fit.", none, inside)
 	put("cut-short.bin", "M-20", "The file ends before the digest does.", none, good[:len(good)-7])
-	put("invalid-manifest.bin", "M-20", "The frame is right and one of the two manifests is not valid: its platform is unknown. Nothing of the bundle is used.", none,
+	refuse("invalid-manifest.bin", "M-20", "The frame is right and one of the two manifests is not valid: its platform is unknown. Nothing of the bundle is used.",
 		bundle(topic.text()+"\n"+queue.set("platform", str("mars")).text()+"\n"))
-	put("no-provider-source.bin", "M-21", "A manifest in a bundle names the provider it ships in.", none,
+	refuse("no-provider-source.bin", "M-21", "A manifest in a bundle names the provider it ships in.",
 		bundle(topic.set("provider", `{"name":"example/demo"}`).text()+"\n"))
-	put("member-twice.bin", "M-1", "The manifest holds the member platform twice.", none,
+	refuse("two-providers.bin", "M-21", "One bundle is one provider's. Here the second manifest names another provider.",
+		bundle(topic.text()+"\n"+queue.set("provider", `{"name":"example/other","source":"registry.terraform.io/example/other"}`).text()+"\n"))
+	refuse("member-twice.bin", "M-1", "The manifest holds the member platform twice.",
 		bundle(topic.add("platform", str("aws")).text()+"\n"))
-	put("member-in-capitals.bin", "M-1", "Actions is not actions. A manifest in JSON is read as strictly as one in YAML.", none,
+	refuse("member-in-capitals.bin", "M-1", "Actions is not actions. A manifest in JSON is read as strictly as one in YAML.",
 		bundle(topic.rename("actions", "Actions").text()+"\n"))
+	refuse("null-member.bin", "M-1", "aliases is null. Null is not a value any member takes.",
+		bundle(topic.set("aliases", "null").text()+"\n"))
+	refuse("nested-too-deep.bin", "M-1", "A condition compares with a value of 101 levels of lists: one more than a reader follows. A reader refuses it and is not harmed by it.",
+		bundle(topic.set("actions", `{"read":{"operations":[{"call":"demo.get","permissions":["demo.things.get"],"when":{"attr":"tier","op":"in","value":`+strings.Repeat("[", 95)+`1`+strings.Repeat("]", 95)+`}}]}}`).text()+"\n"))
+	put("call-with-no-known-permissions.bin", "M-10", "An operation whose permissions are not known has no permissions member. The manifest is valid, and has a gap.", []string{"other/demo/topic"},
+		bundle(topic.set("actions", `{"read":{"operations":[{"call":"demo.get","permission_source":"none"}]}}`).add("gaps", `["no permission known for the call demo.get"]`).text()+"\n"))
 	return cases, files
 }
 
 func bundleCases() (any, error) {
 	cases, _ := bundleSet()
 	return map[string]any{
-		"about": "Files as a provider's binary could be, each with the resources of the manifests a reader finds in it by document 1, M-20 and M-21. An empty list: the reader finds no declarations in the file.",
+		"about": "Files as a provider's binary could be, each with the resources of the manifests a reader finds in it by document 1, M-20 and M-21. An empty list: the reader uses no declarations from the file. Where 'refused' is true the file carries a whole bundle that is not used because of what is in it, and a reader says so. Otherwise it carries no bundle.",
 		"cases": cases,
 	}, nil
 }

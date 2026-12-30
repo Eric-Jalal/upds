@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -66,12 +67,25 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 				return err
 			}
 			ms, err := sdk.FindFile(path)
+			if refused := (*sdk.Refused)(nil); errors.As(err, &refused) {
+				// Whoever shipped it meant it to be read. Say why it is not, and go on without it.
+				fmt.Fprintf(os.Stderr, "upds: %s: %v\n", e.Name(), err)
+				return nil
+			}
 			if err != nil {
 				return err
 			}
-			if len(ms) > 0 {
-				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
+			if len(ms) == 0 {
+				return nil
 			}
+			// Which provider a binary is comes from where the tool installed it, not from what
+			// the binary says of itself: a bundle that names another provider would change what
+			// is asked for that provider's resources.
+			if err := sdk.SpeaksFor(ms, sdk.InstalledAs(path)); err != nil {
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: %v\n", e.Name(), err)
+				return nil
+			}
+			fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
 			for _, m := range ms {
 				m.Origin = "provider:" + e.Name()
 			}

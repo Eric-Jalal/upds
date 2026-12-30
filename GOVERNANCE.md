@@ -55,3 +55,6 @@ These are not decided. Views are welcome in issues.
    no grantor for it.
 5. **An approval service's conformance.** Most of what document 2 asks of an approval service is
    about what people are shown and what a service does over time. No vector reaches that yet.
+6. **Its home.** Today this is one repository with one maintainer. The project's site says that the
+   specification moves to a vendor-neutral home once a second implementation exists. Where that
+   would be, and how the move would be made, is not decided.

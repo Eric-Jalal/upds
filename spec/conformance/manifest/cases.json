@@ -14,6 +14,10 @@
    "valid": true
   },
   {
+   "file": "valid/nested-as-deep-as-allowed.yaml",
+   "valid": true
+  },
+  {
    "file": "valid/none-and-no-permissions-member.yaml",
    "valid": true
   },
@@ -288,6 +292,55 @@
    "valid": false,
    "rule": "M-12",
    "why": "a condition with a member the format does not define"
+  },
+  {
+   "file": "invalid/condition-with-a-value-beside-all.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "a value stands beside attr and op, and nowhere else"
+  },
+  {
+   "file": "invalid/condition-with-an-empty-any-beside-not.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "a list that is written and empty is written: two forms at once"
+  },
+  {
+   "file": "invalid/action-without-operations.yaml",
+   "valid": false,
+   "rule": "M-6",
+   "why": "an action lists its operations, also when the list is empty"
+  },
+  {
+   "file": "invalid/gaps-and-no-actions-member.yaml",
+   "valid": false,
+   "rule": "M-2",
+   "why": "actions is required. Where gaps say why there is no action, it is an empty mapping"
+  },
+  {
+   "file": "invalid/empty-update-strategy.yaml",
+   "valid": false,
+   "rule": "M-16",
+   "why": "written and empty: not left out, and none of the three values"
+  },
+  {
+   "file": "invalid/empty-permission-source.yaml",
+   "valid": false,
+   "rule": "M-11",
+   "why": "written and empty: not left out, and none of the values"
+  },
+  {
+   "file": "invalid/empty-last-reviewed.yaml",
+   "valid": false,
+   "rule": "M-7",
+   "why": "written and empty: not left out, and no day"
+  },
+  {
+   "file": "invalid/nested-too-deep.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "101 levels of lists and mappings: one more than a reader follows",
+   "schema": false
   },
   {
    "file": "invalid/unknown-update-strategy.yaml",

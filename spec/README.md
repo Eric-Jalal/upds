@@ -49,8 +49,9 @@ grantor.
 * **Order.** Where a list is sorted, it is sorted by code point.
 * **Strictness.** Every one of these documents is read strictly. A reader MUST refuse a document
   that carries a member this specification does not define for the version the document names, a
-  member under another spelling, a member twice, or null where a value belongs. A document that
-  is only half understood must not be acted on: it is about permissions.
+  member under another spelling, a member twice, null where a value belongs, or more than 100
+  levels of nesting. A document that is only half understood must not be acted on: it is about
+  permissions.
 
 ## Versions
 

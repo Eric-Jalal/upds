@@ -66,7 +66,9 @@ provenance:
   left out or it has a value. The one place where null may stand is inside the value a condition
   compares with, where it is data,
 * a text is written as something else. `upds: 1.1` without quotes is a number to YAML, and the
-  number 1.10 is the number 1.1. Where this format has a text, the manifest has a text.
+  number 1.10 is the number 1.1. Where this format has a text, the manifest has a text,
+* mappings and lists are nested deeper than 100 levels, where the manifest itself is the first.
+  No manifest needs that, and a text of nothing but opening brackets must not harm its reader.
 
 A member's name is exact: `Permissions` is not `permissions`. These points matter because readers
 differ on them when nobody says. One takes the last of two members and another the first. One
@@ -79,7 +81,9 @@ different ages disagree on words such as `no` and `off`.
 ## 1.3 The members
 
 **M-2.** A manifest is a mapping with the members below. A member that is not listed here makes
-the manifest invalid, at every level.
+the manifest invalid, at every level. A member that is not required is left out, or it has a
+value of its kind: an empty text is none of the words that `update_strategy` and
+`permission_source` take, and it is no day.
 
 | Member | Required | Type | Meaning |
 |---|---|---|---|
@@ -90,7 +94,7 @@ the manifest invalid, at every level.
 | `aliases` | no | mapping | for each infrastructure tool, the list of names the tool gives this type |
 | `provider` | yes | mapping | the provider the manifest is about: `name`, which is required and not blank, and optionally `iac`, `source`, `versions` |
 | `lifecycle` | no | mapping | how the type is updated: `update_strategy`, `replace_triggers`, `data_loss_on_replace`, `notes` |
-| `actions` | yes | mapping | for each lifecycle action, its operations |
+| `actions` | yes | mapping | for each lifecycle action, its operations. Empty where `gaps` say why there is no action |
 | `risk` | no | mapping | `sensitive_permissions`, `destructive_actions`, `notes` |
 | `provenance` | yes | mapping | how the manifest was made: `method`, which is required, and optionally `sources`, `generator`, `last_reviewed`, `reviewed_by`, `notes` |
 | `gaps` | no | list of texts | what the manifest knows it does not know |
@@ -105,6 +109,7 @@ and a slash.
 
 **M-6.** `actions` has at least one action, unless `gaps` says why there is none. The actions are
 `create`, `read`, `update`, `delete` and `import`. Any other name makes the manifest invalid.
+Each action has the member `operations`, a list, which may be empty.
 
 **M-7.** `provenance.method` is one of:
 
@@ -117,7 +122,8 @@ and a slash.
 | `hybrid` | by more than one of these |
 
 `provenance.last_reviewed` is a day, written as `2026-12-30`: the day a person or a program last
-held the manifest against what it was made from. A producer SHOULD give it, and SHOULD give
+held the manifest against what it was made from. A producer SHOULD give it, in quotes, because an
+older YAML reads a day without quotes as a date and not as a text. A producer SHOULD also give
 `sources`. A deriver SHOULD show the method with everything it derives, so that a reader can tell
 a claim by the provider's authors from a guess.
 
@@ -194,7 +200,9 @@ judged against one planned change of one resource, before anything is applied.
 
 `attr` is not empty. `eq`, `ne` and `in` need a `value`, and for `in` it is a list. The other
 operators take none: an `exists` with a value is most often an `eq` that was meant, so it is
-invalid and not ignored. The lists of `all` and `any` are not empty.
+invalid and not ignored. A `value` stands beside `attr` and `op` and nowhere else. The lists of
+`all` and `any` are not empty, and a list that is written and empty is still written: `any: []`
+beside `not` is two forms.
 
 **M-13.** What the operators look at:
 
@@ -319,14 +327,22 @@ be published or kept in step beside it.
 A reader finds a bundle by looking for those 14 bytes in the file, without running the file. The
 same bytes also stand in the program that wrote the bundle, so they can occur more than once. The
 reader takes the first place where the length and the digest that follow are right and where
-every manifest is valid by this document. One manifest that is not valid means that this place
-is no bundle: nothing of it is used. A manifest in JSON is read as strictly as one in YAML
-(M-1). A provider in any language can write the same bytes. A reader MAY bound the sizes it is
-willing to read.
+every manifest is valid by this document. One manifest that is not valid means that nothing of
+that bundle is used. A reader SHOULD then say that the file carries a bundle it does not use,
+and why: whoever shipped it meant it to be read. A manifest in JSON is read as strictly as one in
+YAML (M-1). A writer writes an empty list as an empty list, never as null. A provider in any
+language can write the same bytes. A reader MAY bound the sizes it is willing to read.
 
 **M-21.** A manifest that ships in a bundle names the provider it ships in: `provider.source` is
 the address under which the provider is installed, such as
-`registry.terraform.io/hashicorp/google`. A bundle with a manifest that does not is no bundle.
+`registry.terraform.io/hashicorp/google`. All manifests of one bundle name the same provider. A
+bundle with a manifest that names none, or with manifests that name two, is not used.
+
+What a bundle says of its provider is the bundle's own word. A deriver takes the provider a
+bundle belongs to from where it found the bundle, wherever that says it: the directory under
+which the tool installed the provider, or what the deriver's operator configured. A bundle whose
+manifests name another provider than the one it was found as MUST NOT be used. Otherwise a
+provider could ship a bundle in another provider's name.
 
 A manifest inside a provider speaks for that provider's resources and for no other's, whatever
 type names it lists. A deriver that knows which provider a resource belongs to, as it does from
@@ -351,7 +367,8 @@ bundles of the providers the configuration uses.
   manifests from where the pipeline cannot write: from the provider binaries the operator
   installed, never from the repository of the change.
 * **A provider speaks for itself only** (M-21). Without that rule, one provider's bundle could
-  change what is asked for another provider's resources.
+  change what is asked for another provider's resources. And which provider a bundle is, is not
+  taken from the bundle where the place it was found in says it.
 * **A bundle is found in a binary, not run.** A reader MUST NOT execute a provider to learn its
   manifest.
 * **Strict reading** (M-1, M-2). A manifest that is only half understood is refused. A condition

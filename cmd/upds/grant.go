@@ -48,6 +48,9 @@ func (g *grantFlags) permissions(planPath, platform string) ([]string, error) {
 	if len(rep.Missing) > 0 || len(rep.Gaps) > 0 {
 		fmt.Fprintf(os.Stderr, "upds: warning: %d resource(s) without a declaration and %d with an incomplete one: the grant may be too small\n", len(rep.Missing), len(rep.Gaps))
 	}
+	if len(rep.UndeclaredData) > 0 {
+		fmt.Fprintf(os.Stderr, "upds: warning: the apply reads data sources that have no declaration, and nothing is granted for them: %s\n", strings.Join(rep.UndeclaredData, ", "))
+	}
 	set := rep.Permissions(false)[platform]
 	set = append(set, g.extra...)
 	set = dedupe(set)

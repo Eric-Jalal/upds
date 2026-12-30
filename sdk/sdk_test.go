@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -192,6 +193,139 @@ func TestABundledManifestNamesItsProvider(t *testing.T) {
 		}
 		if ms := Find(packLines(t, bad+"\n")); ms != nil {
 			t.Errorf("%s: the bundle was read: %v", name, ms)
+		}
+	}
+}
+
+// What Pack writes, Load and Find read. A manifest with a call whose permissions are not known
+// has no permissions member, and Go writes a list that was never set as null, which no reader
+// takes: Pack wrote bundles its own reader refused.
+func TestPackWritesWhatItsReaderTakes(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(dir+"/widget.yaml", []byte(`upds: "1.1"
+resource: other/demo/widget
+platform: other
+permission_model: other
+aliases: {terraform: [demo_widget]}
+provider: {name: example/demo, source: registry.terraform.io/example/demo}
+actions:
+  create: {operations: []}
+  read:
+    operations:
+      - call: demo.widgets.get
+        permission_source: none
+provenance: {method: vendor-declared}
+gaps: ["no permission known for demo.widgets.get"]
+`), 0o644)
+	os.WriteFile(dir+"/gadget.yaml", []byte(`upds: "1.1"
+resource: other/demo/gadget
+platform: other
+permission_model: other
+aliases: {terraform: [demo_gadget]}
+provider: {name: example/demo, source: registry.terraform.io/example/demo}
+actions: {}
+provenance: {method: vendor-declared}
+gaps: ["entry function not found: create"]
+`), 0o644)
+	b, err := Pack(os.DirFS(dir), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(b); err != nil {
+		t.Fatalf("the bundle Pack wrote is refused by Load: %v", err)
+	}
+	ms, err := FindIn(append([]byte("code "), b...))
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("the bundle Pack wrote, found in a binary: %v, %v", ms, err)
+	}
+	for _, m := range ms {
+		if m.Resource == "other/demo/widget" && (len(m.Operations("read")) != 1 || len(m.Operations("read")[0].Permissions) != 0) {
+			t.Errorf("the call with no known permissions: %+v", m.Operations("read"))
+		}
+	}
+}
+
+// A bundle that is whole and is not used says why. No bundle at all says nothing.
+func TestARefusedBundleSaysWhy(t *testing.T) {
+	const line = `{"upds":"1.1","resource":"other/demo/topic","platform":"other","permission_model":"other","aliases":{"terraform":["updsdemo_topic"]},"provider":{"name":"example/updsdemo","source":"registry.terraform.io/example/updsdemo"},"actions":{"read":{"operations":[{"call":"demo.topics.get","permissions":["demo.topics.get"]}]}},"provenance":{"method":"vendor-declared"}}`
+	other := strings.Replace(strings.Replace(line, "example/updsdemo\"}", "example/other\"}", 1), "other/demo/topic", "other/demo/queue", 1)
+	dir := t.TempDir()
+	for name, tc := range map[string]struct {
+		bytes []byte
+		why   string // "" for a file with no bundle
+	}{
+		"a good bundle after a refused one": {append(packLines(t, strings.Replace(line, `"platform":"other"`, `"platform":"mars"`, 1)+"\n"), packLines(t, line+"\n")...), "found"},
+		"an invalid manifest":               {packLines(t, strings.Replace(line, `"platform":"other"`, `"platform":"mars"`, 1)+"\n"), "platform"},
+		"manifests of two providers":        {packLines(t, line+"\n"+other+"\n"), "more than one provider"},
+		"a null member":                     {packLines(t, strings.Replace(line, `"permissions":["demo.topics.get"]`, `"permissions":null`, 1)+"\n"), "null"},
+		"no manifest at all":                {packLines(t, "\n"), "no manifest"},
+		"no bundle":                         {[]byte("only code, and the words UPDS-BUNDLE/1\nwith nothing behind them"), ""},
+		"a changed digest": {func() []byte {
+			b := packLines(t, line+"\n")
+			b[len(b)-1] ^= 1
+			return b
+		}(), ""},
+	} {
+		ms, err := FindIn(tc.bytes)
+		path := dir + "/" + strings.ReplaceAll(name, " ", "-")
+		os.WriteFile(path, tc.bytes, 0o644)
+		fromFile, fileErr := FindFile(path)
+		switch tc.why {
+		case "found":
+			if err != nil || len(ms) != 1 || fileErr != nil || len(fromFile) != 1 {
+				t.Errorf("%s: %v, %v / %v, %v", name, ms, err, fromFile, fileErr)
+			}
+		case "":
+			if err != nil || ms != nil || fileErr != nil || fromFile != nil {
+				t.Errorf("%s: %v, %v / %v, %v, want nothing and no error", name, ms, err, fromFile, fileErr)
+			}
+		default:
+			var refused *Refused
+			if ms != nil || !errors.As(err, &refused) || !strings.Contains(err.Error(), tc.why) {
+				t.Errorf("%s: %v, %v, want a refusal that says %q", name, ms, err, tc.why)
+			}
+			if fromFile != nil || !errors.As(fileErr, &refused) || !strings.Contains(fileErr.Error(), tc.why) {
+				t.Errorf("%s read as a file: %v, %v, want a refusal that says %q", name, fromFile, fileErr, tc.why)
+			}
+		}
+	}
+}
+
+// Which provider a binary is, is where the tool installed it. What its bundle says is the
+// bundle's own word and is held against that.
+func TestABundleIsHeldToWhereItIsInstalled(t *testing.T) {
+	for path, want := range map[string]string{
+		".terraform/providers/registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google_v6.12.0_x5": "registry.terraform.io/hashicorp/google",
+		"/var/cache/plugins/registry.opentofu.org/example/demo/1.0.0/linux_amd64/terraform-provider-demo":                      "registry.opentofu.org/example/demo",
+		"/x/example.com/acme/thing/0.3.1-beta/windows_amd64/terraform-provider-thing_v0.3.1.exe":                               "example.com/acme/thing",
+		// Not the shape of a plugin directory: nothing is read from it.
+		"bin/terraform-provider-updsdemo":                                                        "",
+		"/opt/providers/terraform-provider-google":                                               "",
+		"registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-aws_v6":   "", // the file is another provider's
+		"registry.terraform.io/hashicorp/google/latest/darwin_arm64/terraform-provider-google":   "", // no version
+		"registry.terraform.io/hashicorp/google/6.12.0/darwinarm64/terraform-provider-google":    "", // no platform
+		"localhost/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google":               "", // no host name
+		"hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google":                         "",
+		"registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/some-other-file":             "",
+		"registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/x/terraform-provider-google": "",
+	} {
+		if got := InstalledAs(path); got != want {
+			t.Errorf("InstalledAs(%q) = %q, want %q", path, got, want)
+		}
+	}
+	ms := Find(bundle(t)) // the demo provider's: registry.terraform.io/example/updsdemo
+	if got := Provider(ms); got != "registry.terraform.io/example/updsdemo" {
+		t.Fatalf("the demo bundle names %q", got)
+	}
+	for known, ok := range map[string]bool{
+		"":                                       true, // nothing is known: the bundle's word is all there is
+		"registry.terraform.io/example/updsdemo": true,
+		"registry.opentofu.org/Example/UPDSdemo": true, // the same provider at the other public registry
+		"registry.terraform.io/hashicorp/google": false,
+		"example.com/example/updsdemo":           false,
+	} {
+		if err := SpeaksFor(ms, known); (err == nil) != ok {
+			t.Errorf("a bundle of example/updsdemo, known as %q: %v", known, err)
 		}
 	}
 }

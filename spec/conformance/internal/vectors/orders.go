@@ -158,6 +158,7 @@ func orderCases() (any, error) {
 	no("O-4", "a name twice inside run", "Also in an object whose names are free.", base.set("run", `{"repository":"acme/infra","repository":"someone/else"}`))
 	no("O-4", "a name in two spellings inside run", "One object holds one name once, in whatever spelling.", base.set("run", `{"repository":"acme/infra","Repository":"someone/else"}`))
 	no("O-4", "null for a member", "null is not a value any member takes. One reader takes it for absent, another refuses it.", base.set("plan_sha256", "null"))
+	no("O-4", "nested deeper than 100 levels", "A reader follows 100 levels of objects and lists and no more, so that a text of nothing but opening brackets cannot harm it.", base.set("run", `{"depth":`+strings.Repeat("[", 100)+strings.Repeat("]", 100)+`}`))
 	no("O-4", "an unknown member inside an approval", "Strict reading holds at every level.", base.set("approvals", `[{"approver":"alex","method":"passkey","at":"`+at(-time.Minute)+`","on_behalf_of":"sam"}]`))
 	put(false, "O-4", "something after the order", "The payload is one JSON object.", now, text+` {"permissions":["iam:CreateUser"]}`, sign(orderType, text+` {"permissions":["iam:CreateUser"]}`, service))
 	put(false, "O-4", "an order inside a list", "The payload is one JSON object.", now, "["+text+"]", sign(orderType, "["+text+"]", service))

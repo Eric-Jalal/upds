@@ -89,6 +89,12 @@ func writeCoverage(b *strings.Builder, doc *Doc) {
 		}
 		b.WriteString(strings.Join(parts, ", ") + ". With `--fail-closed` the pipeline stops here.\n\n")
 	}
+	if len(doc.UndeclaredData) > 0 {
+		// Not a hole in the report as a missing resource is: nothing is asked for them. Said so
+		// that a refused read during the apply can be traced to here.
+		fmt.Fprintf(b, "> [!NOTE]\n> **%d data source type%s the apply reads ha%s no permission declaration**, and nothing is asked for %s: `%s`. If one of them makes a call, the apply is refused that call.\n\n",
+			len(doc.UndeclaredData), plural(len(doc.UndeclaredData)), hasHave(len(doc.UndeclaredData)), itThem(len(doc.UndeclaredData)), strings.Join(doc.UndeclaredData, "`, `"))
+	}
 	if len(doc.Incomplete) > 0 {
 		fmt.Fprintf(b, "<details><summary>%d resource%s with partly unknown behaviour</summary>\n\n", len(doc.Incomplete), plural(len(doc.Incomplete)))
 		for _, g := range doc.Incomplete {
@@ -276,6 +282,13 @@ func hasHave(n int) string {
 		return "s"
 	}
 	return "ve"
+}
+
+func itThem(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
 }
 
 func verbS(n int) string {

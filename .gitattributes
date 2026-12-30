@@ -1,0 +1,4 @@
+# The conformance vectors are compared byte for byte, and the signed ones are signed bytes.
+# Line ends are kept as they are on every system.
+spec/conformance/** text eol=lf
+spec/conformance/**/*.bin binary

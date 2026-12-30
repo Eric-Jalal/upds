@@ -87,3 +87,32 @@ func TestJSONRefuses(t *testing.T) {
 		}
 	}
 }
+
+// A text of nothing but opening brackets must not take the process down with it. The walk goes
+// one call deeper with every level, so it stops at a depth no real document reaches.
+func TestJSONStopsAtADepth(t *testing.T) {
+	deep := func(n int) string {
+		return `{"id":"a","free":` + strings.Repeat("[", n) + strings.Repeat("]", n) + `}`
+	}
+	var d doc
+	// The outer object is the first level, so n lists inside it end at level n+1.
+	if err := JSON([]byte(deep(MaxDepth-1)), &d); err != nil {
+		t.Errorf("a value at the deepest level allowed: %v", err)
+	}
+	for _, n := range []int{MaxDepth, 10 * MaxDepth, 4 << 20} {
+		err := JSON([]byte(deep(n)), &d)
+		if err == nil || !strings.Contains(err.Error(), "nested deeper") {
+			t.Errorf("%d levels: %v", n, err)
+		}
+	}
+	// Also where the type says nothing of lists, and where the text never closes.
+	for name, text := range map[string]string{
+		"lists where a text belongs": `{"id":` + strings.Repeat("[", 1<<20),
+		"objects in objects":         strings.Repeat(`{"one":`, 1<<16),
+		"lists that never close":     strings.Repeat("[", 4<<20),
+	} {
+		if err := JSON([]byte(text), &d); err == nil || !strings.Contains(err.Error(), "nested deeper") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

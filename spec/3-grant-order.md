@@ -66,6 +66,8 @@ refuse a payload that has:
 * the same name twice in one object, in any spelling. This holds also in an object whose names
   are free, as in `run`,
 * null where a value belongs. Null is not a value any member takes,
+* objects and lists nested deeper than 100 levels, where the payload itself is the first. A
+  reader must not be harmed by a text of nothing but opening brackets,
 * anything after the object.
 
 Two readers of the same signed bytes must not read two different documents. The envelope

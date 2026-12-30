@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Eric-Jalal/upds/internal/broker"
 	"github.com/Eric-Jalal/upds/internal/grant"
+	"github.com/Eric-Jalal/upds/sdk"
 )
 
 // The values of repeat_within the report is asked for are times a target may set.
@@ -114,3 +116,60 @@ targets:
     claims:
       repository: acme/infra
 `
+
+// The approval service is told where provider declarations are. Which provider a file belongs
+// to is the operator's to say, or the path's where it is a plugin directory. The file's own
+// word is taken only when there is nothing else, and the log says so.
+func TestDeclaredHoldsABundleToItsProvider(t *testing.T) {
+	root := t.TempDir()
+	bundle, err := sdk.Pack(os.DirFS(filepath.Join("..", "..", "sdk", "testdata")), "upds") // registry.terraform.io/example/updsdemo
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := filepath.Join(root, "terraform-provider-updsdemo")
+	laidOut := filepath.Join(root, "registry.terraform.io", "attacker", "evil", "1.0.0", "linux_amd64", "terraform-provider-evil")
+	own := filepath.Join(root, "manifests")
+	for _, dir := range []string{filepath.Dir(laidOut), own} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{flat, laidOut} {
+		if err := os.WriteFile(file, append([]byte("code "), bundle...), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noBundle := filepath.Join(root, "terraform-provider-plain")
+	os.WriteFile(noBundle, []byte("only code"), 0o755)
+
+	for name, tc := range map[string]struct {
+		d              broker.Declaration
+		refused, warns string
+		shipped, dirs  int
+	}{
+		"a file with its provider":             {broker.Declaration{Path: flat, Provider: "registry.terraform.io/example/updsdemo"}, "", "", 1, 0},
+		"the provider at the other registry":   {broker.Declaration{Path: flat, Provider: "registry.opentofu.org/example/updsdemo"}, "", "", 1, 0},
+		"a file that says it is another's":     {broker.Declaration{Path: flat, Provider: "registry.terraform.io/hashicorp/google"}, "its manifests say they ship in registry.terraform.io/example/updsdemo", "", 0, 0},
+		"a file with nothing said":             {broker.Declaration{Path: flat}, "", "declarations.unpinned", 1, 0},
+		"a plugin directory that says another": {broker.Declaration{Path: laidOut}, "it is the provider registry.terraform.io/attacker/evil", "", 0, 0},
+		"a directory of manifests":             {broker.Declaration{Path: own}, "", "", 0, 1},
+		"a directory with a provider":          {broker.Declaration{Path: own, Provider: "registry.terraform.io/example/updsdemo"}, "belong to no provider", "", 0, 0},
+		"a file with no bundle":                {broker.Declaration{Path: noBundle}, "carries no UPDS bundle", "", 0, 0},
+		"a file that is not there":             {broker.Declaration{Path: filepath.Join(root, "missing")}, "no such file", "", 0, 0},
+	} {
+		var log bytes.Buffer
+		opts, err := declared([]broker.Declaration{tc.d}, slog.New(slog.NewTextHandler(&log, nil)))
+		switch {
+		case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+			t.Errorf("%s: %v, want an error that says %q", name, err, tc.refused)
+		case tc.refused == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		}
+		if len(opts.Vendor) != tc.shipped || len(opts.UserDirs) != tc.dirs {
+			t.Errorf("%s: %d shipped manifests and %d directories, want %d and %d", name, len(opts.Vendor), len(opts.UserDirs), tc.shipped, tc.dirs)
+		}
+		if (tc.warns != "") != strings.Contains(log.String(), "declarations.unpinned") {
+			t.Errorf("%s: the log:\n%s", name, log.String())
+		}
+	}
+}

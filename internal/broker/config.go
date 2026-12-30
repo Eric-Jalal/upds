@@ -36,6 +36,53 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// Declaration is one source of declarations beyond the built-in catalog. In the configuration
+// it is a path, or a path with the provider it belongs to:
+//
+//	declarations:
+//	  - /etc/upds/manifests
+//	  - {path: /opt/providers/terraform-provider-google, provider: registry.terraform.io/hashicorp/google}
+type Declaration struct {
+	// Path is a directory of manifests, a bundle, or a provider binary that carries one.
+	Path string `yaml:"path"`
+	// Provider is the address of the provider a bundle or a binary belongs to. A bundle says
+	// itself which provider it ships in, and that is its own word. With Provider set, a bundle
+	// that names another provider is refused. Without it, the address is read from the path
+	// where the path has the shape of a plugin directory, and otherwise the bundle's word is
+	// taken, which the broker says in its log.
+	Provider string `yaml:"provider"`
+}
+
+// UnmarshalYAML reads a declaration: a path, or a mapping of path and provider.
+func (d *Declaration) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		return n.Decode(&d.Path)
+	}
+	var p Declaration
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("declarations: line %d: a path, or path and provider", n.Line)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		switch key, value := n.Content[i].Value, n.Content[i+1]; key {
+		case "path":
+			if err := value.Decode(&p.Path); err != nil {
+				return err
+			}
+		case "provider":
+			if err := value.Decode(&p.Provider); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("declarations: line %d: %q is neither path nor provider", n.Line, key)
+		}
+	}
+	if p.Path == "" {
+		return fmt.Errorf("declarations: line %d: no path", n.Line)
+	}
+	*d = p
+	return nil
+}
+
 // Config is the broker's configuration file: what is set once at deployment. Who may approve
 // and what may be granted is the Policy, written here as well (policy: file, the default; a
 // change needs a restart) or kept in the store (policy: store), where it changes while the broker
@@ -53,7 +100,7 @@ type Config struct {
 	// Declarations beyond the built-in catalog: directories of UPDS manifests, provider bundles
 	// or provider binaries that carry their own declarations. The broker derives permissions
 	// itself and never takes them from the pipeline.
-	Declarations []string `yaml:"declarations"`
+	Declarations []Declaration `yaml:"declarations"`
 	// GitHub is a GitHub App for approvers from GitHub teams and the sign-in with GitHub.
 	GitHub *GitHubConfig `yaml:"github"`
 	// PolicyIn is "file" (default: approvers and targets below) or "store".

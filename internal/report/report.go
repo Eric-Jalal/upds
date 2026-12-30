@@ -35,6 +35,9 @@ type Doc struct {
 	Missing     []derive.Missing `json:"missing_manifests,omitempty"`
 	Incomplete  []derive.Gap     `json:"incomplete_manifests,omitempty"`
 	Replaced    []string         `json:"replacements,omitempty"`
+	// UndeclaredData are the types of data sources the apply reads that have no declaration.
+	// Nothing is derived for them: if one makes a call, the apply is refused that call.
+	UndeclaredData []string `json:"data_sources_without_declaration,omitempty"`
 }
 
 // Summary counts what a reviewer needs at a glance.
@@ -64,6 +67,8 @@ func Build(rep *derive.Report, meta Meta, base Baseline) *Doc {
 		Missing:     rep.Missing,
 		Incomplete:  rep.Gaps,
 		Replaced:    rep.Replaced,
+
+		UndeclaredData: rep.UndeclaredData,
 	}
 	s := Summary{Changes: rep.Counts(), Missing: len(rep.Missing), Incomplete: len(rep.Gaps), Operations: len(rep.Records)}
 	for _, u := range usages {

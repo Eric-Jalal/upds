@@ -36,7 +36,9 @@ and a second document.
 ### bundle/
 
 `cases.json` names each `.bin` file with the resources of the manifests a reader finds in it. An
-empty list means that the reader finds no declarations there.
+empty list means that the reader uses no declarations from the file. Where `refused` is true, the
+file carries a bundle that is whole by its length and its digest and is not used because of what
+is in it, and a reader says so. Otherwise the file carries no bundle at all.
 
 ### derive/
 
@@ -116,7 +118,8 @@ to what it does over days. These rules have no vector in this draft:
 | O-21, O-22 | the ceiling above both, and what a grantor is able to do, are set on the platform by people |
 
 Also not in the vectors: that an approval service answers each poll's nonce once (O-19), which
-needs two requests to one service.
+needs two requests to one service, and that a bundle is held to the provider it was found as
+(M-21), which needs an installed provider.
 
 The test of the reference fails when a rule of the documents has neither a vector nor a line in
 this table, and when a vector names a rule the documents do not have.

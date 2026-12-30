@@ -149,3 +149,39 @@ actions:
 		t.Errorf("the people who approve are not shown the mark: %+v", r.Usages)
 	}
 }
+
+// A declaration in the configuration is a path, or a path with the provider it belongs to.
+func TestDeclarationsInTheConfiguration(t *testing.T) {
+	parse := func(declarations string) (*Config, error) {
+		return ParseConfig([]byte(strings.ReplaceAll(testConfig, "ISSUER", "https://issuer.example") + "declarations:\n" + declarations))
+	}
+	cfg, err := parse(`  - /etc/upds/manifests
+  - {path: /opt/providers/terraform-provider-google, provider: registry.terraform.io/hashicorp/google}
+  - path: /opt/providers/demo.bundle
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Declaration{
+		{Path: "/etc/upds/manifests"},
+		{Path: "/opt/providers/terraform-provider-google", Provider: "registry.terraform.io/hashicorp/google"},
+		{Path: "/opt/providers/demo.bundle"},
+	}
+	if len(cfg.Declarations) != len(want) {
+		t.Fatalf("declarations: %+v", cfg.Declarations)
+	}
+	for i, d := range cfg.Declarations {
+		if d != want[i] {
+			t.Errorf("declaration %d: %+v, want %+v", i+1, d, want[i])
+		}
+	}
+	for name, text := range map[string]string{
+		"a provider and no path": "  - {provider: registry.terraform.io/hashicorp/google}\n",
+		"a member it has not":    "  - {path: /x, trust: always}\n",
+		"a list":                 "  - [/x, /y]\n",
+	} {
+		if _, err := parse(text); err == nil || !strings.Contains(err.Error(), "declarations") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

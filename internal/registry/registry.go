@@ -441,10 +441,3 @@ func FromManifests(ms []*manifest.Manifest) *Registry {
 	r.plain = r.byType // one provider's declarations, read by that provider
 	return r
 }
-
-// AddManifests refines the registry with more manifests, such as those a provider ships.
-func (r *Registry) AddManifests(ms []*manifest.Manifest) {
-	for _, m := range ms {
-		r.add(m)
-	}
-}
