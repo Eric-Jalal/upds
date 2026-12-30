@@ -138,9 +138,13 @@ outcome the rules ask for.</p>
   <dt>Tested by breaking it</dt>
   <dd>{{n "spec_faults"}} deliberate faults were put into the reference implementation, one at a time.
   The cases notice {{n "spec_faults_by_cases"}} of them. {{n "spec_faults_by_tests"}} more are noticed
-  only by tests of the reference itself: they are about an approval service's rules, about where a
-  provider is installed, or about what a message says. {{n "spec_faults_unseen"}} changes nothing a
-  test can see, because a second check refuses the same input.</dd>
+  only by tests of the reference itself. Most of those are about what a case, being a plain file,
+  cannot show: where a provider is installed on a disk and how its directory is walked, an approval
+  service's own rules and settings, what the reference writes, and the wording of a refusal. A few
+  are about what a grantor does with several orders in a row, where a scene of the cases would be
+  the better witness.
+  {{n "spec_faults_unseen"}} change nothing a test can see, because a second check refuses the same
+  input.</dd>
 </dl>
 
 <h2>What no case reaches</h2>
