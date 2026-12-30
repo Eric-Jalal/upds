@@ -1554,7 +1554,11 @@ func TestGateEventIsWrittenDownWhileAnAnswerIsOnItsWay(t *testing.T) {
 	})
 	done := make(chan *Request, 1)
 	go func() { done <- f.approve(r) }()
-	<-inFlight
+	select {
+	case <-inFlight:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the approval was not told to GitHub")
+	}
 
 	// GitHub asks anew while the approval is on its way to it.
 	short, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
@@ -2404,6 +2408,18 @@ func TestSweepIfDueSweepsOnce(t *testing.T) {
 	}
 	if did != 1 || store.listed("open/")-before != 1 {
 		t.Fatalf("%d of 64 callers swept, and the store was listed %d times", did, store.listed("open/")-before)
+	}
+	// A sweep the service made by its own clock counts too: a call from outside a moment
+	// later finds nothing due.
+	f.later(time.Minute)
+	f.sweep()
+	f.later(10 * time.Second)
+	if did, err := f.svc.SweepIfDue(context.Background(), 30*time.Second); err != nil || did {
+		t.Fatalf("a call from outside ten seconds after the service's own sweep: swept %v, %v", did, err)
+	}
+	f.later(21 * time.Second)
+	if did, err := f.svc.SweepIfDue(context.Background(), 30*time.Second); err != nil || !did {
+		t.Fatalf("a call from outside half a minute after the service's own sweep: swept %v, %v", did, err)
 	}
 }
 
