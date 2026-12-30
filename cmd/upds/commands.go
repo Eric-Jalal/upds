@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Eric-Jalal/upds/internal/derive"
 	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/plan"
+	"github.com/Eric-Jalal/upds/internal/plugindir"
 	"github.com/Eric-Jalal/upds/internal/policy"
 	"github.com/Eric-Jalal/upds/internal/registry"
 	"github.com/Eric-Jalal/upds/internal/report"
@@ -132,21 +134,28 @@ var providerEntries = 200000
 //
 //	<dir>/<host>/<namespace>/<name>/<version>/<os>_<arch>  ->  the same place in the cache
 //
-// So a link at that place is followed, and no other link to a directory is: the walk goes
-// through one link at most, and stays inside dir everywhere else, as it did before links were
-// followed at all. A link to a single file named terraform-provider-* is followed wherever it
-// stands. The path that is returned is the one under dir, the place the tool installed the
+// People who keep a mirror link the directories above it too. So a link to a directory is
+// followed where one of these five directories stands, counted from dir, and nowhere else: not
+// inside a provider's package, and not in a directory tree that is no plugin directory. dir
+// itself may be a link. A link to a single file named terraform-provider-* is followed wherever
+// it stands. The path that is returned is the one under dir, the place the tool installed the
 // provider at, and not where a link leads.
 //
-// What dir itself holds is walked whole, however large it is. What lies behind links is
-// counted, and past providerEntries the walk ends with an error: half a walk would give a
-// result that depends on where it stopped.
+// Each link that is followed stands one place further down than the one before, so the walk
+// goes through five links at most and cannot go in a circle. What dir itself holds is walked
+// whole, however large it is. What lies behind links is counted, and past providerEntries the
+// walk ends with an error: half a walk would give a result that depends on where it stopped.
 //
-// Nothing is passed over without a word. A link that leads nowhere, and a link to a directory
-// that stands above a platform directory and is not followed, are told to note. A directory
-// that cannot be read is an error, wherever it lies: passing it over would leave a provider's
-// declarations out.
+// At a place where a provider is installed, nothing is passed over without a word: a link that
+// leads nowhere there is told to note, and so is a platform directory that is a link and does
+// not stand at its place because dir is not the plugin directory. A directory that cannot be
+// read is an error, wherever it lies: passing it over would leave a provider's declarations
+// out.
 func providerBinaries(dir string, note func(string)) ([]string, error) {
+	named, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
 	if st, err := os.Stat(dir); err != nil {
 		return nil, err
 	} else if !st.IsDir() {
@@ -154,8 +163,8 @@ func providerBinaries(dir string, note func(string)) ([]string, error) {
 	}
 	var out []string
 	behindLinks := 0
-	// places are the names of the directories from dir down to path. via is the link the walk
-	// went through to get here, or empty.
+	// places are the names of the directories from dir down to path. via is the last link the
+	// walk went through to get here, or empty.
 	var walk func(path string, places []string, via string) error
 	walk = func(path string, places []string, via string) error {
 		list, err := os.ReadDir(path)
@@ -181,35 +190,30 @@ func providerBinaries(dir string, note func(string)) ([]string, error) {
 					out = append(out, full)
 				}
 			default:
-				// A link, of whatever kind the system has. It matters in two places: where a
-				// provider's platform directory stands, or one of the four above it, and where
-				// its name is a provider binary's.
-				above := via == "" && len(here) <= 5 && sdk.PlaceInPackage(here)
-				platform := above && len(here) == 5
-				// The same five names further down: a directory was named that lies above the
-				// plugin directory.
-				misplaced := via == "" && len(here) > 5 && sdk.PlaceInPackage(here[len(here)-5:])
-				if !binary && !above && !misplaced {
+				// A link, of whatever kind the system has. It matters where one of the five
+				// directories of a provider's place stands, where it looks like a platform
+				// directory that is not at its place, and where its name is a provider binary's.
+				place := plugindir.Fits(here)
+				stray := !place && len(here) >= 2 && plugindir.Version(here[len(here)-2]) && plugindir.Platform(here[len(here)-1])
+				if !binary && !place && !stray {
 					continue
 				}
 				info, err := os.Stat(full) // through the link, to what it leads to
 				switch {
-				case errors.Is(err, fs.ErrNotExist):
-					if binary || platform {
+				case leadsNowhere(err):
+					if binary || place {
 						note(full + " is a link that leads nowhere, so what is installed there cannot be read. It is passed over")
 					}
 				case err != nil:
-					if binary || platform {
+					if binary || place {
 						return err
 					}
-				case info.IsDir() && platform:
+				case info.IsDir() && place:
 					if err := walk(full, here, full); err != nil {
 						return err
 					}
-				case info.IsDir() && above:
-					note(full + " is a link to a directory and is not followed: a link is followed only where Terraform and OpenTofu make one, at a provider's platform directory. Name the directory it leads to with --providers")
-				case info.IsDir() && misplaced:
-					note(full + " looks like a provider's platform directory, and it does not lie five directories below " + dir + ". It is not followed. Name the plugin directory itself with --providers (such as .terraform/providers)")
+				case info.IsDir() && stray:
+					note(full + " looks like a provider's platform directory, and it does not stand at its place below " + dir + ". It is not followed. Name the plugin directory itself with --providers (such as .terraform/providers)")
 				case info.Mode().IsRegular() && binary:
 					out = append(out, full)
 				}
@@ -217,10 +221,21 @@ func providerBinaries(dir string, note func(string)) ([]string, error) {
 		}
 		return nil
 	}
-	if err := walk(dir, nil, ""); err != nil {
+	via := ""
+	if !named.IsDir() {
+		via = dir // the directory that was named is a link itself: what it leads to is counted
+	}
+	if err := walk(dir, nil, via); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// leadsNowhere reports whether a link could not be followed because there is nothing where it
+// points: the target is gone, a directory on the way to it is a file now, or the link leads to
+// itself.
+func leadsNowhere(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
 }
 
 // derive reads the plan and derives the report.

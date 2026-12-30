@@ -309,79 +309,80 @@ provenance: {method: vendor-declared}
 
 // Terraform and OpenTofu link a provider from a plugin cache into the working directory where
 // they can: the provider's platform directory is then a link. A walk that does not follow links
-// finds no provider there, and so none of the declarations providers ship. That link is
-// followed, and the provider is still the one the path under the working directory names.
+// finds no provider there, and so none of the declarations providers ship. A link is followed
+// where a directory of a provider's place stands, and the provider is still the one the path
+// under the working directory names.
 func TestProviderBinariesAreFoundThroughLinks(t *testing.T) {
 	root := t.TempDir()
 	cache := filepath.Join(root, "cache", "registry.terraform.io", "example", "updsdemo", "0.1.0", "linux_amd64")
+	mirror := filepath.Join(root, "mirror", "thing", "2.0.0", "linux_amd64")
 	work := filepath.Join(root, "work", ".terraform", "providers")
 	version := filepath.Join(work, "registry.terraform.io", "example", "updsdemo", "0.1.0")
-	for _, dir := range []string{cache, version} {
+	other := filepath.Join(work, "registry.terraform.io", "example", "linked", "1.0.0", "linux_amd64")
+	for _, dir := range []string{cache, mirror, version, other} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	bundle := demoBundle(t)
 	binary := filepath.Join(cache, "terraform-provider-updsdemo_v0.1.0")
-	write(t, binary, append([]byte("\x7fELF code "), bundle...))
+	write(t, binary, append([]byte("\x7fELF code "), demoBundle(t)...))
+	write(t, filepath.Join(mirror, "terraform-provider-thing_v2.0.0"), []byte("code"))
+	write(t, filepath.Join(other, "LICENSE"), []byte("text"))
 	// The platform directory is a link into the cache, as the tools make it.
 	if err := os.Symlink(cache, filepath.Join(version, "linux_amd64")); err != nil {
 		t.Skipf("this system does not let the test make a symbolic link: %v", err)
 	}
-	// Also in the tree: a link to a directory that stands above a platform directory, a link
-	// to nowhere there, a link to a single file in another provider's place, and a file that is
-	// no provider.
-	other := filepath.Join(work, "registry.terraform.io", "example", "linked", "1.0.0", "linux_amd64")
-	if err := os.MkdirAll(other, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	up := filepath.Join(work, "registry.terraform.io", "up")
+	// Also in the tree: a namespace that is a link into a mirror, as people who keep one make
+	// it, a namespace that is a link to nowhere, and a link to a single file in another
+	// provider's place.
+	nowhere := filepath.Join(work, "registry.terraform.io", "nowhere")
 	for link, to := range map[string]string{
-		up: work,
-		filepath.Join(work, "registry.terraform.io", "nowhere"):  filepath.Join(root, "gone"),
+		filepath.Join(work, "registry.terraform.io", "mirrored"): filepath.Join(root, "mirror"),
+		nowhere: filepath.Join(root, "gone"),
 		filepath.Join(other, "terraform-provider-linked_v1.0.0"): binary,
 	} {
 		if err := os.Symlink(to, link); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write(t, filepath.Join(other, "LICENSE"), []byte("text"))
 
 	var notes []string
-	note := func(what string) { notes = append(notes, what) }
-	got, err := providerBinaries(work, note)
+	got, err := providerBinaries(work, func(what string) { notes = append(notes, what) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		filepath.Join(other, "terraform-provider-linked_v1.0.0"),
 		filepath.Join(version, "linux_amd64", "terraform-provider-updsdemo_v0.1.0"),
+		filepath.Join(work, "registry.terraform.io", "mirrored", "thing", "2.0.0", "linux_amd64", "terraform-provider-thing_v2.0.0"),
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("the provider binaries:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	// The link above a platform directory is not followed, and the walk says so. The link to
-	// nowhere beside it stands for nothing the tools install, and is passed over as before.
-	if len(notes) != 1 || !strings.Contains(notes[0], up) || !strings.Contains(notes[0], "is not followed") {
+	if len(notes) != 1 || !strings.Contains(notes[0], nowhere) || !strings.Contains(notes[0], "leads nowhere") {
 		t.Errorf("what the walk said: %q", notes)
 	}
 	// The path is the one under the working directory, so the provider is the one installed
 	// there: the demo provider's own bundle is used, and the same bundle linked into another
 	// provider's place is not.
-	if a := sdk.InstalledAs(got[1]); a != "registry.terraform.io/example/updsdemo" {
+	if a := sdk.InstalledUnder(work, got[1]); a != "registry.terraform.io/example/updsdemo" {
 		t.Errorf("the linked provider is installed as %q", a)
+	}
+	if a := sdk.InstalledUnder(work, got[2]); a != "registry.terraform.io/mirrored/thing" {
+		t.Errorf("the provider behind the linked namespace is installed as %q", a)
 	}
 	ms, said, err := vendorOf(t, &common{tool: "terraform", providers: listFlag{work}})
 	if err != nil || len(ms) != 1 || ms[0].Provider.Source != "registry.terraform.io/example/updsdemo" {
 		t.Errorf("the declarations found through the link: %v, %v", ms, err)
 	}
-	if !strings.Contains(said, "terraform-provider-linked_v1.0.0: its declarations are not used") || !strings.Contains(said, "is not followed") {
-		t.Errorf("a bundle linked into another provider's place, and the link that is not followed:\n%s", said)
+	if !strings.Contains(said, "terraform-provider-linked_v1.0.0: its declarations are not used") || !strings.Contains(said, "leads nowhere") {
+		t.Errorf("a bundle linked into another provider's place, and the link to nowhere:\n%s", said)
 	}
 }
 
 // A cache that was cleaned leaves links that lead nowhere. Such a link is passed over, and the
-// walk says so: the provider that was installed there cannot be read.
+// walk says so: the provider that was installed there cannot be read. The same holds for a link
+// that leads to itself, and for one whose way leads through a file.
 func TestALinkThatLeadsNowhereIsToldAndPassedOver(t *testing.T) {
 	root := t.TempDir()
 	version := filepath.Join(root, "registry.terraform.io", "example", "gone", "1.0.0")
@@ -392,21 +393,35 @@ func TestALinkThatLeadsNowhereIsToldAndPassedOver(t *testing.T) {
 		}
 	}
 	write(t, filepath.Join(kept, "terraform-provider-kept_v1.0.0"), []byte("code"))
+	write(t, filepath.Join(root, "a-file"), []byte("text"))
 	platform := filepath.Join(version, "linux_amd64")
 	file := filepath.Join(kept, "terraform-provider-other_v1.0.0")
+	loop := filepath.Join(root, "registry.terraform.io", "example", "loop")
+	through := filepath.Join(root, "registry.terraform.io", "example", "through")
 	if err := os.Symlink(filepath.Join(root, "no", "cache"), platform); err != nil {
 		t.Skipf("this system does not let the test make a symbolic link: %v", err)
 	}
-	if err := os.Symlink(filepath.Join(root, "no", "file"), file); err != nil {
-		t.Fatal(err)
+	for link, to := range map[string]string{
+		file:    filepath.Join(root, "no", "file"),
+		loop:    "loop",
+		through: filepath.Join(root, "a-file", "below"),
+	} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var notes []string
 	got, err := providerBinaries(root, func(what string) { notes = append(notes, what) })
 	if err != nil || len(got) != 1 || filepath.Base(got[0]) != "terraform-provider-kept_v1.0.0" {
-		t.Errorf("beside two links that lead nowhere: %v, %v", got, err)
+		t.Errorf("beside four links that lead nowhere: %v, %v", got, err)
 	}
-	if len(notes) != 2 || !strings.Contains(notes[0], platform) || !strings.Contains(notes[1], file) || !strings.Contains(notes[0], "leads nowhere") {
+	if len(notes) != 4 || !strings.Contains(notes[0], platform) || !strings.Contains(notes[1], file) || !strings.Contains(notes[2], loop) || !strings.Contains(notes[3], through) {
 		t.Errorf("what the walk said: %q", notes)
+	}
+	for _, said := range notes {
+		if !strings.Contains(said, "leads nowhere") {
+			t.Errorf("the walk said %q", said)
+		}
 	}
 }
 
@@ -449,8 +464,42 @@ func TestOnlyWhatLiesBehindLinksIsCounted(t *testing.T) {
 	if _, err := providerBinaries(filepath.Join(root, "plugins"), note); err == nil || !strings.Contains(err.Error(), "no plugin directory") || !strings.Contains(err.Error(), platform) {
 		t.Errorf("a walk through a link that leads to too much: %v", err)
 	}
+	// The directory that was named is a link itself: what it leads to is counted as well.
+	named := filepath.Join(root, "named")
+	if err := os.Symlink(big, named); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := providerBinaries(named, note); err == nil || !strings.Contains(err.Error(), "no plugin directory") {
+		t.Errorf("a named directory that is a link to too much: %v", err)
+	}
 	if len(notes) != 0 {
 		t.Errorf("the walk said: %q", notes)
+	}
+}
+
+// The directory that is named may be a link, and the platform directories in it may be links
+// as well: both are followed.
+func TestTheNamedDirectoryMayBeALink(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache", "linux_amd64")
+	version := filepath.Join(root, "real", "registry.terraform.io", "example", "x", "1.0.0")
+	for _, dir := range []string{cache, version} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(cache, "terraform-provider-x_v1.0.0"), []byte("code"))
+	if err := os.Symlink(cache, filepath.Join(version, "linux_amd64")); err != nil {
+		t.Skipf("this system does not let the test make a symbolic link: %v", err)
+	}
+	named := filepath.Join(root, "named")
+	if err := os.Symlink(filepath.Join(root, "real"), named); err != nil {
+		t.Fatal(err)
+	}
+	got, err := providerBinaries(named, func(string) {})
+	want := filepath.Join(named, "registry.terraform.io", "example", "x", "1.0.0", "linux_amd64", "terraform-provider-x_v1.0.0")
+	if err != nil || len(got) != 1 || got[0] != want {
+		t.Errorf("through a named directory that is a link: %v, %v", got, err)
 	}
 }
 
@@ -491,13 +540,17 @@ func TestAProviderBehindALinkIsStillFoundInItsOwnPlace(t *testing.T) {
 	}
 }
 
-// A link inside a provider's package is not followed: a package cannot lead the walk out of the
-// plugin directory.
-func TestALinkInsideAPackageIsNotFollowed(t *testing.T) {
+// A link is followed where a directory of a provider's place stands and nowhere else. A link
+// inside a provider's package is not: a package cannot lead the walk out of the plugin
+// directory. And the links of a directory tree that is no plugin directory are not, without a
+// word, as before links were followed at all.
+func TestALinkOutsideAProvidersPlaceIsNotFollowed(t *testing.T) {
 	root := t.TempDir()
 	pkg := filepath.Join(root, "plugins", "registry.terraform.io", "attacker", "evil", "1.0.0", "linux_amd64")
 	elsewhere := filepath.Join(root, "elsewhere")
-	for _, dir := range []string{pkg, elsewhere} {
+	lib := filepath.Join(root, "plugins", ".venv", "lib")
+	modules := filepath.Join(root, "plugins", "node_modules")
+	for _, dir := range []string{pkg, elsewhere, lib, modules} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -506,10 +559,39 @@ func TestALinkInsideAPackageIsNotFollowed(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(pkg, "d")); err != nil {
 		t.Skipf("this system does not let the test make a symbolic link: %v", err)
 	}
+	for link, to := range map[string]string{
+		filepath.Join(root, "plugins", ".venv", "lib64"): elsewhere, // a name that begins with a dot is no host
+		filepath.Join(modules, "pkg"):                    elsewhere, // and one without a dot is none
+	} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var notes []string
 	got, err := providerBinaries(filepath.Join(root, "plugins"), func(what string) { notes = append(notes, what) })
 	if err != nil || len(got) != 0 || len(notes) != 0 {
-		t.Errorf("a link inside a package: %v, %v, %q", got, err, notes)
+		t.Errorf("links that stand at no place of a provider: %v, %v, %q", got, err, notes)
+	}
+}
+
+// A link that leads back up the tree is followed once, one place further down, and what it
+// shows stands at no provider's place. The walk ends.
+func TestALinkThatLeadsBackUpEndsTheWalk(t *testing.T) {
+	root := t.TempDir()
+	platform := filepath.Join(root, "registry.terraform.io", "example", "x", "1.0.0", "linux_amd64")
+	if err := os.MkdirAll(platform, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(platform, "terraform-provider-x_v1.0.0"), []byte("code"))
+	if err := os.Symlink(root, filepath.Join(root, "registry.terraform.io", "up")); err != nil {
+		t.Skipf("this system does not let the test make a symbolic link: %v", err)
+	}
+	got, err := providerBinaries(root, func(string) {})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("a walk with a link that leads back up: %v, %v", got, err)
+	}
+	if a, b := sdk.InstalledUnder(root, got[0]), sdk.InstalledUnder(root, got[1]); a != "registry.terraform.io/example/x" || b != "" {
+		t.Errorf("the provider in its place is installed as %q, and what the link shows as %q", a, b)
 	}
 }
 
@@ -563,11 +645,11 @@ func TestAProvidersDirectoryThatIsNotThereIsAnError(t *testing.T) {
 	}
 }
 
-// A directory named far above the plugin directory: the binaries are found, none is used, and
-// the tool says which directory to name. Where the platform directory is a link there, it is
-// not at its place counted from the named directory. It is not followed, and the tool still
-// says which directory to name.
-func TestADirectoryFarAboveThePluginDirectoryGetsTheHint(t *testing.T) {
+// A directory that is not the plugin directory was named: one far above it, or one inside it.
+// The binaries in it are found, none is used, and the tool says which directory to name. Where
+// a platform directory is a link there, it does not stand at its place counted from the named
+// directory. It is not followed, and the tool still says which directory to name.
+func TestADirectoryThatIsNotThePluginDirectoryGetsTheHint(t *testing.T) {
 	root := t.TempDir()
 	plugins := filepath.Join(root, "envs", "prod", ".terraform", "providers")
 	at := filepath.Join(plugins, "registry.terraform.io", "example", "updsdemo", "0.1.0", "linux_amd64")
@@ -586,13 +668,15 @@ func TestADirectoryFarAboveThePluginDirectoryGetsTheHint(t *testing.T) {
 	if err := os.Symlink(at, filepath.Join(linked, "linux_amd64")); err != nil {
 		t.Skipf("this system does not let the test make a symbolic link: %v", err)
 	}
-	var notes []string
-	got, err := providerBinaries(root, func(what string) { notes = append(notes, what) })
-	if err != nil || len(got) != 1 {
-		t.Errorf("the binaries under a directory far above: %v, %v", got, err)
-	}
-	if len(notes) != 1 || !strings.Contains(notes[0], filepath.Join(linked, "linux_amd64")) || !strings.Contains(notes[0], "Name the plugin directory itself") {
-		t.Errorf("what the walk said of a platform directory that is not at its place: %q", notes)
+	for _, named := range []string{root, filepath.Join(plugins, "registry.terraform.io")} {
+		var notes []string
+		got, err := providerBinaries(named, func(what string) { notes = append(notes, what) })
+		if err != nil || len(got) != 1 {
+			t.Errorf("the binaries under %s: %v, %v", named, got, err)
+		}
+		if len(notes) != 1 || !strings.Contains(notes[0], filepath.Join(linked, "linux_amd64")) || !strings.Contains(notes[0], "Name the plugin directory itself") {
+			t.Errorf("under %s, what the walk said of a platform directory that is not at its place: %q", named, notes)
+		}
 	}
 }
 
