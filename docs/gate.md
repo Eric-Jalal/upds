@@ -55,6 +55,14 @@ github:
 At its start the service reads the app's installation and logs what it lacks: a permission, or
 the event.
 
+**The sweep has to come by.** Once a minute the service looks at every job that still waits. It
+tries an answer GitHub did not take again, and it rejects a job whose request has ended or never
+came. Where the service runs all the time, its own clock does that. Cloud Run by default gives a
+service CPU only while it answers a request, so there something outside has to call
+`POST /api/v1/sweep` once a minute. In the Cloud Run example `sweep_by_scheduler = true` adds a
+Cloud Scheduler job that does. Anyone can call that address: it makes the service do what it does
+by itself, at most once in half a minute, and the answer tells nothing.
+
 **3. The environment.** In the repository: Settings, Environments, the environment, and under
 "Deployment protection rules" the box beside the app, then "Save protection rules"
 ([GitHub's page on creating such a rule](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules)
@@ -132,6 +140,9 @@ jobs:
 `upds run --claim --plan-file tf.plan -- <command>` does the last three steps in one: it takes
 the request over, runs the command, and ends the grant whatever the command did.
 
+A target can get its gate before its workflows change. A request goes through the gate only when
+it asks to, with `--gate`. One that does not is waited for by its own job, as before.
+
 ## The two commands
 
 **`upds request plan.json --plan-file tf.plan --gate`** makes the request as ever, prints the
@@ -145,8 +156,8 @@ approval link, and returns at once. Two things differ from a request that waits.
 * It keeps nothing of the request in the job. The request belongs to the job that applies. So a
   later `upds done` in the same job ends the plan's reads and leaves the new request alone.
 
-For a target with no gate the command fails and withdraws the request: nothing would ever start
-the job that applies.
+For a target with no gate the service refuses the request: nothing would ever start the job
+that applies.
 
 **`upds request --claim --plan-file tf.plan`** takes the run's request over. The job proves with
 its own token that it belongs to the same repository, run and attempt as the request, and that
@@ -217,9 +228,14 @@ repository is public. So it says the state in plain words and names no person an
 |---|---|
 | waits for a person | nothing yet. Once, a line for the run's page with the approval link, which the log of the job that plans shows already |
 | is granted | approved, and the job starts |
-| is denied, expired, withdrawn or replaced, or its grant failed | rejected, with which of these it was |
-| was used by an earlier attempt of the run | rejected: run the workflow again from the job that plans |
-| never came, within the service's `approval_window` | rejected |
+| is denied, expired, withdrawn or replaced, or its grant failed, while the job waits | rejected, with which of these it was |
+| has not come yet | nothing yet. Rejected if none comes within the service's `approval_window` |
+| is of an earlier attempt: it ended before GitHub asked, or a job used it | nothing yet. A line for the run's page that the job waits for the job that plans to ask again. Rejected if no new request comes within `approval_window` |
+
+A job that already runs is never rejected. If it took its request over and the service has no
+answer on record, because someone with the right let the job pass the environment's rules, or
+because the answer was delivered and could not be written down, the service writes down that the
+job got through and tells GitHub nothing.
 
 GitHub's question arrives signed with the webhook's secret, and an event with another signature
 is refused. An event that is forged all the same, or delivered twice, can at most make the
@@ -227,17 +243,21 @@ service tell GitHub what the request's state already is. The service never calls
 event carries. It reads the run out of the callback address, which has to be GitHub's own for
 that repository, and builds the address itself.
 
-An answer GitHub does not take is tried again once a minute: an approval 60 times, a rejection
-10 times. After that the gate is given up and the service's log says so. A job that gets no
-answer waits up to 30 days and then fails, by
+An answer GitHub does not take is tried again each time the sweep comes by: an approval for an
+hour, a rejection for ten minutes. After that the gate is given up and the service's log says
+so. A job that gets no answer waits up to 30 days and then fails, by
 [GitHub's page on configuring these rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/configure-custom-protection-rules).
 
 ## Running again
 
 * **The whole workflow again.** The job that plans asks again. The request the earlier attempt
-  left is ended, with its grant if it had one, and the gate goes by the new request.
-* **The job that applies alone.** It is rejected at once. Its run's request was used, and an
-  approval stands for one apply. Run the workflow again from the job that plans.
+  left is ended, with its grant if it had one, and the gate goes by the new request. It does not
+  matter which of the two jobs GitHub starts first: a job that is asked about before the new
+  request is there waits for it.
+* **The job that applies alone.** Its run's request was used, and an approval stands for one
+  apply. The service cannot tell this from the case above, so the job waits for a new request
+  that will not come, the run's page says so at once, and the job is rejected when the
+  `approval_window` is over. Cancel it, and run the workflow again from the job that plans.
 * **A run that is cancelled while it waits.** GitHub does not tell the service. The request
   expires at its deadline like any other. If people approve it before that, the grant lasts
   until its own end, and nobody takes it over.
@@ -249,9 +269,11 @@ answer waits up to 30 days and then fails, by
   and Team plans. The pages read for this do not say what holds for private repositories or for
   Enterprise. GitHub marks the rules as a public preview that may change, and an environment can
   have at most 6 of them.
-* One job of a run asks at a gate. A second request of the same run and attempt for the same
-  target is refused. Several jobs that apply to one target in one run, such as a matrix over
-  directories, each need a target of their own, or wait themselves on a target without a gate.
+* One job of a run asks at a gate. A second request at the gate by the same run and attempt for
+  the same target is refused. Several jobs that apply to one target in one run, such as a matrix
+  over directories, each need a target of their own, or wait themselves by asking without
+  `--gate`.
+* The sweep has to come by for a job to be rejected or an answer to be tried again (above).
 * The service keeps a saved plan of up to 31 MiB.
 * On GitHub Enterprise Server the `api:` setting under `github:` is the address GitHub's
   callback has to begin with.

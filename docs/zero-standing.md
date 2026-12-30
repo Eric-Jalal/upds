@@ -796,7 +796,8 @@ Cloud reads it as intended is not verified.
 * A [gate](gate.md) is not verified against GitHub: no GitHub App was made for it, and the
   service is tested against a stand-in built from GitHub's pages. One job of a run asks at a
   gate. GitHub offers the rules a gate is made of for public repositories on its Free, Pro and
-  Team plans, as a preview.
+  Team plans, as a preview. A gate needs the service's sweep to come by once a minute, which on
+  Cloud Run something outside has to see to.
 * An AWS grant is an inline policy of the role, and AWS takes at most 10,240 characters for all
   inline policies of a role together. A request whose grant is larger than that by itself is
   refused when it arrives, with its size: such a change has to be split. The grants that runs

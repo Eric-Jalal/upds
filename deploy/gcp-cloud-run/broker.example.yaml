@@ -27,6 +27,8 @@ policy: store
 #   # "Deployments: read and write" and "Actions: read", the event "Deployment protection rule",
 #   # and its webhook set to this service's URL followed by /api/v1/github/webhook, with the
 #   # secret that is in upds-broker-github-webhook-secret (github_webhook = true in main.tf).
+#   # With a gate the service's sweep has to come by every minute, also when nobody calls the
+#   # service: sweep_by_scheduler = true in main.tf.
 #   webhook: true
 
 notify:

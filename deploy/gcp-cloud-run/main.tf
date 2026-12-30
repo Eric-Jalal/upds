@@ -83,6 +83,11 @@ variable "github_webhook" {
   type        = bool
   default     = false
 }
+variable "sweep_by_scheduler" {
+  description = "Call the service's sweep every minute from Cloud Scheduler. Cloud Run by default gives a service CPU only while it answers a request, so the service's own clock does not tick in between. A gate needs the sweep to come by: it tries an answer to GitHub again and rejects a job whose request has ended"
+  type        = bool
+  default     = false
+}
 
 locals {
   # Every grant slot's role: upds_<target> for slot 0, upds_<target>_<n> for the others.
@@ -364,6 +369,23 @@ resource "google_service_account_iam_member" "ci_becomes_apply" {
   service_account_id = google_service_account.apply.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.ci.name}/attribute.repository/${var.github_repository}"
+}
+
+# With sweep_by_scheduler: a job that calls the service's sweep every minute. The call carries no
+# identity and needs none: it makes the service do what it does by itself, at most once in half a
+# minute, and the answer tells nothing.
+resource "google_cloud_scheduler_job" "sweep" {
+  count            = var.sweep_by_scheduler ? 1 : 0
+  project          = var.project
+  region           = var.region
+  name             = "upds-broker-sweep"
+  description      = "Makes the upds approval service sweep"
+  schedule         = "* * * * *"
+  attempt_deadline = "60s"
+  http_target {
+    http_method = "POST"
+    uri         = "${google_cloud_run_v2_service.broker.uri}/api/v1/sweep"
+  }
 }
 
 output "ceiling_constraint" {
