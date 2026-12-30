@@ -34,6 +34,7 @@ type fake struct {
 	mu      sync.Mutex
 	reviews []review
 	refuse  int
+	asked   int // every call that reached the endpoint, taken or not
 }
 
 func (f *fake) handler() http.Handler {

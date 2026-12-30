@@ -677,13 +677,9 @@ func (s *Service) ForPipeline(ctx context.Context, id, poll string) (*Request, e
 // request was made may not decide, and their earlier approvals stop counting.
 func (s *Service) Decide(ctx context.Context, id string, d Decision, approve bool, hash string) (*Request, error) {
 	r, err := s.decide(ctx, id, d, approve, hash)
-	// Whatever the decision came to, a job GitHub holds for this request is told. After an
-	// error the request is read as it is stored: a grant may have failed on the way.
-	if cur := r; cur != nil {
-		s.settleRequest(ctx, cur)
-	} else if cur, gerr := s.Get(context.WithoutCancel(ctx), id); gerr == nil {
-		s.settleRequest(ctx, cur)
-	}
+	// Whatever the decision came to, a job GitHub holds for this request is told. Where the
+	// decision ended in an error and no request came back, the sweep tells it.
+	s.settleRequest(ctx, r)
 	return r, err
 }
 
@@ -1018,11 +1014,8 @@ func (s *Service) Done(ctx context.Context, id, poll string) (*Request, error) {
 		return nil, err
 	}
 	r, err := s.leave(ctx, id, StatusWithdrawn, "withdrawn by the run", "the run is done")
-	if cur := r; cur != nil {
-		s.settleRequest(ctx, cur)
-	} else if cur, gerr := s.Get(context.WithoutCancel(ctx), id); gerr == nil {
-		s.settleRequest(ctx, cur) // a job GitHub holds for a request that was withdrawn is told
-	}
+	// A job GitHub holds for a request that was withdrawn is told.
+	s.settleRequest(ctx, r)
 	return r, err
 }
 

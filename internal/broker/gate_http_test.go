@@ -243,6 +243,13 @@ func TestGateOverHTTP(t *testing.T) {
 	if code, out := c.sendEvent("ping", "d-ping", signature(secret, ping), ping); code != 200 || out["result"] != "ignored" {
 		t.Errorf("a ping: %d %v", code, out)
 	}
+	// The same payload under the name of another event is not GitHub's question about a job.
+	if code, out := c.sendEvent("deployment_status", "d-kind", signature(secret, event), event); code != 200 || out["result"] != "ignored" {
+		t.Errorf("another event with the same payload: %d %v", code, out)
+	}
+	if code, out := c.sendEvent("", "d-nokind", signature(secret, event), event); code != 200 || out["result"] != "ignored" {
+		t.Errorf("a payload with no event name: %d %v", code, out)
+	}
 	other := deploymentEvent(gh.srv.URL, func(ev map[string]any) { ev["action"] = "cancelled" })
 	if code, out := c.sendEvent(kind, "d-other", signature(secret, other), other); code != 200 || out["result"] != "ignored" {
 		t.Errorf("another action: %d %v", code, out)

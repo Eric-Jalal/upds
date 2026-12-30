@@ -3,7 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,7 +90,8 @@ func newGateLoop(t *testing.T) *gateLoop {
 func (g *gateLoop) asks(target string, more ...string) (string, error) {
 	g.job.Store(&jobThatPlans)
 	var out bytes.Buffer
-	args := append([]string{"../../examples/gcp-app/plan-create.json", "--plan-file", g.planFile, "--gate", "--broker", g.ts.URL, "--target", target}, more...)
+	// The step does not wait. If it ever did, it would give up after five seconds here.
+	args := append([]string{"../../examples/gcp-app/plan-create.json", "--plan-file", g.planFile, "--gate", "--wait", "5s", "--broker", g.ts.URL, "--target", target}, more...)
 	err := cmdRequest(args, &out)
 	return out.String(), err
 }
@@ -462,5 +468,52 @@ func TestGateClaimThenDone(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(stale); string(raw) != "a plan left on the runner" {
 		t.Fatalf("the plan file on the runner was written over: %q", raw)
+	}
+}
+
+// The job that applies holds the plan it gets against the digest that was approved, whatever
+// the service sends: a plan with another digest is not written and nothing runs.
+func TestGateFetchedPlanIsHeldAgainstTheApprovedOne(t *testing.T) {
+	approved := sha256.Sum256([]byte("the approved plan"))
+	ended := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/gate/claim":
+			json.NewEncoder(w).Encode(map[string]any{"id": "req1", "poll_token": "poll1", "status": "granted", "platform": "gcp",
+				"permissions": []string{"pubsub.topics.create"}, "grantee": "serviceAccount:apply@p.iam.gserviceaccount.com",
+				"plan_sha256": hex.EncodeToString(approved[:])})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/requests/req1/plan":
+			w.Header().Set("X-Plan-SHA256", hex.EncodeToString(approved[:])) // what the service says
+			w.Write([]byte("another plan"))                                  // what it sends
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/requests/req1/done":
+			ended++
+			json.NewEncoder(w).Encode(map[string]any{"status": "revoked"})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("the-runner-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker, planFile := filepath.Join(dir, "ran"), filepath.Join(dir, "tf.plan")
+	t.Setenv("UPDS_TEST_COMMAND_EXIT", "0")
+	t.Setenv("UPDS_TEST_MARKER", marker)
+	var out bytes.Buffer
+	err := cmdRun([]string{"--claim", "--plan-file", planFile, "--broker", srv.URL, "--target", "prod", "--token-file", token, "--wait-iam", "0",
+		"-o", filepath.Join(dir, "request.json"), "--", os.Args[0]}, &out)
+	if err == nil || !strings.Contains(err.Error(), "Nothing is run") {
+		t.Fatalf("a plan with another digest than the approved one: %v\n%s", err, out.String())
+	}
+	if _, serr := os.Stat(marker); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatal("the command ran")
+	}
+	if _, serr := os.Stat(planFile); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatal("the plan with another digest was written")
+	}
+	if ended != 1 {
+		t.Fatalf("the request that was taken over was ended %d times", ended)
 	}
 }

@@ -745,6 +745,89 @@ func TestGateAnsweredByAnotherInstance(t *testing.T) {
 	}
 }
 
+// The policy may change while a job waits. A target that lost its gate, or got another one,
+// rejects the job, and hands its request to no job of the new environment.
+func TestGateOfATargetThatChanged(t *testing.T) {
+	ctx := context.Background()
+	for name, change := range map[string]func(t *Target){
+		"the gate is taken away":       func(t *Target) { t.Gate = nil },
+		"the gate is another one now":  func(t *Target) { t.Gate = &TargetGate{Environment: "staging"} },
+		"the target is another repo's": func(t *Target) { t.Claims["repository"] = "acme/other" },
+	} {
+		f := newGateFixture(t)
+		f.ask("1")
+		f.asked(1001)
+		change(f.svc.Config.Target("prod"))
+		if err := f.svc.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if no := f.gh.last(t); no.State != GateRejected || !strings.Contains(no.Comment, "gone from the approval service") {
+			t.Errorf("%s: GitHub was told %+v", name, no)
+		}
+	}
+	// A request that was granted under the old gate is not handed to a job of the new one.
+	f := newGateFixture(t)
+	r, _ := f.ask("1")
+	f.approve(r)
+	f.svc.Config.Target("prod").Gate = &TargetGate{Environment: "staging"}
+	_, _, err := f.svc.Claim(ctx, f.applyJob("1", map[string]any{"environment": "staging"}), ClaimInput{Target: "prod", PlanSHA256: r.PlanSHA256})
+	if status(err) != 409 || !strings.Contains(err.Error(), "gate of target prod changed") {
+		t.Fatalf("a claim from the target's new environment: %v", err)
+	}
+}
+
+// What the store holds is not taken on trust where a request is handed over or a job let go.
+func TestGateReadsNothingOffAnotherRequest(t *testing.T) {
+	ctx := context.Background()
+	// The run's link names a request of another target, which is granted.
+	f := newGateFixture(t)
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.Target = "plain"
+	other, _, err := f.svc.Create(ctx, f.planJob("1", nil), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.approve(other)
+	if _, err := putJSON(ctx, f.svc.Store, gateRunKey("prod", 777), runLink{Request: other.ID, Attempt: "1"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.asked(1001); got != GateWaiting || f.gh.answers() != "" {
+		t.Fatalf("a link to another target's request: %q, GitHub was told %q", got, f.gh.answers())
+	}
+	if _, _, err := f.svc.Claim(ctx, f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: other.PlanSHA256}); status(err) != 404 {
+		t.Fatalf("a claim through a link to another target's request: %v", err)
+	}
+
+	// The request was made by a run of another issuer with the same repository and number.
+	f = newGateFixture(t)
+	r, _ := f.ask("1")
+	f.approve(r)
+	if _, err := update(ctx, f.svc.Store, "requests/"+r.ID+".json", func(x *Request) error {
+		x.Run["iss"] = "https://another-issuer.example"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.Claim(ctx, f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: r.PlanSHA256}); status(err) != 404 {
+		t.Fatalf("a claim of a request of another issuer's run: %v", err)
+	}
+
+	// A job took the request over before GitHub ever asked, where the environment had no rule
+	// yet. When the rule is there and the job is run again alone, it is rejected.
+	f = newGateFixture(t)
+	r, _ = f.ask("1")
+	f.approve(r)
+	if _, _, err := f.svc.Claim(ctx, f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: r.PlanSHA256}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.asked(1001); got != GateRejected {
+		t.Fatalf("asked about a run whose request a job took before: %q", got)
+	}
+	if no := f.gh.last(t); !strings.Contains(no.Comment, "taken by a job of an earlier attempt") {
+		t.Fatalf("the rejection: %q", no.Comment)
+	}
+}
+
 // What an event may and may not do.
 func TestGateEvents(t *testing.T) {
 	ctx := context.Background()

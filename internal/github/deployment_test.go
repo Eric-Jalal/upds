@@ -23,13 +23,14 @@ func (f *fake) reviewHandlers(mux *http.ServeMux) {
 			return
 		}
 		raw, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.asked++
 		var body map[string]string
 		if err := json.Unmarshal(raw, &body); err != nil {
 			http.Error(w, `{"message":"Problems parsing JSON"}`, 400)
 			return
 		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
 		if f.refuse != 0 {
 			status := f.refuse
 			f.refuse = 0
@@ -136,7 +137,7 @@ func TestReviewDeployment(t *testing.T) {
 		}
 	}
 	// What is no review is not sent at all.
-	sent := len(f.reviews)
+	sent, asked := len(f.reviews), f.asked
 	for name, tc := range map[string]struct {
 		repo                string
 		run                 int64
@@ -152,8 +153,8 @@ func TestReviewDeployment(t *testing.T) {
 			t.Errorf("%s: sent", name)
 		}
 	}
-	if len(f.reviews) != sent {
-		t.Errorf("%d reviews reached GitHub that should not have been sent", len(f.reviews)-sent)
+	if len(f.reviews) != sent || f.asked != asked {
+		t.Errorf("GitHub was asked %d times, and took %d reviews, for what is no review", f.asked-asked, len(f.reviews)-sent)
 	}
 	// What GitHub refuses comes back as its status.
 	f.refuse = 422
