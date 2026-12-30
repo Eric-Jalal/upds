@@ -313,13 +313,14 @@ func TestGateClaimBeforeTheApprovalWaits(t *testing.T) {
 // What the two flags are not for.
 func TestGateFlags(t *testing.T) {
 	g := newGateLoop(t)
-	// A target with no gate: nothing would start the job that applies. Said, and taken back.
+	// A target with no gate: nothing would start the job that applies. The service says so and
+	// makes no request.
 	out, err := g.asks("plain")
-	if err == nil || !strings.Contains(err.Error(), "has no gate") || !strings.Contains(err.Error(), "withdrawn") {
+	if err == nil || !strings.Contains(err.Error(), "has no gate") {
 		t.Fatalf("upds request --gate for a target with no gate: %v\n%s", err, out)
 	}
-	if r := g.theRequest(); r.Status != broker.StatusWithdrawn {
-		t.Fatalf("the request for a target with no gate is %s", r.Status)
+	if keys, _ := g.svc.Store.List(context.Background(), "requests/"); len(keys) != 0 {
+		t.Fatalf("a request was made for a target with no gate: %v", keys)
 	}
 
 	base := []string{"--broker", g.ts.URL, "--target", "prod", "--plan-file", g.planFile}
@@ -349,12 +350,11 @@ func TestGateFlags(t *testing.T) {
 		}
 	}
 	// None of these reached the service.
-	if keys, _ := g.svc.Store.List(context.Background(), "requests/"); len(keys) != 1 {
+	if keys, _ := g.svc.Store.List(context.Background(), "requests/"); len(keys) != 0 {
 		t.Fatalf("%d requests at the service", len(keys))
 	}
 
-	// Without --gate, a request for a target with a gate waits as ever, and says what the
-	// flag would do.
+	// Without --gate, a request for a target with a gate is the job's own and waits as ever.
 	g = newGateLoop(t)
 	g.job.Store(&jobThatPlans)
 	var buf bytes.Buffer
@@ -364,11 +364,43 @@ func TestGateFlags(t *testing.T) {
 		done <- cmdRequest([]string{plan, "--plan-file", g.planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", rec}, &buf)
 	}()
 	g.decide("approve", done)
-	if err := <-done; err != nil || !strings.Contains(buf.String(), "With --gate this job would not wait here") || !strings.Contains(buf.String(), "granted") {
+	if err := <-done; err != nil || !strings.Contains(buf.String(), "granted") || strings.Contains(buf.String(), "not waiting here") {
 		t.Fatalf("upds request without --gate: %v\n%s", err, buf.String())
 	}
 	if _, err := os.Stat(rec); err != nil {
 		t.Fatalf("the record of a request that waits here: %v", err)
+	}
+	if r := g.theRequest(); r.Gate != nil {
+		t.Fatalf("a request that did not ask for the gate goes through it: %+v", r.Gate)
+	}
+}
+
+// An approval service from before gates makes a request that waits for its own job. With --gate
+// that would be a request nobody waits for: it is taken back, and the step fails.
+func TestGateWithAServiceThatKnowsNoGates(t *testing.T) {
+	b := newTestBroker(t, "pending")
+	dir := t.TempDir()
+	token, planFile := filepath.Join(dir, "token"), filepath.Join(dir, "tf.plan")
+	for file, text := range map[string]string{token: "the-runner-token\n", planFile: "a saved plan"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	err := cmdRequest([]string{"../../internal/derive/testdata/kubernetes-plan.json", "--plan-file", planFile, "--gate", "--broker", b.srv.URL, "--target", "prod",
+		"--token-file", token, "-o", filepath.Join(dir, "request.json")}, &out)
+	if err == nil || !strings.Contains(err.Error(), "made no request for the gate") || !strings.Contains(err.Error(), "withdrawn") {
+		t.Fatalf("upds request --gate with a service that knows no gates: %v\n%s", err, out.String())
+	}
+	if b.done != 1 {
+		t.Fatalf("the request was taken back %d times", b.done)
+	}
+	// The service was told that the request is for the gate.
+	if b.created["gate"] != true {
+		t.Fatalf("the request did not say that it is for the gate: %v", b.created)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "request.json")); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("a record was left: %v", serr)
 	}
 }
 

@@ -148,6 +148,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/requests/{id}/plan", s.apiKeepPlan)
 	mux.HandleFunc("GET /api/v1/requests/{id}/plan", s.apiKeptPlan)
 	mux.HandleFunc("POST /api/v1/github/webhook", s.apiGitHubWebhook)
+	mux.HandleFunc("POST /api/v1/sweep", s.apiSweep)
 	mux.HandleFunc("POST /api/v1/policy/proposals", s.apiPropose)
 	mux.HandleFunc("POST /api/v1/grantor/orders", s.apiGrantorOrders)
 	mux.HandleFunc("POST /api/v1/grantor/receipts", s.apiGrantorReceipt)
@@ -281,9 +282,9 @@ func (s *Server) apiKeepPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	plan, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPlanFile))
+	plan, err := readBody(w, r, maxPlanFile, fmt.Sprintf("the saved plan is larger than the %d MiB the approval service keeps", maxPlanFile>>20))
 	if err != nil {
-		writeError(w, refuse(413, "the saved plan is larger than the %d MiB the approval service keeps", maxPlanFile>>20))
+		writeError(w, err)
 		return
 	}
 	if len(plan) == 0 {
@@ -312,6 +313,46 @@ func (s *Server) apiKeptPlan(w http.ResponseWriter, r *http.Request) {
 	w.Write(plan)
 }
 
+// readBody reads a request's body up to a limit. Only a body that is longer than the limit is
+// answered as too large, in the caller's words. One that broke off on its way is said to be
+// that: whoever sent it should not be told that what it sent was too much.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64, tooLarge string) ([]byte, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	var large *http.MaxBytesError
+	switch {
+	case errors.As(err, &large):
+		return nil, &Error{http.StatusRequestEntityTooLarge, tooLarge}
+	case err != nil:
+		return nil, refuse(400, "the body broke off before its end")
+	}
+	return body, nil
+}
+
+// sweepEvery is how often a call from outside makes the service sweep at most.
+const sweepEvery = 30 * time.Second
+
+// apiSweep sweeps, for a host that gives the service no time of its own between requests. On
+// such a host the service's own clock does not tick, and what only the sweep does is not done:
+// an answer to GitHub is not tried again, and a job whose request ended is not rejected. There
+// something outside calls this once a minute.
+//
+// Anyone can call it. It does what the service does by itself once a minute, at most once in
+// half a minute, and answers with nothing that tells anything.
+func (s *Server) apiSweep(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 50*time.Second)
+	defer cancel()
+	swept, err := s.Svc.SweepIfDue(ctx, sweepEvery)
+	if swept {
+		s.SweepCeremonies(ctx)
+	}
+	if err != nil {
+		s.Svc.Log.Error("sweep", "event", "sweep.failed", "error", err.Error())
+		http.Error(w, "the sweep did not finish", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // maxEventBody is the largest event of GitHub the service reads. An event that asks about a
 // job is a few kilobytes: it carries the repository, the deployment and the pull requests.
 const maxEventBody = 1 << 20
@@ -326,9 +367,9 @@ func (s *Server) apiGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, refuse(404, "this approval service takes no events from GitHub"))
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxEventBody))
+	body, err := readBody(w, r, maxEventBody, "the event is too large")
 	if err != nil {
-		writeError(w, &Error{413, "the event is too large"})
+		writeError(w, err)
 		return
 	}
 	delivery := eventText(r.Header.Get("X-GitHub-Delivery"), 64)

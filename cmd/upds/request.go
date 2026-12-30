@@ -294,6 +294,11 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	if *ttl != "" {
 		body["ttl"] = *ttl
 	}
+	if *f.gate {
+		// The approval service makes this the request of the run at the target's gate, and
+		// refuses it for a target that has none: nothing would start the job that applies.
+		body["gate"] = true
+	}
 	switch *phase {
 	case "apply":
 		if len(pos) != 1 {
@@ -374,9 +379,10 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 		environment = str(g["environment"])
 	}
 	if *f.gate && environment == "" {
-		// Nothing would ever start the job that applies: said now, and the request taken back.
+		// An approval service from before gates: it made a request that waits for this job,
+		// and nothing would ever start the job that applies. Said now, and the request taken back.
 		withdraw(rec)
-		return requestRecord{}, exitCode{1, fmt.Sprintf("target %s has no gate, so no job is held for this request. It was withdrawn. Ask without --gate, or give the target a gate in the approval service's policy", *target)}
+		return requestRecord{}, exitCode{1, "the approval service made no request for the gate, so no job is held for it. The request was withdrawn. Is the service older than this upds?"}
 	}
 	if !*f.gate {
 		// With --gate the request is not kept here. It belongs to the job that applies, which
@@ -427,9 +433,6 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	if *f.gate {
 		fmt.Fprintf(stdout, "upds: not waiting here. GitHub holds the job that names the environment %s, and starts it when the request is granted\n", environment)
 		return requestRecord{}, nil
-	}
-	if environment != "" {
-		fmt.Fprintf(stdout, "upds: target %s has a gate, the GitHub environment %s. With --gate this job would not wait here on a runner\n", *target, environment)
 	}
 	return rec, f.await(ctx, rec, stdout)
 }

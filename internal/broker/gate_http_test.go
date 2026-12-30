@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -181,8 +183,8 @@ func TestGateOverHTTP(t *testing.T) {
 	ctx := t.Context()
 	const kind = "deployment_protection_rule"
 
-	// The job that plans asks. The answer says that the target has a gate.
-	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	// The job that plans asks for the gate. The answer says that the request goes through it.
+	in := gateInput(t)
 	code, created := c.do("POST", "/api/v1/requests", "", f.planJob("1", nil), in)
 	if code != 201 {
 		t.Fatalf("create: %d %v", code, created)
@@ -291,6 +293,10 @@ func TestGateOverHTTP(t *testing.T) {
 		!strings.Contains(told[0]["comment"], "/r/"+id) {
 		t.Fatalf("the status report at GitHub: %v", told)
 	}
+	// What tells one question of GitHub's from the next reached the gate's record.
+	if g := f.gate(); g.Deployment != 1001 || g.Delivery != "d-1" || g.SHA != "abc123" || g.Ref != "main" || g.Event != "push" {
+		t.Fatalf("the gate's record of the event: %+v", g)
+	}
 	if _, has := told[0]["state"]; has {
 		t.Fatalf("the status report carries a state: %v", told[0])
 	}
@@ -366,5 +372,117 @@ func TestGateOverHTTP(t *testing.T) {
 	srv.WebhookSecret = nil
 	if code, _ := c.sendEvent(kind, "d-2", signature(secret, event), event); code != 404 {
 		t.Errorf("an event for a service with no secret: %d", code)
+	}
+}
+
+// A body that breaks off on its way is said to have broken off. Only one that is longer than the
+// service reads is said to be too large: a job whose upload was cut should not be told that its
+// plan is too big.
+func TestGateBodyThatBreaksOff(t *testing.T) {
+	f := newGateFixture(t)
+	srv, c := newServer(t, f.fixture)
+	srv.WebhookSecret = []byte("a webhook secret of the app")
+	in := gateInput(t)
+	code, created := c.do("POST", "/api/v1/requests", "", f.planJob("1", nil), in)
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, created)
+	}
+	id, poll := created["id"].(string), created["poll_token"].(string)
+	u, err := url.Parse(c.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// send writes the head of a request that promises 4096 bytes, sends 16 and stops sending.
+	send := func(path string, headers ...string) string {
+		t.Helper()
+		conn, err := net.Dial("tcp", u.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		head := "POST " + path + " HTTP/1.1\r\nHost: " + u.Host + "\r\nContent-Length: 4096\r\nConnection: close\r\n"
+		for _, h := range headers {
+			head += h + "\r\n"
+		}
+		if _, err := conn.Write([]byte(head + "\r\n0123456789abcdef")); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		answer, _ := io.ReadAll(conn)
+		return string(answer)
+	}
+	for name, answer := range map[string]string{
+		"a plan":   send("/api/v1/requests/"+id+"/plan", "Authorization: Bearer "+poll, "Content-Type: application/octet-stream"),
+		"an event": send("/api/v1/github/webhook", "X-GitHub-Event: deployment_protection_rule", "Content-Type: application/json"),
+	} {
+		if !strings.HasPrefix(answer, "HTTP/1.1 400 ") || !strings.Contains(answer, "broke off") || strings.Contains(answer, "large") {
+			t.Errorf("%s that broke off: %.200q", name, answer)
+		}
+	}
+	if keys, _ := f.svc.Store.List(t.Context(), "plans/"); len(keys) != 0 {
+		t.Fatalf("a plan that broke off was kept: %v", keys)
+	}
+}
+
+// Something outside can make the service sweep, for a host that gives the service no time of
+// its own between requests. Whoever calls gets done what the service does once a minute by
+// itself, at most once in half a minute, and is told nothing.
+func TestSweepFromOutside(t *testing.T) {
+	f := newGateFixture(t)
+	_, c := newServer(t, f.fixture)
+	ctx := t.Context()
+	post := func() (int, string) {
+		t.Helper()
+		code, raw, _ := c.sendBytes("POST", "/api/v1/sweep", "", nil)
+		return code, string(raw)
+	}
+	expired := func(r *Request) bool { return f.get(r).Status == StatusExpired }
+
+	first, _ := f.ask("1")
+	f.asked(1001)
+	f.later(31 * time.Minute)
+	if code, body := post(); code != 204 || body != "" {
+		t.Fatalf("the sweep: %d %q", code, body)
+	}
+	// The sweep ran: the request expired, and the job GitHub held for it was rejected.
+	if !expired(first) || f.gh.answers() != "note rejected" {
+		t.Fatalf("after the sweep: the request is %s, GitHub was told %q", f.get(first).Status, f.gh.answers())
+	}
+
+	// Called again at once it does nothing, and says the same.
+	second, _, err := f.svc.Create(ctx, f.planJob("2", nil), gateInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := update(ctx, f.svc.Store, "requests/"+second.ID+".json", func(x *Request) error {
+		x.Deadline = f.now.Add(-time.Second)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.later(29 * time.Second)
+	if code, body := post(); code != 204 || body != "" || expired(second) {
+		t.Fatalf("a second sweep within half a minute: %d %q, the request is %s", code, body, f.get(second).Status)
+	}
+	f.later(2 * time.Second)
+	if code, _ := post(); code != 204 || !expired(second) {
+		t.Fatalf("a sweep after half a minute: %d, the request is %s", code, f.get(second).Status)
+	}
+
+	// A sweep that fails says so with no word of why.
+	f.later(time.Minute)
+	f.ask("3")
+	f.asked(1003)
+	f.gh.set(errors.New("github: 502 with something inside that is nobody's business"), nil)
+	f.later(31 * time.Minute)
+	if code, body := post(); code != 500 || strings.Contains(body, "502") || strings.Contains(body, "business") {
+		t.Fatalf("a sweep that fails: %d %q", code, body)
+	}
+	// Only a POST sweeps.
+	if code, _, _ := c.sendBytes("GET", "/api/v1/sweep", "", nil); code != 405 {
+		t.Fatalf("a GET of the sweep: %d", code)
 	}
 }

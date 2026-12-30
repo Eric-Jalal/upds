@@ -69,8 +69,13 @@ type Service struct {
 	forgetMu  sync.Mutex
 	forgotten time.Time
 
-	// One gate is written and answered at a time.
-	gateMu sync.Mutex
+	// The slots by which one caller at a time answers a gate (gate.go).
+	gateOnce  sync.Once
+	gateSlots [32]chan struct{}
+
+	// When the sweep began last, for SweepIfDue.
+	sweepMu sync.Mutex
+	swept   time.Time
 }
 
 // knownPermissions returns every permission the registry's declarations name for a platform.
@@ -153,6 +158,9 @@ type CreateInput struct {
 	// request, the commit, who commented. A runner such as Atlantis has one identity for every
 	// run, so these come from the runner's own word. They are shown to the approver as such.
 	Reported map[string]string `json:"reported,omitempty"`
+	// Gate asks for the request to go through the target's gate: the job that asks does not
+	// wait, GitHub holds the job that applies, and that job takes the request over (gate.go).
+	Gate bool `json:"gate,omitempty"`
 }
 
 // The details a runner may report, in the order they are shown, each with the shape its value
@@ -306,10 +314,12 @@ func (s *Service) create(ctx context.Context, token string, in CreateInput) (*Re
 	r.PollHash = digest(poll)
 	r.Hash = hash
 	r.event(now, fmt.Sprintf("asked for %d permissions on %s", len(r.Permissions), r.Grantee))
-	if err := s.link(ctx, in.Previous, r); err != nil {
+	// A request for the gate is looked at before anything is written, also before the job's
+	// earlier request is touched: one that is refused has changed nothing.
+	if err := s.gateCheck(ctx, t, in, r); err != nil {
 		return nil, "", err
 	}
-	if err := s.joinRun(ctx, t, r); err != nil {
+	if err := s.link(ctx, in.Previous, r); err != nil {
 		return nil, "", err
 	}
 	if _, err := putJSON(ctx, s.Store, "requests/"+r.ID+".json", r, ""); err != nil {
@@ -317,6 +327,16 @@ func (s *Service) create(ctx context.Context, token string, in CreateInput) (*Re
 	}
 	if _, err := s.Store.Put(ctx, "open/"+r.ID, []byte("{}"), ""); err != nil {
 		return nil, "", err
+	}
+	if r.Gate != nil {
+		// Now that the request is stored it becomes the request of its run. If it cannot, it
+		// is taken back, so that nobody is asked to approve a request no job can take over.
+		if err := s.gateJoin(ctx, t, r); err != nil {
+			if _, lerr := s.leave(context.WithoutCancel(ctx), r.ID, StatusWithdrawn, "withdrawn: it could not be made the request of its run", "it could not be made the request of its run"); lerr != nil {
+				s.Log.Error("a request that could not go through its gate could not be taken back", "event", "gate.left", "request", r.ID, "error", lerr.Error())
+			}
+			return nil, "", err
+		}
 	}
 	s.Log.Info("request created", "event", "request.created", "request", r.ID, "target", t.Name, "phase", r.Phase,
 		"repository", r.Repository(), "run", r.Run["run_id"], "actor", r.Actor(), "permissions", len(r.Permissions), "risky", r.Risky,
@@ -1080,6 +1100,9 @@ func (s *Service) revokeRequest(ctx context.Context, id, why string) error {
 // Sweep expires undecided requests past their deadline and cleans up expired grants. The IAM
 // condition already makes an expired grant useless; the sweep removes its traces.
 func (s *Service) Sweep(ctx context.Context) error {
+	s.sweepMu.Lock()
+	s.swept = s.now()
+	s.sweepMu.Unlock()
 	keys, err := s.Store.List(ctx, "open/")
 	if err != nil {
 		return err
@@ -1149,6 +1172,19 @@ func (s *Service) Sweep(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// SweepIfDue sweeps if the last sweep began at least so long ago, and says whether it did. It is
+// for a host that gives the service no time of its own between requests, where something
+// outside has to call the sweep: whoever calls it more often than that gets nothing done twice.
+func (s *Service) SweepIfDue(ctx context.Context, every time.Duration) (bool, error) {
+	s.sweepMu.Lock()
+	due := s.swept.IsZero() || s.now().Sub(s.swept) >= every
+	s.sweepMu.Unlock()
+	if !due {
+		return false, nil
+	}
+	return true, s.Sweep(ctx)
 }
 
 // announce is the notification text for a new request.
