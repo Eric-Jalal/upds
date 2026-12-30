@@ -83,35 +83,50 @@ func TestGooglePermissionNames(t *testing.T) {
 	}
 }
 
-// The names Google's list knows a permission's service under. The address before a slash is not
-// always the service's name: the list itself says which service an address belongs to, by
-// having most of the address's names a second time under that service.
+// The other spellings of a permission. The address before a slash is not always the service's
+// name: the list itself says which service an address belongs to, by having every one of the
+// address's names a second time under that service, and under no other.
 func TestTheOtherNamesOfAPermission(t *testing.T) {
 	services := plainServices([]string{
-		// every name of this address is there a second time under "big"
+		// every name of this address is there a second time under "big", and one of them under
+		// "other" as well, which does not have them all
 		"bigres.example.com/reservations.create", "bigres.example.com/reservations.get", "bigres.example.com/assignments.list",
 		"big.reservations.create", "big.reservations.get", "big.assignments.list", "other.reservations.get",
-		// two of three: more than half
+		// two of three names recur: another product with a like name, as a partner's is
 		"vol.example.com/volumes.create", "vol.example.com/volumes.get", "vol.example.com/odd.thing", "net.volumes.create", "net.volumes.get",
-		// one of two is not more than half
-		"half.example.com/a.get", "half.example.com/b.get", "h.a.get",
-		// two services with as many: no telling which
+		// two services have every name: no telling which
 		"tie.example.com/clusters.get", "one.clusters.get", "two.clusters.get",
 		// nothing a second time
 		"alone.example.com/things.get",
 	})
-	if !reflect.DeepEqual(services, map[string]string{"bigres.example.com": "big", "vol.example.com": "net"}) {
+	if !reflect.DeepEqual(services, map[string]string{"bigres.example.com": "big"}) {
 		t.Errorf("the services of the addresses: %v", services)
 	}
-	// In Google's own table, as it was read.
+	// In Google's own table, as it was read: three addresses belong to a service, and the
+	// partners' addresses to none. The NetApp partner's address has 15 of its 29 names a second
+	// time under netapp, which is Google's own product of a like name and another one.
+	GCPCustomRoleSupport("x.y.z")
+	if !reflect.DeepEqual(gcpSupport.plain, map[string]string{"bigqueryreservation.googleapis.com": "bigquery", "iam.googleapis.com": "iam", "vmwareengine.googleapis.com": "vmwareengine"}) {
+		t.Errorf("the services of the addresses in Google's table: %v", gcpSupport.plain)
+	}
 	for permission, want := range map[string][]string{
 		"bigqueryreservation.googleapis.com/reservations.create": {"bigquery.reservations.create"},
-		"bigquery.reservations.create":                           {"bigqueryreservation.googleapis.com/reservations.create"},
-		"iam.googleapis.com/workloadIdentityPools.create":        {"iam.workloadIdentityPools.create"},
-		"iam.roles.get": {"iam.googleapis.com/roles.get"},
-		"cloudonefs.isiloncloud.com/clusters.get": nil, // a partner's address with no service in the list
-		"storage.buckets.get":                     nil,
-		"nodots":                                  nil,
+		// A permission newer than the table belongs to the same service.
+		"bigqueryreservation.googleapis.com/newthings.create": {"bigquery.newthings.create"},
+		// A plain name has the spellings the table itself has for that very permission.
+		"bigquery.reservations.create":                    {"bigqueryreservation.googleapis.com/reservations.create"},
+		"bigquery.datasets.get":                           nil,
+		"iam.workloadIdentityPools.create":                {"iam.googleapis.com/workloadIdentityPools.create"},
+		"iam.googleapis.com/workloadIdentityPools.create": {"iam.workloadIdentityPools.create"},
+		"iam.roles.get":                                   nil, // the table has it under no address
+		// A partner's address belongs to no service, and Google's product of a like name is
+		// not written with it.
+		"cloudvolumesgcp-api.netapp.com/volumes.create": nil,
+		"netapp.volumes.create":                         nil,
+		"netapp.storagePools.create":                    nil,
+		"cloudonefs.isiloncloud.com/clusters.get":       nil,
+		"storage.buckets.get":                           nil,
+		"nodots":                                        nil,
 	} {
 		if got := GCPOtherNames(permission); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %v, want %v", permission, got, want)

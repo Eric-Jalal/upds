@@ -612,8 +612,11 @@ Cloud reads it as intended is not verified.
 
 * Google Cloud grants are project-level. Permissions that exist only at organization, folder or
   billing-account level are reported and not granted. That includes organization policies and
-  workforce pools, which belong to an organization. A change that needs nothing but such
-  permissions is refused when it arrives: a grant in the project would hold nothing.
+  workforce pools, which belong to an organization. The approval page says which permissions
+  those are before anyone decides, and the run is told. A request whose grant would hold
+  nothing at all is refused when it arrives. On a target with `extra` permissions the grant
+  holds those, which a run may need for its state, and the change gets the rest from somewhere
+  else or fails.
 * A Google Cloud grant is a custom role, and a custom role cannot hold every permission. The
   broker carries Google's table of what a custom role can hold (read on the day
   `upds-broker check` names). A request that needs a permission the table marks as not supported
@@ -624,8 +627,11 @@ Cloud reads it as intended is not verified.
   table does not have at all may be newer than the table, or no permission: the request is made,
   and the approval page shows the name and says that Google refuses the whole grant if it is
   none. The run's own output and the announcement say it too. A target's `extra` permissions
-  are held against the same table when a policy is read: one that a custom role cannot hold is
-  refused there, and one the table does not have is named by `upds-broker check`.
+  are held against the same table: `upds-broker check` and the service at its start name one
+  that a custom role cannot hold, for which every request of that target is refused, and one
+  the table does not have. The policy is read all the same, so that its other targets go on
+  working. The table is as old as the build of the service: a permission Google has since
+  opened to custom roles stays refused until the service carries a newer table.
 * Google writes the permissions of a few services, and of some partners, with an address before
   a slash, such as `iam.googleapis.com/workloadIdentityPools.create`. The rules that are written
   for the common shape hold for them: creating a workload identity pool is a risky change under
@@ -633,11 +639,13 @@ Cloud reads it as intended is not verified.
   speaks of them too. Google's list has some permissions under both names, and the address is
   not always the service's name: the BigQuery reservation permissions are written with
   `bigqueryreservation.googleapis.com` and as `bigquery.reservations.*`. A deny pattern speaks
-  of a permission under every name the list knows its service by, whichever spelling the
-  pattern has. A deny pattern whose own address has a wildcard (`*.googleapis.com/*`) is about
-  the names written with an address, and not about the plain ones. An allow pattern is read
-  narrowly: written with an address, it allows the names written with that address and no
-  others.
+  of a permission under each spelling the list has for it, whichever spelling the pattern has.
+  An address belongs to a service only when every one of its names is in the list under that
+  service too: a partner's address is another product than Google's of a like name. A deny
+  pattern that names one address outright also speaks of every plain name of the service of
+  that name. One whose address has a wildcard (`*.googleapis.com/*`) speaks of the plain names
+  only where the list has them with an address as well. An allow pattern is read narrowly:
+  written with an address, it allows the names written with that address and no others.
 * IAM changes take seconds to a few minutes to apply. `upds request` waits on Google Cloud. On
   AWS it waits 10 seconds.
 * At most `slots` runs per target hold a grant at the same time.

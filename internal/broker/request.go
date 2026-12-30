@@ -97,6 +97,10 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
+	// AboveProject are the permissions that apply above the project, at an organization, a
+	// folder or a billing account (Google Cloud). A grant in the project cannot give them: they
+	// are left out of it, and the approver is told before deciding.
+	AboveProject []string `json:"above_project,omitempty"`
 	// Unlisted are the permissions Google's table of permissions does not have (Google Cloud),
 	// and UnlistedRead the day that table was read: the table the request was held against
 	// when it was made, which a later version of the service may no longer carry.

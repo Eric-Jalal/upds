@@ -369,6 +369,9 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	if len(r.Unlisted) > 0 {
 		doc["unlisted"] = r.Unlisted
 	}
+	if len(r.AboveProject) > 0 {
+		doc["above_project"] = r.AboveProject
+	}
 	if r.PR > 0 {
 		doc["pr"] = r.PR
 	}

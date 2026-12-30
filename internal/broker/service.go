@@ -446,7 +446,8 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 		// cannot hold can never be granted, and Google refuses a role that names it. That is
 		// said now, when the request arrives, and not after people approved. What applies
 		// above the project is left out of the grant anyway and is not looked at here.
-		project, _ := grant.SplitProjectLevel(r.Permissions)
+		project, above := grant.SplitProjectLevel(r.Permissions)
+		r.AboveProject = above
 		if len(project) == 0 && len(r.Permissions) > 0 {
 			// Everything this change needs applies above the project. A grant in the project
 			// would hold nothing, and the grant code refuses to make one. Said now.

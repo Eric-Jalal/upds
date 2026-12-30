@@ -22,7 +22,7 @@ func TestGoogleManifestsNameTheirSensitivePermissions(t *testing.T) {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	missing := map[string][]string{}
+	missing, manifests := map[string][]string{}, 0
 	for sc.Scan() {
 		var m struct {
 			Resource string `json:"resource"`
@@ -53,6 +53,13 @@ func TestGoogleManifestsNameTheirSensitivePermissions(t *testing.T) {
 				}
 			}
 		}
+		manifests++
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if manifests < 1000 {
+		t.Fatalf("only %d manifests of the Google catalog were looked at", manifests)
 	}
 	if len(missing) > 0 {
 		var lines []string
@@ -121,6 +128,9 @@ func TestPoolsNeedPermissionsOfTheirOwnKind(t *testing.T) {
 				}
 			}
 		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
 	}
 	if methods < 20 {
 		t.Errorf("only %d methods on pools were looked at", methods)

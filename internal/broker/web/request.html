@@ -102,6 +102,14 @@
   </section>
   {{end}}
 
+  {{if .R.AboveProject}}
+  <section class="warn">
+    <h2>{{len .R.AboveProject}} {{plural (len .R.AboveProject) "permission applies" "permissions apply"}} above the project</h2>
+    <p>What belongs to an organization, a folder or a billing account cannot be given by a grant in a project. These are left out of the grant, and the run is told. The change gets them from somewhere else, or fails.</p>
+    <ul>{{range .R.AboveProject}}<li><code>{{.}}</code></li>{{end}}</ul>
+  </section>
+  {{end}}
+
   {{if .R.Elsewhere}}
   <section class="warn">
     <h2>Permissions on other platforms</h2>

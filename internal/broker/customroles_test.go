@@ -147,24 +147,63 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	if len(bare.notes) != 0 {
 		t.Errorf("approvers were told of a request that can grant nothing: %v", bare.notes)
 	}
-	// With something in the project beside it, the request is made as before.
-	if r, _, err := bare.svc.Create(ctx, bare.token(map[string]any{"run_id": "2"}), planWith(t, "google_billing_budget", "google_pubsub_topic")); err != nil || r.Status != StatusPending {
-		t.Errorf("a plan with a budget and a topic: %v", err)
+	// With something in the project beside it, the request is made as before, and the approver
+	// is told before deciding what the grant will not hold.
+	mixed, _, err := bare.svc.Create(ctx, bare.token(map[string]any{"run_id": "2"}), planWith(t, "google_billing_budget", "google_pubsub_topic"))
+	if err != nil || mixed.Status != StatusPending || !slices.Contains(mixed.AboveProject, "billing.budgets.create") || slices.Contains(mixed.AboveProject, "pubsub.topics.create") {
+		t.Fatalf("a plan with a budget and a topic: %v, above the project %v", err, mixed.AboveProject)
 	}
+	if doc := statusDoc(bare.svc, mixed); !reflect.DeepEqual(doc["above_project"], mixed.AboveProject) {
+		t.Errorf("what the run is told of what lies above the project: %v", doc["above_project"])
+	}
+	resp, err := http.Get(newServerURL(t, bare) + "/r/" + mixed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	for _, want := range []string{"above the project", "These are left out of the grant", "<code>billing.budgets.create</code>"} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("the page does not say %q", want)
+		}
+	}
+	// The same on a target whose every grant carries something of the project: the grant is
+	// made and holds that, which a run may need for its state, and the page says what is left
+	// out. Whether the change gets the rest from elsewhere is not the service's to know.
+	if only, _, err := f.svc.Create(ctx, f.token(map[string]any{"run_id": "30"}), planWith(t, "google_billing_budget")); err != nil || only.Status != StatusPending ||
+		!slices.Contains(only.AboveProject, "billing.budgets.create") {
+		t.Errorf("a plan that needs only what is above the project, on a target with an extra permission: %v", err)
+	}
+	f.notes = nil
 
-	// What every grant of a target carries has to be something a custom role can hold. A policy
-	// whose extra permissions are not is refused when it is read, and not by every request.
+	// What every grant of a target carries should be something a custom role can hold. A
+	// policy whose extra permissions are not is still read: a policy in force has to go on
+	// working for its other targets when the service is given a newer table. It is said, by
+	// upds-broker check and when the service starts, and that target's requests are refused.
 	for extra, want := range map[string]string{
-		"gkehub.fleet.get":                      "extra: gkehub.fleet.get cannot be held by a custom role (Google's table, read " + grant.GCPSupportRead() + ")",
+		"gkehub.fleet.get":                      "extra: gkehub.fleet.get cannot be held by a custom role (Google's table, read " + grant.GCPSupportRead() + "). Every request of target prod is refused for it",
 		"storage.objects.get":                   "",
-		"storage.buckets.fly":                   "", // not in the table: said by upds-broker check, not refused
+		"storage.buckets.fly":                   "extra: storage.buckets.fly is not in Google's list of permissions (read " + grant.GCPSupportRead() + "). If it is no permission, Google refuses every grant of target prod",
 		"orgpolicy.policy.set":                  "", // above the project: left out of a grant anyway
 		"iam.googleapis.com/workforcePools.get": "",
 	} {
-		_, err := ParseConfig([]byte(strings.ReplaceAll(strings.Replace(testConfig, "    extra: [storage.objects.get]", "    extra: ["+extra+", storage.buckets.get]", 1), "ISSUER", "https://issuer.example")))
-		if (err == nil) != (want == "") || (err != nil && !strings.Contains(err.Error(), want)) {
-			t.Errorf("a policy with the extra permission %s: %v", extra, err)
+		cfg, err := ParseConfig([]byte(strings.ReplaceAll(strings.Replace(testConfig, "    extra: [storage.objects.get]", "    extra: ["+extra+", storage.buckets.get]", 1), "ISSUER", "https://issuer.example")))
+		if err != nil {
+			t.Errorf("a policy with the extra permission %s is not read: %v", extra, err)
+			continue
 		}
+		notes := cfg.Policy.Target("prod").ExtraNotes()
+		if (want == "" && len(notes) != 0) || (want != "" && (len(notes) != 1 || notes[0] != want)) {
+			t.Errorf("the notes on the extra permission %s: %v", extra, notes)
+		}
+	}
+	if notes := (&Target{Name: "prod", Platform: "aws", Extra: []string{"gkehub.fleet.get"}}).ExtraNotes(); len(notes) != 0 {
+		t.Errorf("a target on another platform: %v", notes)
+	}
+	// Such a target's own requests are refused, each with the permission named.
+	fleet := newFixture(t, strings.Replace(testConfig, "extra: [storage.objects.get]", "extra: [storage.objects.get, gkehub.fleet.get]", 1))
+	if _, _, err := fleet.svc.Create(ctx, fleet.token(nil), planWith(t, "google_pubsub_topic")); status(err) != 422 || !strings.Contains(err.Error(), "gkehub.fleet.get") {
+		t.Errorf("a request of a target with an extra permission no custom role can hold: %v", err)
 	}
 
 	// A ceiling's pattern for the service speaks of these permissions too.

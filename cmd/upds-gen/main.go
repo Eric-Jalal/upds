@@ -55,15 +55,17 @@ func usage() {
 	os.Exit(2)
 }
 
-// readDay is the day a page of Google's was read. The day goes into every refusal and onto the
-// approval page, so it has to be the true one. A page fetched now was read today, and no other
-// day is taken for it. A page from a file was read some other day, which only whoever saved it
-// knows: it has to be given, and cannot lie in the future.
+// readDay is the day a page of Google's was read, by the clock of UTC. The day goes into every
+// refusal and onto the approval page, so it has to be the true one. A page fetched now was read
+// today, and no other day is taken for it. A page from a file was read some other day, which
+// only whoever saved it knows: it has to be given. It may be one day ahead of UTC, which it is
+// for a person east of Greenwich in the first hours of their day, and no further.
 func readDay(from, read string, now time.Time) (string, error) {
+	now = now.UTC()
 	today := now.Format("2006-01-02")
 	switch {
 	case from == "" && read != "" && read != today:
-		return "", fmt.Errorf("gcp-custom-roles: a page fetched now was read today, %s: -read goes with -from", today)
+		return "", fmt.Errorf("gcp-custom-roles: a page fetched now is stamped with today's date in UTC, %s: leave -read out, it goes with -from", today)
 	case from == "":
 		return today, nil
 	case read == "":
@@ -73,8 +75,8 @@ func readDay(from, read string, now time.Time) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("gcp-custom-roles: -read %q is no day such as 2026-12-29", read)
 	}
-	if day.After(now) {
-		return "", fmt.Errorf("gcp-custom-roles: -read %s is a day that has not come yet", read)
+	if day.After(now.AddDate(0, 0, 1)) {
+		return "", fmt.Errorf("gcp-custom-roles: -read %s is a day that has not come yet (today in UTC is %s)", read, today)
 	}
 	return read, nil
 }
@@ -84,7 +86,7 @@ func readDay(from, read string, now time.Time) (string, error) {
 func runGCPCustomRoles(args []string) error {
 	fs := flag.NewFlagSet("gcp-custom-roles", flag.ExitOnError)
 	from := fs.String("from", "", "read the page from this file, not from Google")
-	read := fs.String("read", "", "the day the page was read (default: today, for a page read from Google now)")
+	read := fs.String("read", "", "with -from: the day the page was read, such as 2026-12-29 (a page fetched now is stamped with today's date in UTC)")
 	out := fs.String("out", "internal/grant/gcp-custom-role-support.txt", "the file to write")
 	_ = fs.Parse(args)
 	day, err := readDay(*from, *read, time.Now().UTC())

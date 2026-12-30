@@ -181,12 +181,14 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 // in place of the slash, and one of Google's own services under its common name
 // (iam.workloadIdentityPools.create) too.
 //
-// A deny pattern speaks of more: of every name Google's list knows the permission's service
-// under. The list has the BigQuery reservation permissions with the address
-// bigqueryreservation.googleapis.com and as bigquery.reservations.*, and a pattern that denies
-// one spelling denies the other. That goes both ways, with one exception: a pattern whose own
-// address has a wildcard (*.googleapis.com/*) is about the names written with an address, and
-// is not held against the plain ones, or it would deny everything.
+// A deny pattern speaks of more: of the other spellings Google's list has. A permission written
+// with an address is held under the plain name of its service, where the list says which
+// service that is (the BigQuery reservation permissions have the address
+// bigqueryreservation.googleapis.com and are bigquery.reservations.* in plain). A plain
+// permission is held against a pattern written with an address under the spellings with an
+// address that the list has for that very permission. A pattern that names one address
+// outright also speaks of every plain name of the service of that name, listed or not. A
+// pattern whose address has a wildcard (*.googleapis.com/*) does not: it would deny everything.
 //
 // An allow pattern is read narrowly. Written with an address, it allows the names written with
 // that address and no others. Written for a service, it allows the names of that service's own
@@ -206,11 +208,15 @@ func otherNames(platform, perm, pattern string, deny bool) []string {
 		}
 		return names
 	}
-	if address, _, ok := strings.Cut(pattern, "/"); deny && ok && !strings.ContainsAny(address, "*?[") {
+	address, _, withAddress := strings.Cut(pattern, "/")
+	if !deny || !withAddress {
+		return names
+	}
+	names = append(names, grant.GCPOtherNames(perm)...)
+	if !strings.ContainsAny(address, "*?[") {
 		if service, rest, ok := strings.Cut(perm, "."); ok && service != "" && rest != "" {
 			names = append(names, service+".googleapis.com/"+rest)
 		}
-		names = append(names, grant.GCPOtherNames(perm)...)
 	}
 	return names
 }

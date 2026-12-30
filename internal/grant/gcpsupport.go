@@ -2,6 +2,7 @@ package grant
 
 import (
 	_ "embed"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -58,15 +59,14 @@ func loadGCPSupport() {
 // plainServices works out, from a list of permissions, which service's plain names stand for
 // the names written with an address. Google's table has the BigQuery reservation permissions as
 // bigqueryreservation.googleapis.com/reservations.create and as bigquery.reservations.create:
-// the address is not the service's name there. For each address, the service is the one under
-// which most of the address's names are in the list a second time, if that is more than half
-// of them and no other service has as many. An address with no such service has none.
+// the address is not the service's name there. An address belongs to a service when every one
+// of the address's names is in the list a second time under that service, and under no other
+// service all of them are. A partner's address of which only some names recur under a Google
+// service of a like name is another product, and belongs to none.
 func plainServices(names []string) map[string]string {
-	listed := make(map[string]bool, len(names))
 	rests := map[string][]string{}    // address -> what follows the slash
 	services := map[string][]string{} // what follows the first dot -> the services before it
 	for _, name := range names {
-		listed[name] = true
 		if address, rest, ok := strings.Cut(name, "/"); ok {
 			rests[address] = append(rests[address], rest)
 		} else if service, rest, ok := strings.Cut(name, "."); ok {
@@ -81,28 +81,30 @@ func plainServices(names []string) map[string]string {
 				votes[service]++
 			}
 		}
-		best, most, tied := "", 0, false
+		var whole []string
 		for service, n := range votes {
-			switch {
-			case n > most:
-				best, most, tied = service, n, false
-			case n == most:
-				tied = true
+			if n == len(list) {
+				whole = append(whole, service)
 			}
 		}
-		if best != "" && !tied && 2*most > len(list) {
-			out[address] = best
+		if len(whole) == 1 {
+			out[address] = whole[0]
 		}
 	}
 	return out
 }
 
-// GCPOtherNames returns the other names Google's table knows a permission's service under. For
-// a name written with an address, that is the plain name of the same thing
-// (bigqueryreservation.googleapis.com/reservations.create: bigquery.reservations.create). For a
-// plain name, it is the name under each address of its service. Whether Google has the other
-// name as a permission of its own is not looked at: this is for holding a permission against
-// a pattern that was written for the other spelling.
+// GCPOtherNames returns the other spellings of a permission, for holding it against a pattern
+// that was written for the other one.
+//
+// A name written with an address has the plain name of its service, where Google's table says
+// which service the address belongs to (bigqueryreservation.googleapis.com/reservations.create:
+// bigquery.reservations.create). The plain name is given also when the table does not have it:
+// a permission newer than the table belongs to the same service.
+//
+// A plain name has the names with an address that the table itself has for that very
+// permission, and no others. bigquery.reservations.create is also written with the reservation
+// address, and bigquery.datasets.get is not.
 func GCPOtherNames(permission string) []string {
 	gcpSupport.once.Do(loadGCPSupport)
 	if address, rest, ok := strings.Cut(permission, "/"); ok {
@@ -116,8 +118,10 @@ func GCPOtherNames(permission string) []string {
 		return nil
 	}
 	var out []string
-	for _, address := range gcpSupport.addresses[service] {
-		out = append(out, address+"/"+rest)
+	for _, address := range append([]string{service + ".googleapis.com"}, gcpSupport.addresses[service]...) {
+		if twin := address + "/" + rest; gcpSupport.level[twin] != Unlisted && !slices.Contains(out, twin) {
+			out = append(out, twin)
+		}
 	}
 	return out
 }
