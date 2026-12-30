@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Eric-Jalal/upds/internal/manifest"
+	"github.com/Eric-Jalal/upds/internal/plugindir"
 	"github.com/Eric-Jalal/upds/internal/registry"
 	"github.com/Eric-Jalal/upds/internal/strict"
 )
@@ -227,16 +228,10 @@ func InstalledAs(path string) string {
 // packageOf returns host/namespace/name where parts begin with host, namespace, name, version
 // and platform, as a plugin directory has them.
 func packageOf(parts []string) string {
-	host, namespace, name, version, platform := parts[0], parts[1], parts[2], parts[3], parts[4]
-	switch {
-	case !strings.Contains(host, ".") || namespace == "" || name == "":
-		return ""
-	case version == "" || version[0] < '0' || version[0] > '9':
-		return ""
-	case strings.Count(platform, "_") != 1:
+	if !plugindir.Fits(parts[:plugindir.Places]) {
 		return ""
 	}
-	return host + "/" + namespace + "/" + name
+	return parts[0] + "/" + parts[1] + "/" + parts[2]
 }
 
 // SpeaksFor holds the provider a bundle names against the provider it is known to belong to: the

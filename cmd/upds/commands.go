@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Eric-Jalal/upds/internal/derive"
 	"github.com/Eric-Jalal/upds/internal/kube"
 	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/plan"
+	"github.com/Eric-Jalal/upds/internal/plugindir"
 	"github.com/Eric-Jalal/upds/internal/policy"
 	"github.com/Eric-Jalal/upds/internal/registry"
 	"github.com/Eric-Jalal/upds/internal/report"
@@ -65,29 +67,31 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 	}
 	var out []*manifest.Manifest
 	for _, dir := range dirs {
-		err := filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() || !strings.HasPrefix(e.Name(), "terraform-provider-") {
-				return err
-			}
+		binaries, err := providerBinaries(dir, func(what string) { fmt.Fprintf(os.Stderr, "upds: %s\n", what) })
+		if err != nil {
+			return nil, fmt.Errorf("providers in %s: %w", dir, err)
+		}
+		for _, path := range binaries {
+			name := filepath.Base(path)
 			ms, err := sdk.FindFile(path)
 			if refused := (*sdk.Refused)(nil); errors.As(err, &refused) {
 				// Whoever shipped it meant it to be read. Say why it is not, and go on without it.
-				fmt.Fprintf(os.Stderr, "upds: %s: %v\n", e.Name(), err)
-				return nil
+				fmt.Fprintf(os.Stderr, "upds: %s: %v\n", name, err)
+				continue
 			}
 			if err != nil {
-				return err
+				return nil, fmt.Errorf("providers in %s: %w", dir, err)
 			}
 			if len(ms) == 0 {
-				return nil
+				continue
 			}
 			// Which provider a file belongs to comes from where the tool installed it, not from
 			// what the file says of itself: a bundle that names another provider would change
 			// what is asked for that provider's resources.
 			installed := sdk.InstalledUnder(dir, path)
 			if err := sdk.SpeaksFor(ms, installed); err != nil {
-				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: %v\n", e.Name(), err)
-				return nil
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: %v\n", name, err)
+				continue
 			}
 			// Where the place says nothing, the file's own word is taken in one case only: the
 			// file lies right in a directory that was named by hand. Further down, a directory
@@ -96,27 +100,152 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 			loose := filepath.Dir(path) == filepath.Clean(dir)
 			switch {
 			case installed != "":
-				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", name, len(ms))
 			case byHand && loose:
-				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types, as %s by its own word\n", e.Name(), len(ms), sdk.Provider(ms))
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types, as %s by its own word\n", name, len(ms), sdk.Provider(ms))
 			case byHand:
-				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: nothing says which provider it is. Name the plugin directory itself with --providers (such as .terraform/providers), or a directory the binary lies right in\n", e.Name())
-				return nil
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: nothing says which provider it is. Name the plugin directory itself with --providers (such as .terraform/providers), or a directory the binary lies right in\n", name)
+				continue
 			default:
-				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: it is not where a provider is installed, so nothing says which provider it is\n", e.Name())
-				return nil
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: it is not where a provider is installed, so nothing says which provider it is\n", name)
+				continue
 			}
 			for _, m := range ms {
-				m.Origin = "provider:" + e.Name()
+				m.Origin = "provider:" + name
 			}
 			out = append(out, ms...)
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("providers in %s: %w", dir, err)
 		}
 	}
 	return out, nil
+}
+
+// providerEntries is how many entries the walk reads behind links before it gives up. A plugin
+// directory of many providers has a few for each. A link that leads to the root of a disk has
+// more.
+var providerEntries = 200000
+
+// providerBinaries lists the files named terraform-provider-* under dir, in the order a walk
+// gives them: by name, directory by directory. Where two versions of one provider are
+// installed, their declarations are merged in this order.
+//
+// Terraform and OpenTofu link a provider from a plugin cache or a mirror into the working
+// directory where they can, in place of copying it. The link they make is the provider's
+// platform directory, the fifth below the plugin directory:
+//
+//	<dir>/<host>/<namespace>/<name>/<version>/<os>_<arch>  ->  the same place in the cache
+//
+// When they search a plugin directory themselves, they follow a link in two places: the
+// directory itself, and a platform directory. The walk does the same. A link to a directory is
+// followed where a provider's platform directory stands, counted from dir, and dir itself may
+// be a link. No other link to a directory is followed: not one above a platform directory, not
+// one inside a provider's package, and none in a directory tree that is no plugin directory. A
+// link to a single file named terraform-provider-* is followed wherever it stands. The path
+// that is returned is the one under dir, the place the tool installed the provider at, and not
+// where a link leads.
+//
+// So the walk goes through one link below dir at most and cannot go in a circle. What dir
+// itself holds is walked whole, however large it is. What lies behind links is counted, and
+// past providerEntries the walk ends with an error: half a walk would give a result that
+// depends on where it stopped.
+//
+// note is told of what is passed over at a place where a provider is, or seems to be,
+// installed: a platform directory or a provider binary that is a link to nowhere, a link to a
+// directory above a platform directory, and a link that looks like a platform directory and
+// does not stand at a provider's place. A directory that cannot be read is an error, wherever
+// it lies, and so is a platform directory behind a link that may not be looked at: passing
+// either over would leave a provider's declarations out.
+func providerBinaries(dir string, note func(string)) ([]string, error) {
+	named, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := os.Stat(dir); err != nil {
+		return nil, err
+	} else if !st.IsDir() {
+		return nil, errors.New("it is not a directory. Name the plugin directory (such as .terraform/providers), or a directory the provider binary lies right in")
+	}
+	var out []string
+	behindLinks := 0
+	// places are the names of the directories from dir down to path. via is the last link the
+	// walk went through to get here, or empty.
+	var walk func(path string, places []string, via string) error
+	walk = func(path string, places []string, via string) error {
+		list, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		for _, e := range list {
+			full := filepath.Join(path, e.Name())
+			if via != "" {
+				if behindLinks++; behindLinks > providerEntries {
+					return fmt.Errorf("more than %d entries lie behind its links, the last of them %s: this is no plugin directory. Remove the link, or name the plugin directory itself", providerEntries, via)
+				}
+			}
+			here := append(places[:len(places):len(places)], e.Name())
+			binary := strings.HasPrefix(e.Name(), "terraform-provider-")
+			switch {
+			case e.IsDir():
+				if err := walk(full, here, via); err != nil {
+					return err
+				}
+			case e.Type().IsRegular():
+				if binary {
+					out = append(out, full)
+				}
+			default:
+				// A link, of whatever kind the system has. Where it stands decides what it is.
+				n := len(here)
+				place := plugindir.Fits(here)              // one of the five directories of a provider's place
+				platform := place && n == plugindir.Places // the last of them: the one the tools link
+				inPackage := n > plugindir.Places && plugindir.Fits(here[:plugindir.Places])
+				// A version and a platform by their names, and not at a provider's place: dir is
+				// not the plugin directory, or the host is no name with a dot in it.
+				stray := !place && !inPackage && n >= 2 && plugindir.Version(here[n-2]) && plugindir.Platform(here[n-1])
+				if !binary && !place && !stray {
+					continue
+				}
+				info, err := os.Stat(full) // through the link, to what it leads to
+				switch {
+				case leadsNowhere(err):
+					if binary || platform {
+						note(full + " is a link that leads nowhere, so what is installed there cannot be read. It is passed over")
+					}
+				case err != nil:
+					if binary || platform {
+						return err
+					}
+				case info.IsDir() && platform:
+					if err := walk(full, here, full); err != nil {
+						return err
+					}
+				case info.IsDir() && place:
+					note(full + " is a link to a directory and is not followed. Terraform and OpenTofu do not follow it either: in a plugin directory, only the directory itself and a provider's platform directory may be links")
+				case info.IsDir() && stray:
+					note(full + " looks like a provider's platform directory, and it does not stand at a provider's place below " + dir + ": host, namespace, name, version, platform, where the host is a name with a dot in it. It is not followed. If " + dir + " is not the plugin directory, name the plugin directory itself with --providers (such as .terraform/providers)")
+				case info.Mode().IsRegular() && binary:
+					out = append(out, full)
+				}
+			}
+		}
+		return nil
+	}
+	via := ""
+	if !named.IsDir() {
+		via = dir // the directory that was named is a link itself: what it leads to is counted
+	}
+	if err := walk(dir, nil, via); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// leadsNowhere reports whether a link could not be followed because there is nothing where it
+// points: the target is gone, a directory on the way to it is a file now, or the link leads to
+// itself.
+func leadsNowhere(err error) bool {
+	// What Windows says of a link that leads to itself (ERROR_CANT_RESOLVE_FILENAME).
+	const cannotResolve = syscall.Errno(1921)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) || errors.Is(err, cannotResolve)
 }
 
 // derive reads the plan and derives the report.
