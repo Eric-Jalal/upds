@@ -110,6 +110,10 @@ type Request struct {
 	// RepeatOf is the earlier request people approved, when this one was granted without a
 	// person because everything it asks for was in that one (the target's repeat_within).
 	RepeatOf string `json:"repeat_of,omitempty"`
+	// PolicyChars is the size of the inline policy the grant is written as, in characters as
+	// AWS counts them (AWS). AWS gives a role 10,240 of them for all its inline policies, so the
+	// grants that runs of one target hold at the same time share that space.
+	PolicyChars int `json:"policy_chars,omitempty"`
 	// AboveProject are the permissions that apply above the project, at an organization, a
 	// folder or a billing account (Google Cloud). A grant in the project cannot give them: they
 	// are left out of it, and the approver is told before deciding.

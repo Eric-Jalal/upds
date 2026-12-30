@@ -155,6 +155,10 @@
     "source": "AWS IAM quotas: the inline policies of a role cannot exceed 10,240 characters in total",
     "read": "2026-12-22"
   },
+  "aws_example_grant_chars": {
+    "value": 3339,
+    "source": "the inline policy a grant for examples/aws-localstack/plan-create.json is written as, in characters as AWS counts them, counted by a test of the approval service"
+  },
   "gcp_custom_role_supported": {
     "value": 2567,
     "source": "the distinct permissions of the generated Google catalog held against Google's table of custom role support (internal/grant/gcp-custom-role-support.txt)",

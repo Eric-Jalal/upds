@@ -331,7 +331,9 @@ until the grant is in effect for the apply identity before Terraform starts.
 access first. `upds request --phase plan` asks for exactly the reads of the resource types in the
 configuration and its modules. With `plan_reads: auto`, the broker grants them without a person
 when none of them is risky; reading secret values is risky, so a configuration that manages
-secret versions still waits for a person. Data sources upds has no declaration for are listed,
+secret versions still waits for a person. If the broker cannot take that decision at the moment
+the request arrives, the request waits for a person too: the approvers are told, and the run
+has its request. Data sources upds has no declaration for are listed,
 never granted for: many make no calls, and one that does fails the plan for lack of permission.
 The state backend's permissions go under `extra:` in the target and come with every grant.
 
@@ -785,6 +787,16 @@ Cloud reads it as intended is not verified.
 * IAM changes take seconds to a few minutes to apply. `upds request` waits on Google Cloud. On
   AWS it waits 10 seconds.
 * At most `slots` runs per target hold a grant at the same time.
+* An AWS grant is an inline policy of the role, and AWS takes at most 10,240 characters for all
+  inline policies of a role together. A request whose grant is larger than that by itself is
+  refused when it arrives, with its size: such a change has to be split. The grants that runs
+  of one target hold at the same time share that room. Where a grant takes more than an even
+  share of it, the approval page says so before anyone decides: another run's grant may then
+  not fit, and would fail after its approval. The repository's own example of seven resources
+  is a policy of 3,339 characters: three such grants at a time fill 98 % of the room, and a
+  change a little larger does not fit three times. A target with large changes is better off
+  with `slots: 1` or `slots: 2`. Grants as managed policies, which have more room, are not
+  built.
 * The broker keeps its state in Cloud Storage (or a directory, for one instance). An AWS-hosted
   broker can use the directory store on a single task for now.
 * No Azure grants yet. The declarations and reports cover Azure. The grant does not.

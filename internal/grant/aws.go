@@ -263,6 +263,22 @@ func credsOf(id, secret, token *string, exp *time.Time) (aws.Credentials, error)
 	return c, nil
 }
 
+// AWSPolicySize is the size, as AWS counts it, of the inline policy that a grant of these
+// actions is written as: one statement per service, each with the grant's mark in its id and
+// the grant's end as a condition. AWS takes at most policy.AWSInlineRoleLimit characters for all
+// inline policies of a role together.
+//
+// The size is the same for every grant of the same actions but for the mark, which is longer
+// when a grantor writes the grant than when the approval service does. The longer one is taken.
+func AWSPolicySize(actions []string) (int, error) {
+	longestMark := grantMark("o-" + strings.Repeat("0", 24))
+	p, _, err := policy.NewAWSPolicy(sorted(actions), policy.AWSOptions{Expires: time.Unix(0, 0), SidSuffix: longestMark})
+	if err != nil {
+		return 0, err
+	}
+	return p.Size(), nil
+}
+
 func policyDocument(actions []string, opts policy.AWSOptions, limit int) (string, []string, error) {
 	p, widened, err := policy.NewAWSPolicy(actions, opts)
 	if err != nil {
