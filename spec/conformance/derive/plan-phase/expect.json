@@ -1,0 +1,27 @@
+{
+ "about": "Before a plan exists, a request is derived from the types of the configuration: for each type the operations of read, and nothing of create, update or delete. No condition can be decided yet, so a conditional read is in the request and is named as undecided. A data source is read like the managed resource of the same type name. A type that is both is read once. A managed type with no manifest is reported. A data source type with no manifest is reported apart and asks for nothing.",
+ "rules": [
+  "R-5"
+ ],
+ "permissions": {
+  "gcp": [
+   "demo.alphas.get",
+   "demo.alphas.getIamPolicy",
+   "demo.betas.get",
+   "demo.gammas.get"
+  ]
+ },
+ "undecided": {
+  "gcp": [
+   "demo.alphas.getIamPolicy"
+  ]
+ },
+ "without_manifest": [
+  "example_unknown"
+ ],
+ "with_gaps": [],
+ "destroyed": [],
+ "data_sources_without_manifest": [
+  "example_no_manifest"
+ ]
+}

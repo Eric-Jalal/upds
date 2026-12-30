@@ -1,0 +1,217 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.9.8",
+ "resource_changes": [
+  {
+   "address": "example_store.new",
+   "mode": "managed",
+   "type": "example_store",
+   "name": "new",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "s",
+     "labels": {
+      "team": "a"
+     },
+     "kms_key": null,
+     "service_account": null,
+     "tier": "archive",
+     "size": 3,
+     "public": false,
+     "versioning": true,
+     "tags": [],
+     "note": "",
+     "rule": [
+      {
+       "kind": "expire",
+       "days": 30
+      },
+      {
+       "kind": "move",
+       "days": 90
+      }
+     ]
+    },
+    "after_unknown": {
+     "kms_key": true,
+     "service_account": true,
+     "id": true
+    }
+   }
+  },
+  {
+   "address": "example_store.kept",
+   "mode": "managed",
+   "type": "example_store",
+   "name": "kept",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "before": {
+     "name": "k",
+     "labels": {
+      "team": "a"
+     },
+     "tier": "archive",
+     "size": 3,
+     "rule": [
+      {
+       "kind": "expire",
+       "days": 30
+      },
+      {
+       "kind": "move",
+       "days": 90
+      }
+     ]
+    },
+    "after": {
+     "name": "k",
+     "labels": {
+      "team": "b"
+     },
+     "tier": "archive",
+     "size": 4,
+     "rule": [
+      {
+       "kind": "expire",
+       "days": 31
+      },
+      {
+       "kind": "move",
+       "days": 90
+      }
+     ]
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_store.old",
+   "mode": "managed",
+   "type": "example_store",
+   "name": "old",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "name": "o",
+     "kms_key": "keys/1",
+     "tier": "archive"
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  }
+ ],
+ "configuration": {
+  "root_module": {
+   "resources": [
+    {
+     "address": "example_store.new",
+     "mode": "managed",
+     "type": "example_store",
+     "name": "new",
+     "expressions": {
+      "name": {
+       "constant_value": "s"
+      },
+      "labels": {
+       "constant_value": {
+        "team": "a"
+       }
+      },
+      "kms_key": {
+       "references": [
+        "example_key.k.id",
+        "example_key.k"
+       ]
+      },
+      "tier": {
+       "constant_value": "archive"
+      },
+      "size": {
+       "constant_value": 3
+      },
+      "public": {
+       "constant_value": false
+      },
+      "versioning": {
+       "constant_value": true
+      },
+      "tags": {
+       "constant_value": []
+      },
+      "rule": [
+       {
+        "kind": {
+         "constant_value": "expire"
+        },
+        "days": {
+         "constant_value": 30
+        }
+       },
+       {
+        "kind": {
+         "constant_value": "move"
+        },
+        "days": {
+         "constant_value": 90
+        }
+       }
+      ]
+     }
+    },
+    {
+     "address": "example_store.kept",
+     "mode": "managed",
+     "type": "example_store",
+     "name": "kept",
+     "expressions": {
+      "name": {
+       "constant_value": "k"
+      },
+      "labels": {
+       "constant_value": {
+        "team": "b"
+       }
+      },
+      "tier": {
+       "constant_value": "archive"
+      },
+      "size": {
+       "constant_value": 4
+      },
+      "rule": [
+       {
+        "kind": {
+         "constant_value": "expire"
+        },
+        "days": {
+         "constant_value": 31
+        }
+       },
+       {
+        "kind": {
+         "constant_value": "move"
+        },
+        "days": {
+         "constant_value": 90
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

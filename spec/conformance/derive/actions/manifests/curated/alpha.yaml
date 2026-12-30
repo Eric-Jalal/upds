@@ -1,0 +1,27 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/alpha
+aliases:
+  terraform: [example_alpha]
+actions:
+  create:
+    operations:
+      - call: demo.alphas.create
+        permissions: [demo.alphas.create]
+  read:
+    operations:
+      - call: demo.alphas.get
+        permissions: [demo.alphas.get]
+  update:
+    operations:
+      - call: demo.alphas.patch
+        permissions: [demo.alphas.update]
+  delete:
+    operations:
+      - call: demo.alphas.delete
+        permissions: [demo.alphas.delete]
+        destructive: true
+provenance:
+  method: documentation

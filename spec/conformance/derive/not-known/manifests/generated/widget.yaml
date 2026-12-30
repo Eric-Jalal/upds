@@ -1,0 +1,23 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/widget
+aliases:
+  terraform: [example_widget]
+actions:
+  create:
+    operations:
+      - call: demo.widgets.create
+        permissions: [demo.widgets.create]
+      - call: demo.widgets.tune
+        permissions: []
+        permission_source: none
+  read:
+    operations:
+      - call: demo.widgets.get
+        permissions: [demo.widgets.get]
+provenance:
+  method: generated
+gaps:
+  - "no permission known for the call demo.widgets.tune"

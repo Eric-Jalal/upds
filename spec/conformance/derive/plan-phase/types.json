@@ -1,0 +1,12 @@
+{
+ "resource_types": [
+  "example_alpha",
+  "example_beta",
+  "example_unknown"
+ ],
+ "data_source_types": [
+  "example_gamma",
+  "example_beta",
+  "example_no_manifest"
+ ]
+}

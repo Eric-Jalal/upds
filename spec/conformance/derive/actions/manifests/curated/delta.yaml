@@ -1,0 +1,27 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/delta
+aliases:
+  terraform: [example_delta]
+actions:
+  create:
+    operations:
+      - call: demo.deltas.create
+        permissions: [demo.deltas.create]
+  read:
+    operations:
+      - call: demo.deltas.get
+        permissions: [demo.deltas.get]
+  update:
+    operations:
+      - call: demo.deltas.patch
+        permissions: [demo.deltas.update]
+  delete:
+    operations:
+      - call: demo.deltas.delete
+        permissions: [demo.deltas.delete]
+        destructive: true
+provenance:
+  method: documentation

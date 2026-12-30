@@ -1,0 +1,324 @@
+{
+ "about": "Permission manifests a reader has to take, and manifests it has to refuse, each for one rule of document 1. The JSON Schema (schema/upds-1.1.schema.json) gives the same verdict on every one of them, but for the cases marked \"schema\": false. Those are about the text and not about the value: a member that stands twice, and a second document.",
+ "cases": [
+  {
+   "file": "valid/every-member.yaml",
+   "valid": true
+  },
+  {
+   "file": "valid/gaps.yaml",
+   "valid": true
+  },
+  {
+   "file": "valid/kubernetes.yaml",
+   "valid": true
+  },
+  {
+   "file": "valid/none-and-no-permissions-member.yaml",
+   "valid": true
+  },
+  {
+   "file": "valid/only-gaps.yaml",
+   "valid": true
+  },
+  {
+   "file": "valid/other-model.yaml",
+   "valid": true
+  },
+  {
+   "file": "valid/other-platform.yaml",
+   "valid": true
+  },
+  {
+   "file": "valid/topic.json",
+   "valid": true
+  },
+  {
+   "file": "valid/topic.yaml",
+   "valid": true
+  },
+  {
+   "file": "valid/version-1.0.yaml",
+   "valid": true
+  },
+  {
+   "file": "invalid/unknown-member.yaml",
+   "valid": false,
+   "rule": "M-2",
+   "why": "a member the format does not define"
+  },
+  {
+   "file": "invalid/unknown-member-of-provider.yaml",
+   "valid": false,
+   "rule": "M-2",
+   "why": "a member the format does not define, one level down"
+  },
+  {
+   "file": "invalid/member-in-capitals.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "Permissions is not permissions: a member's name is exact"
+  },
+  {
+   "file": "invalid/member-twice.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "the member platform stands twice",
+   "schema": false
+  },
+  {
+   "file": "invalid/two-documents.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a manifest is one document",
+   "schema": false
+  },
+  {
+   "file": "invalid/member-with-no-value.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "when is written with nothing after it. Read as absent, it would make the call unconditional"
+  },
+  {
+   "file": "invalid/version-without-quotes.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "the version is a text. Without quotes it is the number 1.1"
+  },
+  {
+   "file": "invalid/no-platform.yaml",
+   "valid": false,
+   "rule": "M-2",
+   "why": "a required member is missing"
+  },
+  {
+   "file": "invalid/no-provider.yaml",
+   "valid": false,
+   "rule": "M-2",
+   "why": "a manifest names the provider it is about"
+  },
+  {
+   "file": "invalid/provider-without-a-name.yaml",
+   "valid": false,
+   "rule": "M-2",
+   "why": "provider.name is required"
+  },
+  {
+   "file": "invalid/no-provenance.yaml",
+   "valid": false,
+   "rule": "M-2",
+   "why": "a manifest says how it was made"
+  },
+  {
+   "file": "invalid/unknown-version.yaml",
+   "valid": false,
+   "rule": "M-3",
+   "why": "a version no reader of this draft knows"
+  },
+  {
+   "file": "invalid/resource-of-another-platform.yaml",
+   "valid": false,
+   "rule": "M-4",
+   "why": "the resource does not start with the platform"
+  },
+  {
+   "file": "invalid/resource-shape.yaml",
+   "valid": false,
+   "rule": "M-4",
+   "why": "the resource is not platform/service/type in lower case"
+  },
+  {
+   "file": "invalid/unknown-platform.yaml",
+   "valid": false,
+   "rule": "M-2",
+   "why": "a platform the format does not have"
+  },
+  {
+   "file": "invalid/model-of-another-platform.yaml",
+   "valid": false,
+   "rule": "M-5",
+   "why": "the permission model belongs to another platform"
+  },
+  {
+   "file": "invalid/unknown-action.yaml",
+   "valid": false,
+   "rule": "M-6",
+   "why": "an action the format does not have"
+  },
+  {
+   "file": "invalid/no-actions-and-no-gaps.yaml",
+   "valid": false,
+   "rule": "M-6",
+   "why": "no action and no word on why"
+  },
+  {
+   "file": "invalid/unknown-method.yaml",
+   "valid": false,
+   "rule": "M-7",
+   "why": "a method the format does not have"
+  },
+  {
+   "file": "invalid/day-that-is-no-day.yaml",
+   "valid": false,
+   "rule": "M-7",
+   "why": "last_reviewed is a day written as 2026-12-16"
+  },
+  {
+   "file": "invalid/unknown-member-of-operation.yaml",
+   "valid": false,
+   "rule": "M-8",
+   "why": "an operation with a member the format does not define"
+  },
+  {
+   "file": "invalid/empty-call.yaml",
+   "valid": false,
+   "rule": "M-8",
+   "why": "an operation that names no call"
+  },
+  {
+   "file": "invalid/blank-call.yaml",
+   "valid": false,
+   "rule": "M-8",
+   "why": "a call of two spaces names no call"
+  },
+  {
+   "file": "invalid/no-call.yaml",
+   "valid": false,
+   "rule": "M-8",
+   "why": "an operation without the member call"
+  },
+  {
+   "file": "invalid/permission-with-a-space.yaml",
+   "valid": false,
+   "rule": "M-9",
+   "why": "a permission with a space in it: two permissions written as one"
+  },
+  {
+   "file": "invalid/permission-with-a-no-break-space.yaml",
+   "valid": false,
+   "rule": "M-9",
+   "why": "white space of any kind, here a no-break space (U+00A0)"
+  },
+  {
+   "file": "invalid/empty-permission.yaml",
+   "valid": false,
+   "rule": "M-9",
+   "why": "a permission that is empty"
+  },
+  {
+   "file": "invalid/no-permissions.yaml",
+   "valid": false,
+   "rule": "M-10",
+   "why": "no permissions, and not said to be unknown"
+  },
+  {
+   "file": "invalid/no-permissions-member.yaml",
+   "valid": false,
+   "rule": "M-10",
+   "why": "no permissions member, and not said to be unknown"
+  },
+  {
+   "file": "invalid/none-with-permissions.yaml",
+   "valid": false,
+   "rule": "M-10",
+   "why": "permission_source none says they are not known, and the call lists some"
+  },
+  {
+   "file": "invalid/unknown-permission-source.yaml",
+   "valid": false,
+   "rule": "M-11",
+   "why": "a permission_source the format does not have"
+  },
+  {
+   "file": "invalid/condition-of-two-forms.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "a condition of two forms at once"
+  },
+  {
+   "file": "invalid/condition-with-an-unknown-operator.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "an operator the format does not have"
+  },
+  {
+   "file": "invalid/condition-eq-without-a-value.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "eq with nothing to compare with"
+  },
+  {
+   "file": "invalid/condition-in-with-one-value.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "in compares with a list"
+  },
+  {
+   "file": "invalid/condition-exists-with-a-value.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "exists takes no value. The author probably meant eq"
+  },
+  {
+   "file": "invalid/condition-without-an-attribute.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "an operator with no attribute"
+  },
+  {
+   "file": "invalid/condition-without-an-operator.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "an attribute with no operator"
+  },
+  {
+   "file": "invalid/condition-all-of-nothing.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "all of an empty list"
+  },
+  {
+   "file": "invalid/condition-that-is-empty.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "a condition of no form"
+  },
+  {
+   "file": "invalid/condition-with-an-unknown-member.yaml",
+   "valid": false,
+   "rule": "M-12",
+   "why": "a condition with a member the format does not define"
+  },
+  {
+   "file": "invalid/unknown-update-strategy.yaml",
+   "valid": false,
+   "rule": "M-16",
+   "why": "update_strategy is in-place, replace or conditional"
+  },
+  {
+   "file": "invalid/unknown-destructive-action.yaml",
+   "valid": false,
+   "rule": "M-16",
+   "why": "destructive_actions names actions of the format"
+  },
+  {
+   "file": "invalid/member-twice.json",
+   "valid": false,
+   "rule": "M-1",
+   "why": "the member platform stands twice, in JSON",
+   "schema": false
+  },
+  {
+   "file": "invalid/member-in-capitals.json",
+   "valid": false,
+   "rule": "M-1",
+   "why": "Permissions is not permissions, in JSON, where some readers would take it"
+  },
+  {
+   "file": "invalid/null-member.json",
+   "valid": false,
+   "rule": "M-1",
+   "why": "when is null. Read as absent, it would make the call unconditional"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "about": "The manifests of the case refine, and a bucket with a key that is public: the conditions of the curated manifest hold.",
+ "rules": [
+  "M-18"
+ ],
+ "permissions": {
+  "gcp": [
+   "demo.buckets.create",
+   "demo.buckets.get",
+   "demo.buckets.getIamPolicy",
+   "demo.buckets.log",
+   "demo.buckets.setIamPolicy",
+   "demo.buckets.setLabels",
+   "demo.buckets.tune",
+   "demo.keys.use"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [],
+ "with_gaps": [],
+ "destroyed": []
+}

@@ -1,0 +1,29 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/bucket
+aliases:
+  terraform: [example_bucket]
+actions:
+  create:
+    operations:
+      - call: demo.buckets.create
+        permissions: [demo.buckets.create, demo.buckets.setLabels]
+      - call: demo.keys.use
+        permissions: [demo.keys.use]
+      - call: demo.buckets.setPolicy
+        permissions: [demo.buckets.getIamPolicy, demo.buckets.setIamPolicy]
+      - call: demo.buckets.log
+        permissions: [demo.buckets.log]
+      - call: demo.buckets.tune
+        permissions: []
+        permission_source: none
+  read:
+    operations:
+      - call: demo.buckets.get
+        permissions: [demo.buckets.get]
+provenance:
+  method: generated
+gaps:
+  - "no permission known for the call demo.buckets.tune"

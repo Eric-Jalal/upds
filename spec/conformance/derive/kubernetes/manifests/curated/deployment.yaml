@@ -1,0 +1,29 @@
+upds: "1.1"
+platform: kubernetes
+permission_model: kubernetes-rbac
+provider: {name: example/kubernetes}
+resource: kubernetes/apps/deployment
+aliases:
+  terraform: [example_deployment]
+actions:
+  create:
+    operations:
+      - call: "apps/deployments:create"
+        permissions: ["apps/deployments:create"]
+  read:
+    operations:
+      - call: "apps/deployments:get"
+        permissions: ["apps/deployments:get"]
+      - call: "core/pods:list"
+        purpose: wait for the rollout
+        permissions: ["core/pods:list"]
+  update:
+    operations:
+      - call: "apps/deployments:patch"
+        permissions: ["apps/deployments:patch"]
+  delete:
+    operations:
+      - call: "apps/deployments:delete"
+        permissions: ["apps/deployments:delete"]
+provenance:
+  method: documentation

@@ -1,0 +1,37 @@
+{
+ "about": "What is planned for a resource decides which actions of its manifest are derived. A resource that is created is read back. One that does not change is still read. A replacement is a delete and a create, whichever comes first. A data source stands among a plan's changes when the plan could not read it yet: the apply reads it, like the managed resource of the same type name. One with no manifest is reported apart and asks for nothing.",
+ "rules": [
+  "R-1",
+  "R-4",
+  "R-9"
+ ],
+ "permissions": {
+  "gcp": [
+   "demo.alphas.create",
+   "demo.alphas.get",
+   "demo.betas.get",
+   "demo.betas.update",
+   "demo.deltas.create",
+   "demo.deltas.delete",
+   "demo.deltas.get",
+   "demo.epsilons.create",
+   "demo.epsilons.delete",
+   "demo.epsilons.get",
+   "demo.etas.get",
+   "demo.gammas.delete",
+   "demo.gammas.get",
+   "demo.zetas.get"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [],
+ "with_gaps": [],
+ "destroyed": [
+  "example_delta.replaced",
+  "example_epsilon.replaced_the_other_way",
+  "example_gamma.gone"
+ ],
+ "data_sources_without_manifest": [
+  "example_theta"
+ ]
+}

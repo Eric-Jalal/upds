@@ -1,0 +1,20 @@
+{
+ "about": "Two manifests for one type. The curated one refines the generated one. A permission only the generated one names stays (setLabels, under the call both name; log, under a call only the generated one names). A permission the curated one names is needed when the curated one says: keys.use only with a key, although the generated manifest asked for it always. A permission the generated one names for a call that the curated one makes conditional is needed when that call is made (getIamPolicy). The gap of the generated manifest is settled by the curated one, which is not generated. This bucket has no key and is not public.",
+ "rules": [
+  "M-18",
+  "M-17"
+ ],
+ "permissions": {
+  "gcp": [
+   "demo.buckets.create",
+   "demo.buckets.get",
+   "demo.buckets.log",
+   "demo.buckets.setLabels",
+   "demo.buckets.tune"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [],
+ "with_gaps": [],
+ "destroyed": []
+}

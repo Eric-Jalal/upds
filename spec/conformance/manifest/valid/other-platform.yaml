@@ -1,0 +1,12 @@
+upds: "1.1"
+resource: other/demo/thing
+platform: other
+permission_model: other
+provider: {name: example/example}
+actions:
+  read:
+    operations:
+      - call: demo.things.get
+        permissions: [demo.things.get]
+provenance:
+  method: documentation

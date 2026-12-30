@@ -1,0 +1,55 @@
+{
+ "about": "Every permission of a request has its reasons: which resource, which action, which call, and the call's purpose where the manifest gives one. A permission its manifest lists as sensitive is marked as sensitive, also where the deriver has no rule of its own for it: 'sensitive' lists permissions that have to be marked, and a deriver's own rules may mark more.",
+ "rules": [
+  "R-10",
+  "R-11"
+ ],
+ "permissions": {
+  "other": [
+   "vault.items.create",
+   "vault.items.get",
+   "vault.items.read"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [],
+ "with_gaps": [],
+ "destroyed": [],
+ "reasons": {
+  "other": {
+   "vault.items.create": [
+    {
+     "resource": "example_vault.a",
+     "action": "create",
+     "call": "vault.create",
+     "purpose": "create the item and read back what the service stored"
+    }
+   ],
+   "vault.items.read": [
+    {
+     "resource": "example_vault.a",
+     "action": "create",
+     "call": "vault.create",
+     "purpose": "create the item and read back what the service stored"
+    }
+   ],
+   "vault.items.get": [
+    {
+     "resource": "example_vault.a",
+     "action": "read",
+     "call": "vault.get"
+    },
+    {
+     "resource": "example_vault.b",
+     "action": "read",
+     "call": "vault.get"
+    }
+   ]
+  }
+ },
+ "sensitive": {
+  "other": [
+   "vault.items.read"
+  ]
+ }
+}

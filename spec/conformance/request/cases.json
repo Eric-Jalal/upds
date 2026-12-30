@@ -1,0 +1,246 @@
+{
+ "about": "Permission requests, each with the text its digest is taken over and the digest (document 2, R-14). The requests under 'invalid' have no digest (R-13).",
+ "invalid": [
+  {
+   "name": "a grantee with a line feed",
+   "rule": "R-13",
+   "why": "In the text the digest is taken over, the second line would pass for the plan.",
+   "request": {
+    "id": "r-7",
+    "target": "prod",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "someone\nplan:77ddfb898d260e3b10990dcc3789ea8bd9a7aba33680543f531dc7d842f55b79",
+    "plan_sha256": "daa4a0755f0c92cf970a92745685cfcfd9662b2a6a581cb591ff5e0eaad8c5a5",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "a.b.c"
+    ]
+   }
+  },
+  {
+   "name": "a permission with a line feed",
+   "rule": "R-13",
+   "why": "One permission would pass for two.",
+   "request": {
+    "id": "r-8",
+    "target": "prod",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "serviceAccount:apply@my-project.iam.gserviceaccount.com",
+    "plan_sha256": "72ba3c5b0d80716fa98906bb126b0c853188d84143ea01765c0943a6e035328b",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "a.b.c\nd.e.f"
+    ]
+   }
+  },
+  {
+   "name": "a permission with a carriage return",
+   "rule": "R-13",
+   "why": "A reader that takes a carriage return for the end of a line would see two permissions.",
+   "request": {
+    "id": "r-9",
+    "target": "prod",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "serviceAccount:apply@my-project.iam.gserviceaccount.com",
+    "plan_sha256": "dca0535497dc05509415418109e5aac47c57e69537a75d88f1a7725718ecbc52",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "a.b.c\rd.e.f"
+    ]
+   }
+  },
+  {
+   "name": "a target with a carriage return and a line feed",
+   "rule": "R-13",
+   "why": "No member holds a line break.",
+   "request": {
+    "id": "r-10",
+    "target": "prod\r\nphase:plan",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "serviceAccount:apply@my-project.iam.gserviceaccount.com",
+    "plan_sha256": "d26e9e0152c1ccef6219581b8182f38d8e786f21f0927526a9f7b9d420633d9f",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "a.b.c"
+    ]
+   }
+  },
+  {
+   "name": "an id with a line feed",
+   "rule": "R-13",
+   "why": "No member holds a line break.",
+   "request": {
+    "id": "r-11\nid:r-1",
+    "target": "prod",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "serviceAccount:apply@my-project.iam.gserviceaccount.com",
+    "plan_sha256": "5385c06f510085ae90f7b896a0b4bcc19d444da987aabfbcf8621b42498695d9",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "a.b.c"
+    ]
+   }
+  }
+ ],
+ "requests": [
+  {
+   "name": "an apply on Google Cloud",
+   "request": {
+    "id": "k3x7q2vd5mz9a1b4",
+    "target": "prod",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "serviceAccount:apply@my-project.iam.gserviceaccount.com",
+    "plan_sha256": "b3267ab308863b90dc9a351830872916d6c5f5bd639f558a738b12188e215680",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "pubsub.topics.create",
+     "pubsub.topics.get",
+     "storage.buckets.create",
+     "storage.buckets.get"
+    ]
+   },
+   "text": "upds-request/v1\nid:k3x7q2vd5mz9a1b4\ntarget:prod\nphase:apply\nplatform:gcp\ngrantee:serviceAccount:apply@my-project.iam.gserviceaccount.com\nplan:b3267ab308863b90dc9a351830872916d6c5f5bd639f558a738b12188e215680\nseconds:1800\nstands:0\npermissions:4\npubsub.topics.create\npubsub.topics.get\nstorage.buckets.create\nstorage.buckets.get\n",
+   "digest": "6ca1810f62002d3b0f47756c0e9146a203305be0b2863d7ee511ebce3d298c38"
+  },
+  {
+   "name": "the reads of a plan, before any plan exists",
+   "request": {
+    "id": "r-plan-1",
+    "target": "prod",
+    "phase": "plan",
+    "platform": "aws",
+    "grantee": "role/terraform-apply",
+    "plan_sha256": "",
+    "ttl_seconds": 900,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "s3:GetBucketPolicy",
+     "s3:ListBucket"
+    ]
+   },
+   "text": "upds-request/v1\nid:r-plan-1\ntarget:prod\nphase:plan\nplatform:aws\ngrantee:role/terraform-apply\nplan:\nseconds:900\nstands:0\npermissions:2\ns3:GetBucketPolicy\ns3:ListBucket\n",
+   "digest": "51433cf0b4074c1cd382f0ac963097bad7505c3007b8e99b97a7b0590b68528b"
+  },
+  {
+   "name": "an approval that stands for a week",
+   "request": {
+    "id": "r-2",
+    "target": "prod",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "serviceAccount:apply@my-project.iam.gserviceaccount.com",
+    "plan_sha256": "6aba216a9cfad9614bd162394bdc5c09693a2112f5c2dbe8035b4de643eba8d1",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 604800,
+    "permissions": [
+     "pubsub.topics.create"
+    ]
+   },
+   "text": "upds-request/v1\nid:r-2\ntarget:prod\nphase:apply\nplatform:gcp\ngrantee:serviceAccount:apply@my-project.iam.gserviceaccount.com\nplan:6aba216a9cfad9614bd162394bdc5c09693a2112f5c2dbe8035b4de643eba8d1\nseconds:1800\nstands:604800\npermissions:1\npubsub.topics.create\n",
+   "digest": "64df7ed006e79f1c018019f7e118740fecc826fe9eaa38f04f3a095421c68e0e"
+  },
+  {
+   "name": "the same request, standing for nothing",
+   "request": {
+    "id": "r-2",
+    "target": "prod",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "serviceAccount:apply@my-project.iam.gserviceaccount.com",
+    "plan_sha256": "6aba216a9cfad9614bd162394bdc5c09693a2112f5c2dbe8035b4de643eba8d1",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "pubsub.topics.create"
+    ]
+   },
+   "text": "upds-request/v1\nid:r-2\ntarget:prod\nphase:apply\nplatform:gcp\ngrantee:serviceAccount:apply@my-project.iam.gserviceaccount.com\nplan:6aba216a9cfad9614bd162394bdc5c09693a2112f5c2dbe8035b4de643eba8d1\nseconds:1800\nstands:0\npermissions:1\npubsub.topics.create\n",
+   "digest": "a47f856b91d078f2d1bfe93fba341214332933cfcbb2f115bb84d33cf27f537d"
+  },
+  {
+   "name": "permissions with a place, on Kubernetes",
+   "request": {
+    "id": "r-3",
+    "target": "shop",
+    "phase": "apply",
+    "platform": "kubernetes",
+    "grantee": "User:ci:9001",
+    "plan_sha256": "bcacff6b8fdc49b10b1a1aebba8655a39e22c599d0210d52e07bcd1db65bba29",
+    "ttl_seconds": 600,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "apps/deployments:patch@shop#web",
+     "core/secrets:create@shop",
+     "core/secrets:get@billing#key"
+    ]
+   },
+   "text": "upds-request/v1\nid:r-3\ntarget:shop\nphase:apply\nplatform:kubernetes\ngrantee:User:ci:9001\nplan:bcacff6b8fdc49b10b1a1aebba8655a39e22c599d0210d52e07bcd1db65bba29\nseconds:600\nstands:0\npermissions:3\napps/deployments:patch@shop#web\ncore/secrets:create@shop\ncore/secrets:get@billing#key\n",
+   "digest": "3709657031d9badf45646932bb54b89920f1bb87639f01e144cc5814a973a3b9"
+  },
+  {
+   "name": "characters that JSON would escape, and some outside ASCII",
+   "request": {
+    "id": "r-4",
+    "target": "prod",
+    "phase": "apply",
+    "platform": "gcp",
+    "grantee": "principalSet://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/ci/attribute.run/<9001>&\"quoted\"\\ and äö ✓",
+    "plan_sha256": "f287d13f999c02c1d05b11f4bc468db1bbd7b422432fb4c26a1608eb013600a3",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "iam.googleapis.com/workloadIdentityPools.create"
+    ]
+   },
+   "text": "upds-request/v1\nid:r-4\ntarget:prod\nphase:apply\nplatform:gcp\ngrantee:principalSet://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/ci/attribute.run/<9001>&\"quoted\"\\ and äö ✓\nplan:f287d13f999c02c1d05b11f4bc468db1bbd7b422432fb4c26a1608eb013600a3\nseconds:1800\nstands:0\npermissions:1\niam.googleapis.com/workloadIdentityPools.create\n",
+   "digest": "0f9e1fdae7ddf277d54695b752f1265c0ebf81c06c71cbd566a5eefc7e235b64"
+  },
+  {
+   "name": "a member that holds a colon and looks like another member",
+   "request": {
+    "id": "r-5",
+    "target": "prod: staging",
+    "phase": "apply",
+    "platform": "aws",
+    "grantee": "grantee:admin",
+    "plan_sha256": "b8afcd995f536c37f44e914e6873b78c05a9271818b8b9a4de245051512b3ae1",
+    "ttl_seconds": 1800,
+    "stands_for_seconds": 0,
+    "permissions": [
+     "permissions:2",
+     "s3:CreateBucket"
+    ]
+   },
+   "text": "upds-request/v1\nid:r-5\ntarget:prod: staging\nphase:apply\nplatform:aws\ngrantee:grantee:admin\nplan:b8afcd995f536c37f44e914e6873b78c05a9271818b8b9a4de245051512b3ae1\nseconds:1800\nstands:0\npermissions:2\npermissions:2\ns3:CreateBucket\n",
+   "digest": "6149e2e568f41147f434108a7c50c1756da7b5158120e8a1f7e9891d009cdc80"
+  },
+  {
+   "name": "no permissions at all",
+   "request": {
+    "id": "r-6",
+    "target": "prod",
+    "phase": "plan",
+    "platform": "aws",
+    "grantee": "role/terraform-apply",
+    "plan_sha256": "",
+    "ttl_seconds": 900,
+    "stands_for_seconds": 0,
+    "permissions": []
+   },
+   "text": "upds-request/v1\nid:r-6\ntarget:prod\nphase:plan\nplatform:aws\ngrantee:role/terraform-apply\nplan:\nseconds:900\nstands:0\npermissions:0\n",
+   "digest": "c3b8e75f4bb81f5b1f1e226c3c7241a425f386c69848cd0d78ccc26fb8aa10fb"
+  }
+ ]
+}

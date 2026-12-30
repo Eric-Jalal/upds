@@ -1,0 +1,33 @@
+{
+ "about": "On Kubernetes a plan names every object, so each permission gets the place the plan names. A create cannot carry a name. A name that is known only after the apply is left out (generated). An object of a kind that lives in a namespace and names none is in default (in_default). A read is of the object that exists and of the planned one, which differ when a replacement moves it (moved). A resource that is in no namespace has a name and no namespace (old). Another resource a manifest names gets the namespace and never the name (pods). Where the namespace itself is known only after the apply, nothing can be placed, and the permission stays as the manifest wrote it, which is wider (somewhere).",
+ "rules": [
+  "R-12"
+ ],
+ "permissions": {
+  "kubernetes": [
+   "apps/deployments:create@shop",
+   "apps/deployments:delete@old-shop#api",
+   "apps/deployments:get@old-shop#api",
+   "apps/deployments:get@shop#api",
+   "apps/deployments:get@shop#web",
+   "apps/deployments:patch@shop#web",
+   "core/namespaces:delete#old-shop",
+   "core/namespaces:get#old-shop",
+   "core/pods:list@old-shop",
+   "core/pods:list@shop",
+   "core/secrets:create",
+   "core/secrets:create@shop",
+   "core/secrets:get",
+   "core/secrets:get@default#tls",
+   "core/secrets:get@shop",
+   "core/secrets:get@shop#api-key"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [],
+ "with_gaps": [],
+ "destroyed": [
+  "example_deployment.moved",
+  "example_namespace.old"
+ ]
+}

@@ -1,0 +1,23 @@
+upds: "1.1"
+resource: kubernetes/core/secret
+platform: kubernetes
+permission_model: kubernetes-rbac
+aliases:
+  terraform: [example_secret]
+provider: {name: example/kubernetes}
+actions:
+  create:
+    operations:
+      - call: core/secrets:create
+        permissions: ["core/secrets:create"]
+  read:
+    operations:
+      - call: core/secrets:get
+        permissions: ["core/secrets:get"]
+  delete:
+    operations:
+      - call: core/secrets:delete
+        permissions: ["core/secrets:delete"]
+        destructive: true
+provenance:
+  method: documentation

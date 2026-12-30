@@ -1,0 +1,158 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/store
+aliases:
+  terraform: [example_store]
+actions:
+  create:
+    operations:
+      - call: demo.c01
+        permissions: [demo.c01.yes]
+        when: {attr: labels, op: exists}
+      - call: demo.c02
+        permissions: [demo.c02.yes]
+        when: {attr: kms_key, op: exists}
+      - call: demo.c03
+        permissions: [demo.c03.no]
+        when: {attr: service_account, op: exists}
+      - call: demo.c04
+        permissions: [demo.c04.no]
+        when: {attr: no_such_attribute, op: exists}
+      - call: demo.c05
+        permissions: [demo.c05.no]
+        when: {attr: note, op: exists}
+      - call: demo.c06
+        permissions: [demo.c06.yes]
+        when: {attr: tags, op: exists}
+      - call: demo.c07
+        permissions: [demo.c07.yes]
+        when: {attr: no_such_attribute, op: absent}
+      - call: demo.c08
+        permissions: [demo.c08.no]
+        when: {attr: labels, op: absent}
+      - call: demo.c09
+        permissions: [demo.c09.yes]
+        when: {attr: service_account, op: absent}
+      - call: demo.c10
+        permissions: [demo.c10.yes]
+        when: {attr: versioning, op: truthy}
+      - call: demo.c11
+        permissions: [demo.c11.no]
+        when: {attr: public, op: truthy}
+      - call: demo.c12
+        permissions: [demo.c12.yes]
+        when: {attr: size, op: truthy}
+      - call: demo.c13
+        permissions: [demo.c13.no]
+        when: {attr: tags, op: truthy}
+      - call: demo.c14
+        permissions: [demo.c14.yes]
+        when: {attr: public, op: falsy}
+      - call: demo.c15
+        permissions: [demo.c15.no]
+        when: {attr: versioning, op: falsy}
+      - call: demo.c16
+        permissions: [demo.c16.yes]
+        when: {attr: no_such_attribute, op: falsy}
+      - call: demo.c17
+        permissions: [demo.c17.yes]
+        when: {attr: tier, op: eq, value: archive}
+      - call: demo.c18
+        permissions: [demo.c18.no]
+        when: {attr: tier, op: eq, value: hot}
+      - call: demo.c19
+        permissions: [demo.c19.yes]
+        when: {attr: size, op: eq, value: 3}
+      - call: demo.c20
+        permissions: [demo.c20.yes]
+        when: {attr: tier, op: ne, value: hot}
+      - call: demo.c21
+        permissions: [demo.c21.no]
+        when: {attr: tier, op: ne, value: archive}
+      - call: demo.c22
+        permissions: [demo.c22.no]
+        when: {attr: no_such_attribute, op: ne, value: hot}
+      - call: demo.c23
+        permissions: [demo.c23.yes]
+        when: {attr: tier, op: in, value: [archive, cold]}
+      - call: demo.c24
+        permissions: [demo.c24.no]
+        when: {attr: tier, op: in, value: [hot, warm]}
+      - call: demo.c25
+        permissions: [demo.c25.yes]
+        when: {all: [{attr: labels, op: exists}, {attr: tier, op: eq, value: archive}]}
+      - call: demo.c26
+        permissions: [demo.c26.no]
+        when: {all: [{attr: labels, op: exists}, {attr: tier, op: eq, value: hot}]}
+      - call: demo.c27
+        permissions: [demo.c27.yes]
+        when: {any: [{attr: tier, op: eq, value: hot}, {attr: versioning, op: truthy}]}
+      - call: demo.c28
+        permissions: [demo.c28.no]
+        when: {any: [{attr: tier, op: eq, value: hot}, {attr: public, op: truthy}]}
+      - call: demo.c29
+        permissions: [demo.c29.yes]
+        when: {not: {attr: tier, op: eq, value: hot}}
+      - call: demo.c30
+        permissions: [demo.c30.no]
+        when: {not: {attr: labels, op: exists}}
+      - call: demo.c31
+        permissions: [demo.c31.yes]
+        when: {attr: rule.kind, op: eq, value: move}
+      - call: demo.c32
+        permissions: [demo.c32.no]
+        when: {attr: rule.kind, op: eq, value: copy}
+      - call: demo.c33
+        permissions: [demo.c33.yes]
+        when: {attr: rule.kind, op: ne, value: copy}
+      - call: demo.c34
+        permissions: [demo.c34.no]
+        when: {attr: rule.kind, op: ne, value: move}
+      - call: demo.c35
+        permissions: [demo.c35.yes]
+        when: {attr: rule.days, op: exists}
+      - call: demo.c36
+        permissions: [demo.c36.yes]
+        when: {attr: rule.days, op: in, value: [7, 90]}
+      - call: demo.c37
+        permissions: [demo.c37.yes]
+        when: {attr: public, op: eq, value: false}
+      - call: demo.c38
+        permissions: [demo.c38.no]
+        when: {attr: size, op: eq, value: "3"}
+  read:
+    operations:
+      - call: demo.read
+        permissions: [demo.read.yes]
+  update:
+    operations:
+      - call: demo.u01
+        permissions: [demo.u01.yes]
+        when: {attr: labels, op: changed}
+      - call: demo.u02
+        permissions: [demo.u02.no]
+        when: {attr: tier, op: changed}
+      - call: demo.u03
+        permissions: [demo.u03.yes]
+        when: {attr: size, op: changed}
+      - call: demo.u04
+        permissions: [demo.u04.yes]
+        when: {attr: rule.days, op: changed}
+      - call: demo.u05
+        permissions: [demo.u05.no]
+        when: {attr: no_such_attribute, op: changed}
+  delete:
+    operations:
+      - call: demo.d01
+        permissions: [demo.d01.yes]
+        when: {attr: kms_key, op: exists}
+      - call: demo.d02
+        permissions: [demo.d02.no]
+        when: {attr: tier, op: eq, value: hot}
+      - call: demo.d03
+        permissions: [demo.d03.yes]
+        when: {attr: tier, op: eq, value: archive}
+provenance:
+  method: documentation

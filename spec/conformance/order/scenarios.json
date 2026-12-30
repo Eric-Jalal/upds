@@ -1,0 +1,296 @@
+{
+ "about": "What a grantor does with orders over time. Each round sets the clock to 'now' and hands the grantor the named envelopes in one answer, in the order given. 'holds' is exactly what the deploy identity holds on the platform when the round is over. The grantor is the one of cases.json, with what a scenario adds under 'grantor'. A ceiling is written here as patterns the grantor's operator allows: how a grantor is given its ceiling is not specified.",
+ "envelopes": {
+  "end r-1": {
+   "payloadType": "application/vnd.upds.grant-order+json",
+   "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici0xIiwiYWN0aW9uIjoiZW5kIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsImlzc3VlZCI6IjIwMjctMDEtMTJUMTA6MDY6MDBaIiwibm90X2FmdGVyIjoiMjAyNy0wMS0xMlQxMDoxNjowMFoifQ==",
+   "signatures": [
+    {
+     "keyid": "af0453a7b8431585",
+     "sig": "2332ED7nV3zWTfl3wxhhN1PVH+v6pJXT4egoMnMLyX/ltf8c0geD4N2PJ2XOhlaFZHi2gybcL6Pt6NDdpJ9mDA=="
+    }
+   ]
+  },
+  "grant r-1": {
+   "payloadType": "application/vnd.upds.grant-order+json",
+   "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici0xIiwiYWN0aW9uIjoiZ3JhbnQiLCJpc3N1ZXIiOiJodHRwczovL2FwcHJvdmUuZXhhbXBsZS5jb20iLCJ0YXJnZXQiOiJwcm9kIiwicGxhdGZvcm0iOiJhd3MiLCJncmFudGVlIjoidGVycmFmb3JtLWFwcGx5IiwicGVybWlzc2lvbnMiOlsiczM6Q3JlYXRlQnVja2V0IiwiczM6UHV0QnVja2V0VGFnZ2luZyJdLCJpc3N1ZWQiOiIyMDI3LTAxLTEyVDEwOjA1OjAwWiIsIm5vdF9hZnRlciI6IjIwMjctMDEtMTJUMTA6MTU6MDBaIiwiZXhwaXJlcyI6IjIwMjctMDEtMTJUMTA6MzU6MDBaIiwicGxhbl9zaGEyNTYiOiJhYWI4ZjA2ZmVjZDFjMDQxZTlhM2Q1YTg2MTE0ZjllNTIyYjU0NjkxOGRiODUwM2EwNDVmZTRhNDIzYjM2NDJhIiwicmVxdWVzdF9oYXNoIjoiNjBkMzE1ZTNmZmE5MzE2MzcyMDU2YjEwMzA2ZWQ3ZjIwNWM0ZDdiODYzOGU0NWU2MTY0YmU3ZDhkMTgyMDc0NCIsInJ1biI6eyJyZXBvc2l0b3J5IjoiYWNtZS9pbmZyYSIsInJ1bl9pZCI6IjkwMDEifSwiYXBwcm92YWxzIjpbeyJhcHByb3ZlciI6ImFsZXgiLCJtZXRob2QiOiJwYXNza2V5IiwiYXQiOiIyMDI3LTAxLTEyVDEwOjA0OjAwWiJ9XX0=",
+   "signatures": [
+    {
+     "keyid": "af0453a7b8431585",
+     "sig": "vz9DB8nE9e9db6LyJEJSjFXYGrJJ87rP33WDqFd7R7cnv/UyyBQ4Is5j74AU37FP+twn1tr6M0JIvzhdLDw7Bw=="
+    }
+   ]
+  },
+  "grant r-1 with another content": {
+   "payloadType": "application/vnd.upds.grant-order+json",
+   "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici0xIiwiYWN0aW9uIjoiZ3JhbnQiLCJpc3N1ZXIiOiJodHRwczovL2FwcHJvdmUuZXhhbXBsZS5jb20iLCJ0YXJnZXQiOiJwcm9kIiwicGxhdGZvcm0iOiJhd3MiLCJncmFudGVlIjoidGVycmFmb3JtLWFwcGx5IiwicGVybWlzc2lvbnMiOlsiaWFtOkNyZWF0ZVVzZXIiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+   "signatures": [
+    {
+     "keyid": "af0453a7b8431585",
+     "sig": "2EFvhnHdPAd3Tc9SwwOkKOx8IPFlDVrbtCarlrxJPIt1M0ZCjsyaiFC81kTH/KRpo5GSkp60m+WUp+Rmr2DKDQ=="
+    }
+   ]
+  },
+  "grant r-2 to admin": {
+   "payloadType": "application/vnd.upds.grant-order+json",
+   "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici0yIiwiYWN0aW9uIjoiZ3JhbnQiLCJpc3N1ZXIiOiJodHRwczovL2FwcHJvdmUuZXhhbXBsZS5jb20iLCJ0YXJnZXQiOiJwcm9kIiwicGxhdGZvcm0iOiJhd3MiLCJncmFudGVlIjoiYWRtaW4iLCJwZXJtaXNzaW9ucyI6WyJlYzI6UnVuSW5zdGFuY2VzIiwiczM6Q3JlYXRlQnVja2V0Il0sImlzc3VlZCI6IjIwMjctMDEtMTJUMTA6MDU6MDBaIiwibm90X2FmdGVyIjoiMjAyNy0wMS0xMlQxMDoxNTowMFoiLCJleHBpcmVzIjoiMjAyNy0wMS0xMlQxMDozNTowMFoiLCJwbGFuX3NoYTI1NiI6ImFhYjhmMDZmZWNkMWMwNDFlOWEzZDVhODYxMTRmOWU1MjJiNTQ2OTE4ZGI4NTAzYTA0NWZlNGE0MjNiMzY0MmEiLCJyZXF1ZXN0X2hhc2giOiI2MGQzMTVlM2ZmYTkzMTYzNzIwNTZiMTAzMDZlZDdmMjA1YzRkN2I4NjM4ZTQ1ZTYxNjRiZTdkOGQxODIwNzQ0IiwicnVuIjp7InJlcG9zaXRvcnkiOiJhY21lL2luZnJhIiwicnVuX2lkIjoiOTAwMSJ9LCJhcHByb3ZhbHMiOlt7ImFwcHJvdmVyIjoiYWxleCIsIm1ldGhvZCI6InBhc3NrZXkiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDQ6MDBaIn1dfQ==",
+   "signatures": [
+    {
+     "keyid": "af0453a7b8431585",
+     "sig": "T76rB0eN0CfNmqdsNdAAwgbNheeYu5W/xN2IKMeW7uMsR8eKOLkDFpBFHgTq4DC2SDy2OncTQR7rLTAdrwULAg=="
+    }
+   ]
+  },
+  "grant r-3": {
+   "payloadType": "application/vnd.upds.grant-order+json",
+   "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici0zIiwiYWN0aW9uIjoiZ3JhbnQiLCJpc3N1ZXIiOiJodHRwczovL2FwcHJvdmUuZXhhbXBsZS5jb20iLCJ0YXJnZXQiOiJwcm9kIiwicGxhdGZvcm0iOiJhd3MiLCJncmFudGVlIjoidGVycmFmb3JtLWFwcGx5IiwicGVybWlzc2lvbnMiOlsiZWMyOlJ1bkluc3RhbmNlcyIsInMzOkNyZWF0ZUJ1Y2tldCJdLCJpc3N1ZWQiOiIyMDI3LTAxLTEyVDEwOjA1OjAwWiIsIm5vdF9hZnRlciI6IjIwMjctMDEtMTJUMTA6MTU6MDBaIiwiZXhwaXJlcyI6IjIwMjctMDEtMTJUMTA6MzU6MDBaIiwicGxhbl9zaGEyNTYiOiJhYWI4ZjA2ZmVjZDFjMDQxZTlhM2Q1YTg2MTE0ZjllNTIyYjU0NjkxOGRiODUwM2EwNDVmZTRhNDIzYjM2NDJhIiwicmVxdWVzdF9oYXNoIjoiNjBkMzE1ZTNmZmE5MzE2MzcyMDU2YjEwMzA2ZWQ3ZjIwNWM0ZDdiODYzOGU0NWU2MTY0YmU3ZDhkMTgyMDc0NCIsInJ1biI6eyJyZXBvc2l0b3J5IjoiYWNtZS9pbmZyYSIsInJ1bl9pZCI6IjkwMDEifSwiYXBwcm92YWxzIjpbeyJhcHByb3ZlciI6ImFsZXgiLCJtZXRob2QiOiJwYXNza2V5IiwiYXQiOiIyMDI3LTAxLTEyVDEwOjA0OjAwWiJ9XX0=",
+   "signatures": [
+    {
+     "keyid": "af0453a7b8431585",
+     "sig": "DkCWsmEsp++dW75dCwGLW3vaoH5DKCYMJu2X+BP1iIzdDkcYod3CR7bIGh8Em/Y//btrqpvsraCK8ZPVAJfPCg=="
+    }
+   ]
+  },
+  "grant r-4": {
+   "payloadType": "application/vnd.upds.grant-order+json",
+   "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici00IiwiYWN0aW9uIjoiZ3JhbnQiLCJpc3N1ZXIiOiJodHRwczovL2FwcHJvdmUuZXhhbXBsZS5jb20iLCJ0YXJnZXQiOiJwcm9kIiwicGxhdGZvcm0iOiJhd3MiLCJncmFudGVlIjoidGVycmFmb3JtLWFwcGx5IiwicGVybWlzc2lvbnMiOlsiczM6Q3JlYXRlQnVja2V0Il0sImlzc3VlZCI6IjIwMjctMDEtMTJUMTA6MDU6MDBaIiwibm90X2FmdGVyIjoiMjAyNy0wMS0xMlQxMDoxNTowMFoiLCJleHBpcmVzIjoiMjAyNy0wMS0xMlQxMDozNTowMFoiLCJwbGFuX3NoYTI1NiI6ImFhYjhmMDZmZWNkMWMwNDFlOWEzZDVhODYxMTRmOWU1MjJiNTQ2OTE4ZGI4NTAzYTA0NWZlNGE0MjNiMzY0MmEiLCJyZXF1ZXN0X2hhc2giOiI2MGQzMTVlM2ZmYTkzMTYzNzIwNTZiMTAzMDZlZDdmMjA1YzRkN2I4NjM4ZTQ1ZTYxNjRiZTdkOGQxODIwNzQ0IiwicnVuIjp7InJlcG9zaXRvcnkiOiJhY21lL2luZnJhIiwicnVuX2lkIjoiOTAwMSJ9LCJhcHByb3ZhbHMiOlt7ImFwcHJvdmVyIjoiYWxleCIsIm1ldGhvZCI6InBhc3NrZXkiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDQ6MDBaIn1dfQ==",
+   "signatures": [
+    {
+     "keyid": "af0453a7b8431585",
+     "sig": "6BxE0Xse360rXTLFuehUfL/y7yvGmiOcxUPI1vhkZBAM9PqDJipfvE/znGphBtS3IvDdPBkFVgmLASlBCuYhAw=="
+    }
+   ]
+  }
+ },
+ "grantor": {
+  "grantee": "terraform-apply",
+  "issuer": "https://approve.example.com",
+  "platform": "aws",
+  "target": "prod",
+  "trusted": [
+   "ed25519:UXp33Ozujx5B6yNfZhmi6ppdP6zRjGQ5323Ma61D4k4=",
+   "ed25519:zt7EDwCN8L2HCKPbCMgC98RVRWyDpOJOhskF1Qmt0X0="
+  ]
+ },
+ "payloads": {
+  "end r-1": "{\"upds_order\":\"1\",\"id\":\"r-1\",\"action\":\"end\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"issued\":\"2027-01-12T10:06:00Z\",\"not_after\":\"2027-01-12T10:16:00Z\"}",
+  "grant r-1": "{\"upds_order\":\"1\",\"id\":\"r-1\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"s3:CreateBucket\",\"s3:PutBucketTagging\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+  "grant r-1 with another content": "{\"upds_order\":\"1\",\"id\":\"r-1\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"iam:CreateUser\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+  "grant r-2 to admin": "{\"upds_order\":\"1\",\"id\":\"r-2\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"admin\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+  "grant r-3": "{\"upds_order\":\"1\",\"id\":\"r-3\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+  "grant r-4": "{\"upds_order\":\"1\",\"id\":\"r-4\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}"
+ },
+ "scenarios": [
+  {
+   "name": "a grant, and then its end",
+   "rule": "O-14, O-15",
+   "why": "A grantor writes exactly the order's permissions, and an order to end removes them.",
+   "rounds": [
+    {
+     "now": "2027-01-12T10:05:30Z",
+     "deliver": [
+      "grant r-1"
+     ],
+     "holds": [
+      "s3:CreateBucket",
+      "s3:PutBucketTagging"
+     ]
+    },
+    {
+     "now": "2027-01-12T10:06:30Z",
+     "deliver": [
+      "end r-1"
+     ],
+     "holds": []
+    }
+   ]
+  },
+  {
+   "name": "an order is carried out once",
+   "rule": "O-11",
+   "why": "The order to grant is still valid when its grant has been ended. A second copy finds nothing in its way on the platform. The grantor's memory of what it carried out is what stops it.",
+   "rounds": [
+    {
+     "now": "2027-01-12T10:05:30Z",
+     "deliver": [
+      "grant r-1"
+     ],
+     "holds": [
+      "s3:CreateBucket",
+      "s3:PutBucketTagging"
+     ]
+    },
+    {
+     "now": "2027-01-12T10:06:30Z",
+     "deliver": [
+      "end r-1"
+     ],
+     "holds": []
+    },
+    {
+     "now": "2027-01-12T10:07:00Z",
+     "deliver": [
+      "grant r-1"
+     ],
+     "holds": []
+    }
+   ]
+  },
+  {
+   "name": "the same order twice in a row",
+   "rule": "O-11",
+   "why": "The grant is written once and stays as it is.",
+   "rounds": [
+    {
+     "now": "2027-01-12T10:05:30Z",
+     "deliver": [
+      "grant r-1"
+     ],
+     "holds": [
+      "s3:CreateBucket",
+      "s3:PutBucketTagging"
+     ]
+    },
+    {
+     "now": "2027-01-12T10:06:00Z",
+     "deliver": [
+      "grant r-1"
+     ],
+     "holds": [
+      "s3:CreateBucket",
+      "s3:PutBucketTagging"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "an end that comes before its grant",
+   "rule": "O-15",
+   "why": "The grant is then not written.",
+   "rounds": [
+    {
+     "now": "2027-01-12T10:06:30Z",
+     "deliver": [
+      "end r-1"
+     ],
+     "holds": []
+    },
+    {
+     "now": "2027-01-12T10:07:00Z",
+     "deliver": [
+      "grant r-1"
+     ],
+     "holds": []
+    }
+   ]
+  },
+  {
+   "name": "a grant and its end in one answer",
+   "rule": "O-15, O-20",
+   "why": "Orders to end are carried out first, in whatever order they arrive.",
+   "rounds": [
+    {
+     "now": "2027-01-12T10:06:30Z",
+     "deliver": [
+      "grant r-1",
+      "end r-1"
+     ],
+     "holds": []
+    }
+   ]
+  },
+  {
+   "name": "another content under the same id",
+   "rule": "O-11",
+   "why": "An order is named by its id and its action. The same name with another content is not the order that was carried out, and is not carried out.",
+   "rounds": [
+    {
+     "now": "2027-01-12T10:05:30Z",
+     "deliver": [
+      "grant r-1"
+     ],
+     "holds": [
+      "s3:CreateBucket",
+      "s3:PutBucketTagging"
+     ]
+    },
+    {
+     "now": "2027-01-12T10:06:00Z",
+     "deliver": [
+      "grant r-1 with another content"
+     ],
+     "holds": [
+      "s3:CreateBucket",
+      "s3:PutBucketTagging"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a grant to another identity",
+   "rule": "O-12",
+   "why": "Where a grant goes is the grantor's own configuration, whoever signed the order.",
+   "rounds": [
+    {
+     "now": "2027-01-12T10:05:30Z",
+     "deliver": [
+      "grant r-2 to admin"
+     ],
+     "holds": []
+    }
+   ]
+  },
+  {
+   "name": "the grantor's own ceiling",
+   "rule": "O-13",
+   "why": "An order that reaches beyond it is not carried out, in no part. One under it is.",
+   "grantor": {
+    "ceiling": {
+     "allow": [
+      "s3:*"
+     ]
+    }
+   },
+   "rounds": [
+    {
+     "now": "2027-01-12T10:05:30Z",
+     "deliver": [
+      "grant r-3"
+     ],
+     "holds": []
+    },
+    {
+     "now": "2027-01-12T10:06:00Z",
+     "deliver": [
+      "grant r-4"
+     ],
+     "holds": [
+      "s3:CreateBucket"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a grant ends at its time",
+   "rule": "O-14",
+   "why": "Nothing is delivered in the second round. A minute after the order's end, the identity holds nothing.",
+   "rounds": [
+    {
+     "now": "2027-01-12T10:05:30Z",
+     "deliver": [
+      "grant r-1"
+     ],
+     "holds": [
+      "s3:CreateBucket",
+      "s3:PutBucketTagging"
+     ]
+    },
+    {
+     "now": "2027-01-12T10:36:00Z",
+     "deliver": [],
+     "holds": []
+    }
+   ]
+  }
+ ]
+}

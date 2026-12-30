@@ -1,0 +1,27 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/gamma
+aliases:
+  terraform: [example_gamma]
+actions:
+  create:
+    operations:
+      - call: demo.gammas.create
+        permissions: [demo.gammas.create]
+  read:
+    operations:
+      - call: demo.gammas.get
+        permissions: [demo.gammas.get]
+  update:
+    operations:
+      - call: demo.gammas.patch
+        permissions: [demo.gammas.update]
+  delete:
+    operations:
+      - call: demo.gammas.delete
+        permissions: [demo.gammas.delete]
+        destructive: true
+provenance:
+  method: documentation

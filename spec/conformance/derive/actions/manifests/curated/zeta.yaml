@@ -1,0 +1,27 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/zeta
+aliases:
+  terraform: [example_zeta]
+actions:
+  create:
+    operations:
+      - call: demo.zetas.create
+        permissions: [demo.zetas.create]
+  read:
+    operations:
+      - call: demo.zetas.get
+        permissions: [demo.zetas.get]
+  update:
+    operations:
+      - call: demo.zetas.patch
+        permissions: [demo.zetas.update]
+  delete:
+    operations:
+      - call: demo.zetas.delete
+        permissions: [demo.zetas.delete]
+        destructive: true
+provenance:
+  method: documentation

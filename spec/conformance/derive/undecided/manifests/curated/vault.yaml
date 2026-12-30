@@ -1,0 +1,64 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/vault
+aliases:
+  terraform: [example_vault]
+actions:
+  create:
+    operations:
+      - call: demo.k01
+        permissions: [demo.k01.maybe]
+        when: {attr: tier, op: eq, value: archive}
+      - call: demo.k02
+        permissions: [demo.k02.yes]
+        when: {attr: tier, op: exists}
+      - call: demo.k03
+        permissions: [demo.k03.maybe]
+        when: {attr: tier, op: truthy}
+      - call: demo.k04
+        permissions: [demo.k04.maybe]
+        when: {attr: tier, op: in, value: [archive]}
+      - call: demo.k05
+        permissions: [demo.k05.maybe]
+        when: {attr: tier, op: ne, value: archive}
+      - call: demo.k06
+        permissions: [demo.k06.maybe]
+        when: {not: {attr: tier, op: eq, value: archive}}
+      - call: demo.k07
+        permissions: [demo.k07.no]
+        when: {all: [{attr: tier, op: eq, value: archive}, {attr: no_such_attribute, op: exists}]}
+      - call: demo.k08
+        permissions: [demo.k08.yes]
+        when: {any: [{attr: tier, op: eq, value: archive}, {attr: name, op: exists}]}
+      - call: demo.k09
+        permissions: [demo.k09.maybe]
+        when: {all: [{attr: tier, op: eq, value: archive}, {attr: name, op: exists}]}
+      - call: demo.k10
+        permissions: [demo.k10.maybe]
+        when: {any: [{attr: tier, op: eq, value: archive}, {attr: no_such_attribute, op: exists}]}
+      - call: demo.k11
+        permissions: [demo.k11.maybe]
+        when: {attr: tier, op: changed}
+      - call: demo.k12
+        permissions: [demo.k12.no]
+        when: {attr: tier, op: absent}
+      - call: demo.k13
+        permissions: [demo.k13.maybe]
+        when: {attr: tier, op: falsy}
+      - call: demo.k14
+        permissions: [demo.k14.maybe]
+        when: {not: {attr: tier, op: eq, value: hot}}
+      - call: demo.n01
+        permissions: [demo.n01.maybe]
+        when: {attr: zone, op: exists}
+      - call: demo.n02
+        permissions: [demo.n02.maybe]
+        when: {attr: zone, op: absent}
+  read:
+    operations:
+      - call: demo.read
+        permissions: [demo.read.yes]
+provenance:
+  method: documentation
