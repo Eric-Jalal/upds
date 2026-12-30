@@ -61,6 +61,10 @@ type Service struct {
 	// The keys that may fetch and answer each target's orders, as read a moment ago.
 	orderMu   sync.Mutex
 	orderKeys map[string]cachedKeys
+
+	// When the approvals kept for the repeat rule were last cleared of old ones.
+	forgetMu  sync.Mutex
+	forgotten time.Time
 }
 
 // knownPermissions returns every permission the registry's declarations name for a platform.
@@ -256,7 +260,7 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	r := &Request{
 		ID: newToken(16), Target: t.Name, Platform: t.Platform, Status: StatusPending,
 		Created: now, Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), TTL: int64(ttl / time.Second),
-		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(), Reported: said, ReportedDropped: notShown,
+		Run: run, RunDigest: claimsDigest(claims), Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(), Reported: said, ReportedDropped: notShown,
 	}
 	if t.RequireLock {
 		r.PR = in.PR // checked against the lock above; otherwise a number nobody checked is not shown
@@ -273,6 +277,11 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	}
 	if err := samePermissions(held, r); err != nil {
 		return nil, "", err
+	}
+	if t.RepeatWithin > 0 && repeatable(r) {
+		// Written down now, so that the page says the same to every approver whenever they
+		// open it, and an approval stands for what its page said and no more.
+		r.StandsFor = int64(time.Duration(t.RepeatWithin) / time.Second)
 	}
 	poll := newToken(32)
 	r.PollHash = digest(poll)
@@ -296,6 +305,22 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 			return nil, "", err
 		}
 		return granted, poll, nil
+	}
+	// The repeat rule: everything this apply asks for was approved by people for this target a
+	// short while ago. The decision is taken again inside Decide, on the request as stored.
+	if earlier := s.repeatOf(ctx, p, t, r); earlier != nil {
+		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "repeat_within", At: now}, true, r.Hash)
+		if err == nil {
+			return granted, poll, nil
+		}
+		// The rule did not hold at the second look, or the look could not be taken: the
+		// approvals could not be read, the store was away, something changed in between. That
+		// is no fault of the pipeline's. If the request is still waiting, it waits for a
+		// person like any other, and the approvers are told below.
+		if cur, gerr := s.Get(ctx, r.ID); gerr != nil || cur.Status != StatusPending {
+			return nil, "", err
+		}
+		s.Log.Info("a repeat that could not be confirmed waits for a person", "event", "request.repeat_lapsed", "request", r.ID, "error", err.Error())
 	}
 	if s.Notify != nil {
 		s.Notify(ctx, r, s.announce(r))
@@ -613,8 +638,18 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return nil, err
 		}
 	}
+	if d.At.IsZero() {
+		// When a decision was taken is told by the service's own clock. The time an approval
+		// stands counts from it, and a denial ends what was decided before it.
+		d.At = s.now()
+	}
+	// Which enrolment decides is noted now, by the service, whatever the caller put there.
+	d.Enrolment = ""
+	if who != nil {
+		d.Enrolment = who.Enrolment
+	}
 	t := (*Target)(nil)
-	grantNow := false
+	grantNow, tookBack := false, false
 	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {
 		grantNow = false
 		t = p.Target(r.Target)
@@ -638,10 +673,41 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return nil
 		}
 		auto := d.Approver == "policy" && s.autoGrantable(t, r)
+		var earlier *repeat
+		if d.Approver == "policy" && !auto {
+			// The other rule the policy may decide by. It is looked at here, on the request
+			// as it is stored and under the policy in force now, and what is written down is
+			// what was found here.
+			if earlier = s.repeatOf(ctx, p, t, r); earlier != nil {
+				auto = true
+				d.Method = "repeat_within: request " + earlier.Request
+			}
+		}
 		if !auto && !p.MayDecide(t, who) {
 			return refuse(403, "%s may not decide on target %s", d.Approver, t.Name)
 		}
 		if !approve {
+			if d.Approver != "policy" {
+				// What stood for the target ends, and that comes first: a denial that is
+				// recorded has taken hold. If it cannot be done on a target with the rule,
+				// the denial is not recorded and the approver is told to try again, in words
+				// they can read. The cause is the store's and goes to the log.
+				//
+				// On a target without the rule nothing stands, and a denial is not held up
+				// by the rule's own record: it is recorded, and the log says what could not
+				// be written.
+				switch err := s.forgetTarget(ctx, t); {
+				case err == nil:
+					tookBack = true
+				case t.RepeatWithin > 0:
+					s.Log.Warn("a denial could not take back what stood for the target", "event", "denial.unrecorded", "request", r.ID,
+						"target", t.Name, "approver", d.Approver, "error", err.Error())
+					return refuse(503, "the denial could not be recorded, try again")
+				default:
+					s.Log.Warn("a denial on a target without the repeat rule could not write down its time", "event", "denial.unmarked", "request", r.ID,
+						"target", t.Name, "approver", d.Approver, "error", err.Error())
+				}
+			}
 			r.Denial = &d
 			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
 			return nil
@@ -659,6 +725,10 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		}
 		r.Approvals = append(r.Approvals, d)
 		r.event(now, d.Approver+" approved with "+d.Method)
+		if earlier != nil {
+			r.RepeatOf = earlier.Request
+			r.event(now, repeatNote(earlier))
+		}
 		r.Needed = t.Approvals
 		if r.Risky > 0 {
 			r.Needed = t.ApprovalsRisky
@@ -673,6 +743,18 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		}
 		return nil
 	})
+	if tookBack && (err != nil || r.Status != StatusDenied) {
+		// The take-back comes first, so that a denial that is recorded has taken hold. This
+		// one was not recorded after all: another decision on the request came in at the same
+		// moment, or the request could not be written. A person did try to deny, and what stood
+		// for the target has ended. No request shows it, so it is said here.
+		why := "the request was decided otherwise at the same moment"
+		if err != nil {
+			why = err.Error()
+		}
+		s.Log.Warn("a denial was not recorded, and what stood for the target has ended all the same", "event", "denial.lost", "request", id,
+			"approver", d.Approver, "reason", why)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -831,7 +913,9 @@ func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, e
 		}
 		return nil, err
 	}
-	s.Log.Info("granted", "event", "request.granted", "request", r.ID, "grantee", r.Grantee, "permissions", len(rec.Permissions), "expires", rec.Expires)
+	s.Log.Info("granted", "event", "request.granted", "request", r.ID, "grantee", r.Grantee, "permissions", len(rec.Permissions), "expires", rec.Expires,
+		"repeat_of", out.RepeatOf)
+	s.remember(ctx, t, out)
 	if out.EndRequested {
 		// The run said it was done while the grant was being made: take it away at once.
 		if err := s.revokeRequest(ctx, r.ID, "the run ended while the grant was made"); err != nil {
@@ -972,6 +1056,19 @@ func (s *Service) Sweep(ctx context.Context) error {
 	}
 	if err := s.sweepOrders(ctx); err != nil {
 		errs = append(errs, err)
+	}
+	// Once an hour is often enough to clear out approvals that no rule may rest on any more.
+	s.forgetMu.Lock()
+	due := s.now().Sub(s.forgotten) >= time.Hour
+	s.forgetMu.Unlock()
+	if due {
+		if err := s.forgetApprovals(ctx); err != nil {
+			errs = append(errs, err) // tried again at the next sweep
+		} else {
+			s.forgetMu.Lock()
+			s.forgotten = s.now()
+			s.forgetMu.Unlock()
+		}
 	}
 	return errors.Join(errs...)
 }

@@ -27,6 +27,8 @@ type person struct {
 	Named bool
 	// Teams are the policy's approver teams they are in.
 	Teams map[string]bool
+	// Enrolment says which enrolment the name stands for now (see Service.enrolment).
+	Enrolment string
 }
 
 // person resolves an approver name under a policy: nil when the name is no approver now.
@@ -51,12 +53,16 @@ func (s *Service) person(ctx context.Context, p *Policy, name string) (*person, 
 		if id == 0 {
 			id = rec.GitHubID
 		}
-		return &person{Name: name, Login: a.Login, ID: id, Named: true}, nil
+		return &person{Name: name, Login: a.Login, ID: id, Named: true, Enrolment: enrolmentOf(&rec)}, nil
 	}
 	if len(p.Teams) == 0 || rec.GitHubID == 0 {
 		return nil, nil
 	}
-	return s.teamMember(ctx, p, name, rec.GitHubID)
+	who, err := s.teamMember(ctx, p, name, rec.GitHubID)
+	if who != nil {
+		who.Enrolment = enrolmentOf(&rec)
+	}
+	return who, err
 }
 
 // teamMember returns the person with this GitHub user ID if they are in one of the policy's

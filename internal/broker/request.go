@@ -97,6 +97,19 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
+	// RunDigest is a digest of the claims of the run's token as they came, without the ones
+	// that number a run and the ones that say who started it. Run holds each claim as a text
+	// of bounded length and leaves out a claim that is an object. This digest leaves nothing
+	// out, so that two runs are the same pipeline only when their tokens say the same.
+	RunDigest string `json:"run_digest,omitempty"`
+	// StandsFor is how long, in seconds, an approval of this request stands for later requests
+	// of its pipeline: the target's repeat_within when the request was made. It is zero when
+	// the rule was off then, and for a request the rule never decides. The approval page says
+	// it, and an approval covers it: it is part of the request's digest.
+	StandsFor int64 `json:"stands_for,omitempty"`
+	// RepeatOf is the earlier request people approved, when this one was granted without a
+	// person because everything it asks for was in that one (the target's repeat_within).
+	RepeatOf string `json:"repeat_of,omitempty"`
 	// AboveProject are the permissions that apply above the project, at an organization, a
 	// folder or a billing account (Google Cloud). A grant in the project cannot give them: they
 	// are left out of it, and the approver is told before deciding.
@@ -119,6 +132,10 @@ type Decision struct {
 	Approver string    `json:"approver"`
 	Method   string    `json:"method"` // passkey or totp
 	At       time.Time `json:"at"`
+	// Enrolment says which enrolment under the approver's name decided: a digest of the
+	// enrolment's own random handle, noted by the service when the decision is taken. A name
+	// that is reset or given to someone else later is another enrolment.
+	Enrolment string `json:"enrolment,omitempty"`
 	// For a passkey decision, the signed data: the challenge inside client_data is
 	// Challenge(request hash, decision, nonce), so the signature proves what was approved.
 	Nonce      string `json:"nonce,omitempty"`
@@ -188,7 +205,8 @@ func (r *Request) Actor() string {
 
 // ApprovalHash is the digest of everything an approval of the request covers. For a request to
 // grant: the id, the target, the phase, the platform, who receives the grant, the plan, the
-// grant's length and the permissions. For a proposal of a new policy: its kind, its id, the
+// grant's length, the permissions, and how long the approval stands for later requests where
+// it does (the target's repeat_within). For a proposal of a new policy: its kind, its id, the
 // digest of the policy text and the version it replaces.
 //
 // An approval names this digest: a passkey signs a challenge made from it, the decision and a
@@ -207,11 +225,14 @@ func hashOf(r *Request) string {
 		sum := sha256.Sum256(b)
 		return hex.EncodeToString(sum[:])
 	}
+	// StandsFor is left out when it is zero, so that the digest of a request that stands for
+	// nothing is what it has always been.
 	b, _ := json.Marshal(struct {
 		ID, Target, Phase, Platform, Grantee, PlanSHA256 string
 		TTL                                              int64
 		Permissions                                      []string
-	}{r.ID, r.Target, r.Phase, r.Platform, r.Grantee, r.PlanSHA256, r.TTL, r.Permissions})
+		StandsFor                                        int64 `json:",omitempty"`
+	}{r.ID, r.Target, r.Phase, r.Platform, r.Grantee, r.PlanSHA256, r.TTL, r.Permissions, r.StandsFor})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

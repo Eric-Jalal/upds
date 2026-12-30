@@ -199,6 +199,10 @@ type Target struct {
 	// or "auto": it is granted at once when every permission only reads and none is risky
 	// (reading secrets is risky), so a deploy needs one approval, for the apply.
 	PlanReads string `yaml:"plan_reads"`
+	// RepeatWithin lets a request be granted without a person when everything it asks for was
+	// approved by people for this target within that time (see repeat.go for the conditions).
+	// Zero, the default, turns the rule off.
+	RepeatWithin Duration `yaml:"repeat_within"`
 	// RequireLock takes requests only from the comment flow on a pull request: the pull request
 	// must hold the target's lock (/upds plan), and an apply must be of the plan it recorded.
 	RequireLock bool `yaml:"require_lock"`
@@ -631,6 +635,9 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 	}
 	if t.Slots < 1 || t.Slots > 20 {
 		return fmt.Errorf("slots: between 1 and 20")
+	}
+	if d := time.Duration(t.RepeatWithin); d != 0 && (d < time.Hour || d > MaxRepeat) {
+		return fmt.Errorf("repeat_within %s: between 1h and %s, or leave it out", d, MaxRepeat)
 	}
 	switch t.PlanReads {
 	case "":

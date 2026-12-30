@@ -29,6 +29,7 @@
     {{with .R.Run.workflow}}<dt>Workflow</dt><dd>{{.}}</dd>{{end}}
     {{if .R.PR}}<dt>Pull request</dt><dd>{{with .PRURL}}<a href="{{.}}" rel="noreferrer">#{{$.R.PR}}</a>{{else}}#{{.R.PR}}{{end}} (the plan /upds plan made for it){{end}}
     {{if or .Reported .R.ReportedDropped}}<dt>The runner says</dt><dd>{{range $i, $d := .Reported}}{{if $i}}, {{end}}{{$d.Label}} <code>{{$d.Value}}</code>{{if $d.URL}} at <a href="{{$d.URL}}" rel="noreferrer">{{$d.Address}}</a>{{end}}{{end}}{{with .R.ReportedDropped}}{{if $.Reported}}. {{end}}Not shown, because the value has not the shape of one: {{range $i, $n := .}}{{if $i}}, {{end}}{{$n}}{{end}}{{end}}<br><small>Reported by the runner. Its token does not prove it.</small></dd>{{end}}
+    {{if .R.RepeatOf}}<dt>Approved by</dt><dd>no person: everything it asks for was approved in <a href="/r/{{.R.RepeatOf}}">request <code>{{short .R.RepeatOf}}</code></a>, and the target lets such a request through for a time (<code>repeat_within</code>). The plan of this request was not looked at here.</dd>{{end}}
     <dt>Granted to</dt><dd><code>{{.R.Grantee}}</code></dd>
     <dt>For</dt><dd>{{dur .R.TTL}} from approval, then it expires on its own</dd>
     {{if .R.PlanSHA256}}<dt>Plan</dt><dd><code>{{short .R.PlanSHA256}}</code> (SHA-256 of the saved plan)</dd>{{end}}
@@ -62,6 +63,13 @@
   <section class="risky">
     <h2>{{len .Risky}} {{plural (len .Risky) "permission" "permissions"}} can widen access, act as another identity or read secrets</h2>
     {{template "usages" .Risky}}
+  </section>
+  {{end}}
+
+  {{if .Standing}}
+  <section class="warn">
+    <h2>An approval here stands for {{.Standing}}</h2>
+    <p>This target lets the same pipeline have these permissions again, or fewer of them, without asking anyone, for {{.Standing}} from this approval (<code>repeat_within</code>). That holds for changes that need nothing risky and destroy nothing. Their plans are not shown here. It never stands for longer than that. It stands for less, or not at all, if the target shortens the time or turns the rule off. A denial of any request of this target ends it.</p>
   </section>
   {{end}}
 

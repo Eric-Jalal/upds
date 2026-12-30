@@ -62,7 +62,106 @@ Per target, the broker's configuration can require:
   the target then needs a `login`, their user name at the CI system);
 * `deny_risky: true`: risky permissions are refused outright;
 * `fail_closed: true`: plans with resources upds has no declaration for are refused;
-* `ceiling`: the most the target may ever be granted (below).
+* `ceiling`: the most the target may ever be granted (below);
+* `repeat_within: 168h`: a request is granted without a person when people approved everything
+  it asks for a short while ago (below).
+
+### Approval in levels
+
+A person is asked only when there is something new to decide. Asking for every apply does not
+scale: people who are asked three hundred times a day stop reading.
+
+| What a request asks for | Who decides | Set with |
+|---|---|---|
+| only the reads a plan needs, nothing risky | nobody. Granted at once | `plan_reads: auto` |
+| what people approved for the same target a short while ago | nobody. Granted as a repeat | `repeat_within` |
+| something new | one person of the target's approvers | `approvals` |
+| something risky: editing access, acting as another identity, reading secrets | two people | `approvals_risky` |
+
+**The repeat rule** is off unless a target sets `repeat_within`, to between one hour and thirty
+days. With it, an apply is granted without a person when all of this holds:
+
+* its permissions hold nothing risky, and its plan destroys nothing. The same goes for the
+  earlier request it rests on: an approval of a risky request does not stand, not even for the
+  plain part of it, because its page does not tell the approvers that it would;
+* every permission it asks for was in **one** earlier request of the same target, not gathered
+  from several;
+* it comes from the same pipeline as that request: every claim of its token is the same, except
+  the ones that number a run (the run's id, the commit, the machine it ran on) and the ones that
+  say who started it. That is the issuer and the subject, the repository, branch, environment
+  and workflow where the token names them, how the run was started (a push, by hand, on a
+  schedule), and also any claim that upds has never heard of: an unknown claim narrows what
+  counts as the same pipeline, and never widens it. The claims are compared as they came, also
+  where one is too long or of a shape that the request does not keep. A target that lets several repositories or
+  branches ask does not let one of them rest on an approval given to another. On a target that takes requests from pull request comments
+  (`require_lock`), the run of every comment has the same token, so the pull request that
+  holds the target's lock is part of it: what people approved for one pull request does not
+  stand for another. A runner with one token for all its pull requests, such as an Atlantis
+  server, reports which pull request a run is for, and that is compared as well. A runner that
+  does neither is one pipeline to this rule, whatever its pull requests. A run whose reported
+  branch, repository or pull request was not taken for its shape is like no other run;
+* its grant goes to the same identity. A grantee that the target builds from the run's id is
+  that one run, of the same pipeline every time. A grantee built from anything else, such as
+  who started the run, has to be the same one that people approved for;
+* its grant lasts no longer than the one people approved;
+* people approved that request and its grant was made, within the time the target sets, and
+  within the time the approval's own page said. The time counts from when the first of them
+  decided. A request writes down, when it is made, how
+  long an approval of it stands at most, and its page says that number to every approver,
+  whatever the policy says at that moment. A rule that is turned on or made longer while a
+  request waits changes nothing for that request: nobody was told. A rule that is made shorter
+  or turned off does, at once: an approval stands for the shorter of the two;
+* nobody has denied a request of the target since. A person who denies has seen something they
+  did not like. Which other runs that says something about, the service cannot tell, so
+  everything that stood for the target ends: every pipeline of it is asked for once more,
+  whichever branch, pull request or way of starting the denied run had. The denial is recorded
+  only once that has taken hold. An approval that was decided before a denial, or at the very
+  same moment, does not come to stand afterwards either, when its grant was still being made. A denial that loses to an
+  approval given at the very same moment is not recorded on the request, and ends what stood
+  all the same: the log says so;
+* as many of those people as the target asks for today are still approvers of the target, each
+  under the same enrolment as then: a name that was reset or given to someone else since is not
+  the person who approved. Which enrolment decided is noted at the moment of the decision. On a
+  target with `distinct_approver`, whoever started this run does not count among them, and
+  neither does whoever started the run they approved then, also if the target did not ask for
+  that yet. A run whose starter cannot be told is never a repeat, and no repeat rests on one;
+* the target is what it was then: where grants go, who may ask, its ceiling.
+
+The approver is told before deciding. On a target with the rule, the page of a request whose
+approval would stand says for how long it stands, for what, and that a denial ends it. How long
+is part of what an approval covers, like the permissions and the grantee. The page and history
+of a request that was granted as a repeat say of which request, approved by whom and when. A
+grant made by this rule is not itself something to repeat: when the time has passed since
+people last approved, a person is asked again.
+
+What the rule does not look at is the plan. People approved a set of permissions for a change
+they could see. A repeat gives the same permissions, or fewer, to a change that nobody looked at
+on the approval page. The review of the pull request is where that change is looked at. That is
+the trade the rule makes, which is why each target chooses it for itself, and why a policy
+change that turns it on or makes it longer is marked as one that lets more through.
+
+Off is off. On a target without the rule, making a request looks nothing up for it, and an
+approval keeps nothing. Only a denial still does something there: it ends what may stand from a
+time when the rule was on, and writes down when it was. If that cannot be written, the denial
+is recorded all the same and the log says so. On a target with the rule it is the other way
+round: a denial that cannot take back what stands is not recorded, and the approver is told to
+try again.
+
+The rule needs a token that stays the same from one commit to the next, apart from the claims
+that number a run. Where an issuer puts the commit into the subject of its tokens, or something
+else that differs from run to run into a claim upds does not know as a run's number, every run
+is another pipeline to this rule, and a person is asked every time. The rule then helps
+nothing, and lets nothing through.
+
+What the broker keeps for the rule is one small document per target: the sets of permissions
+people approved, at most 200 of them, of each the latest two approvals per pipeline, at most
+64, and the time of the last denial. A pipeline is kept as a digest, an approver as a name with
+a digest of their enrolment, and of who started a run the login and the id that such a check
+compares, no address and no groups. Nothing older than thirty
+days stays, and of a target that has left the policy nothing that people approved: its
+document stays, small and empty. A document that cannot be read is replaced by an empty one:
+nothing of it stands. Looking for a repeat reads that document
+once and each approver it names once, however many applies a target has had.
 
 ### A ceiling per target
 

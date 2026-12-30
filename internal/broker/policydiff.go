@@ -38,7 +38,7 @@ func policyNotes(old, next *Policy) []PolicyNote {
 			delete(oldT, t.Name)
 			continue
 		}
-		n.add(true, "target %s added: %s, %d approval(s), claims %s", t.Name, where(t), t.Approvals, claimsText(t.Claims))
+		n.add(true, "target %s added: %s, %d approval(s), claims %s%s", t.Name, where(t), t.Approvals, claimsText(t.Claims), repeatText(t))
 	}
 	for _, name := range slices.Sorted(maps.Keys(oldT)) {
 		n.add(false, "target %s removed; grants it made are still taken away when they end", name)
@@ -169,6 +169,10 @@ func targetNotes(n *notes, o, t *Target) {
 	if t.PlanReads != o.PlanReads {
 		n.add(t.PlanReads == "auto", "%s: plan_reads %s → %s", name, o.PlanReads, t.PlanReads)
 	}
+	if t.RepeatWithin != o.RepeatWithin {
+		// A longer time lets more requests through without a person.
+		n.add(t.RepeatWithin > o.RepeatWithin, "%s: repeat_within %s → %s", name, orOff(o.RepeatWithin), orOff(t.RepeatWithin))
+	}
 	if t.Tool != o.Tool {
 		n.add(false, "%s: tool %s → %s", name, o.Tool, t.Tool)
 	}
@@ -240,6 +244,22 @@ func claimsText(c map[string]string) string {
 		parts = append(parts, k+" = "+c[k])
 	}
 	return strings.Join(parts, ", ")
+}
+
+// repeatText says, for a target that is new, that it lets requests through without a person.
+func repeatText(t *Target) string {
+	if t.RepeatWithin == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", and no person is asked for what people approved within the last %s (repeat_within)", time.Duration(t.RepeatWithin))
+}
+
+// orOff writes a length of time, or "off" for none.
+func orOff(d Duration) string {
+	if d == 0 {
+		return "off"
+	}
+	return time.Duration(d).String()
 }
 
 func orNone(s string) string {
