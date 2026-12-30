@@ -1,0 +1,14 @@
+upds: "1.1"
+resource: other/one/claim
+platform: other
+permission_model: other
+aliases:
+  terraform: [onesie_thing]
+provider: {name: example/one, source: registry.terraform.io/example/one}
+actions:
+  read:
+    operations:
+      - call: one.claims.get
+        permissions: [one.claims.get]
+provenance:
+  method: vendor-declared

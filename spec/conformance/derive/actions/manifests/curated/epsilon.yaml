@@ -1,0 +1,27 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/epsilon
+aliases:
+  terraform: [example_epsilon]
+actions:
+  create:
+    operations:
+      - call: demo.epsilons.create
+        permissions: [demo.epsilons.create]
+  read:
+    operations:
+      - call: demo.epsilons.get
+        permissions: [demo.epsilons.get]
+  update:
+    operations:
+      - call: demo.epsilons.patch
+        permissions: [demo.epsilons.update]
+  delete:
+    operations:
+      - call: demo.epsilons.delete
+        permissions: [demo.epsilons.delete]
+        destructive: true
+provenance:
+  method: documentation

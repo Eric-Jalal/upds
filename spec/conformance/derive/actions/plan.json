@@ -1,0 +1,222 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.9.8",
+ "resource_changes": [
+  {
+   "address": "example_alpha.made",
+   "mode": "managed",
+   "type": "example_alpha",
+   "name": "made",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "a"
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_beta.changed",
+   "mode": "managed",
+   "type": "example_beta",
+   "name": "changed",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "before": {
+     "name": "b",
+     "size": 1
+    },
+    "after": {
+     "name": "b",
+     "size": 2
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_gamma.gone",
+   "mode": "managed",
+   "type": "example_gamma",
+   "name": "gone",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "name": "c"
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_delta.replaced",
+   "mode": "managed",
+   "type": "example_delta",
+   "name": "replaced",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "delete",
+     "create"
+    ],
+    "before": {
+     "name": "d"
+    },
+    "after": {
+     "name": "d2"
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_epsilon.replaced_the_other_way",
+   "mode": "managed",
+   "type": "example_epsilon",
+   "name": "replaced_the_other_way",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create",
+     "delete"
+    ],
+    "before": {
+     "name": "e"
+    },
+    "after": {
+     "name": "e2"
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_zeta.same",
+   "mode": "managed",
+   "type": "example_zeta",
+   "name": "same",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {
+     "name": "z"
+    },
+    "after": {
+     "name": "z"
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "data.example_eta.late",
+   "mode": "data",
+   "type": "example_eta",
+   "name": "late",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "read"
+    ],
+    "before": null,
+    "after": {
+     "name": null
+    },
+    "after_unknown": {
+     "name": true
+    }
+   }
+  },
+  {
+   "address": "data.example_theta.late",
+   "mode": "data",
+   "type": "example_theta",
+   "name": "late",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "read"
+    ],
+    "before": null,
+    "after": {
+     "name": null
+    },
+    "after_unknown": {
+     "name": true
+    }
+   }
+  }
+ ],
+ "configuration": {
+  "root_module": {
+   "resources": [
+    {
+     "address": "example_alpha.made",
+     "mode": "managed",
+     "type": "example_alpha",
+     "name": "made",
+     "expressions": {
+      "name": {
+       "constant_value": "a"
+      }
+     }
+    },
+    {
+     "address": "example_beta.changed",
+     "mode": "managed",
+     "type": "example_beta",
+     "name": "changed",
+     "expressions": {
+      "name": {
+       "constant_value": "b"
+      },
+      "size": {
+       "constant_value": 2
+      }
+     }
+    },
+    {
+     "address": "example_delta.replaced",
+     "mode": "managed",
+     "type": "example_delta",
+     "name": "replaced",
+     "expressions": {
+      "name": {
+       "constant_value": "d2"
+      }
+     }
+    },
+    {
+     "address": "example_epsilon.replaced_the_other_way",
+     "mode": "managed",
+     "type": "example_epsilon",
+     "name": "replaced_the_other_way",
+     "expressions": {
+      "name": {
+       "constant_value": "e2"
+      }
+     }
+    },
+    {
+     "address": "example_zeta.same",
+     "mode": "managed",
+     "type": "example_zeta",
+     "name": "same",
+     "expressions": {
+      "name": {
+       "constant_value": "z"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

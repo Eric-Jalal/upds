@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -53,10 +54,13 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 	if c.noVendor {
 		return nil, nil
 	}
-	dirs := []string(c.providers)
+	// A directory named with --providers was named by hand: whoever named it vouches for what
+	// is in it. The working directory's own plugin directory is what a configuration from a
+	// pull request made of it.
+	dirs, byHand := []string(c.providers), true
 	if len(dirs) == 0 {
 		if st, err := os.Stat(".terraform/providers"); err == nil && st.IsDir() {
-			dirs = []string{".terraform/providers"}
+			dirs, byHand = []string{".terraform/providers"}, false
 		}
 	}
 	var out []*manifest.Manifest
@@ -66,11 +70,41 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 				return err
 			}
 			ms, err := sdk.FindFile(path)
+			if refused := (*sdk.Refused)(nil); errors.As(err, &refused) {
+				// Whoever shipped it meant it to be read. Say why it is not, and go on without it.
+				fmt.Fprintf(os.Stderr, "upds: %s: %v\n", e.Name(), err)
+				return nil
+			}
 			if err != nil {
 				return err
 			}
-			if len(ms) > 0 {
+			if len(ms) == 0 {
+				return nil
+			}
+			// Which provider a file belongs to comes from where the tool installed it, not from
+			// what the file says of itself: a bundle that names another provider would change
+			// what is asked for that provider's resources.
+			installed := sdk.InstalledUnder(dir, path)
+			if err := sdk.SpeaksFor(ms, installed); err != nil {
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: %v\n", e.Name(), err)
+				return nil
+			}
+			// Where the place says nothing, the file's own word is taken in one case only: the
+			// file lies right in a directory that was named by hand. Further down, a directory
+			// tree could be laid out to look like any provider's place, so a file there is not
+			// used: the directory to name is the plugin directory itself.
+			loose := filepath.Dir(path) == filepath.Clean(dir)
+			switch {
+			case installed != "":
 				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
+			case byHand && loose:
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types, as %s by its own word\n", e.Name(), len(ms), sdk.Provider(ms))
+			case byHand:
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: nothing says which provider it is. Name the plugin directory itself with --providers (such as .terraform/providers), or a directory the binary lies right in\n", e.Name())
+				return nil
+			default:
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: it is not where a provider is installed, so nothing says which provider it is\n", e.Name())
+				return nil
 			}
 			for _, m := range ms {
 				m.Origin = "provider:" + e.Name()
@@ -176,7 +210,7 @@ func cmdPermissions(args []string, stdout io.Writer) error {
 	baseline := fs.String("baseline", "", "JSON report of the last approved change: show what is new")
 	title := fs.String("title", "", "heading of the Markdown report")
 	failClosed := fs.Bool("fail-closed", false, "exit 3 if a planned resource has no declaration or an incomplete one")
-	failRisk := fs.Bool("fail-on-risk", false, "exit 4 if the change needs a permission that can widen access")
+	failRisk := fs.Bool("fail-on-risk", false, "exit 4 if the change needs a risky permission: one that can widen access, act as another identity or read secrets, or that its manifest marks as sensitive")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitCode{exitUsage, ""}
@@ -220,8 +254,13 @@ func cmdPermissions(args []string, stdout io.Writer) error {
 	if *failClosed && (len(doc.Missing) > 0 || len(doc.Incomplete) > 0) {
 		return exitCode{exitIncomplete, fmt.Sprintf("%d resource(s) without a declaration and %d with an incomplete one (--fail-closed)", len(doc.Missing), len(doc.Incomplete))}
 	}
+	if *failClosed && len(doc.UndeclaredData) > 0 {
+		// Not what --fail-closed stops on: nothing is asked for a data source with no
+		// declaration, so the set is not too wide. It may be too small, and that is said.
+		fmt.Fprintf(os.Stderr, "upds: --fail-closed does not stop on data sources with no declaration. The apply reads %s, and is refused the call if one of them makes any\n", strings.Join(doc.UndeclaredData, ", "))
+	}
 	if *failRisk && doc.Summary.Risky > 0 {
-		return exitCode{exitRisky, fmt.Sprintf("%d permission(s) can widen access or act as another identity (--fail-on-risk)", doc.Summary.Risky)}
+		return exitCode{exitRisky, fmt.Sprintf("%d risky permission(s): they can widen access, act as another identity or read secrets, or their manifest marks them as sensitive (--fail-on-risk)", doc.Summary.Risky)}
 	}
 	return nil
 }

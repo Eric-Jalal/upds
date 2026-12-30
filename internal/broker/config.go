@@ -36,6 +36,90 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// Declaration is one source of declarations beyond the built-in catalog. In the configuration
+// it is a path, or a path with the provider it belongs to:
+//
+//	declarations:
+//	  - /etc/upds/manifests
+//	  - {path: /opt/providers/terraform-provider-google, provider: registry.terraform.io/hashicorp/google}
+type Declaration struct {
+	// Path is a directory of manifests, a bundle, or a provider binary that carries one.
+	Path string `yaml:"path"`
+	// Provider is the address of the provider a bundle or a binary belongs to. A bundle says
+	// itself which provider it ships in, and that is its own word. With Provider set, a bundle
+	// that names another provider is refused. Without it, the address is read from the path
+	// where the path has the shape of a plugin directory, and otherwise the bundle's word is
+	// taken, which the broker says in its log.
+	Provider string `yaml:"provider"`
+}
+
+// emptyDeclaration returns the line of an entry of declarations that is written as nothing
+// (a dash with nothing after it, ~ or null), or 0. The decoder drops such an entry.
+func emptyDeclaration(raw []byte) int {
+	var doc yaml.Node
+	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return 0
+	}
+	root := doc.Content[0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "declarations" {
+			continue
+		}
+		list := root.Content[i+1]
+		if list.Kind == yaml.ScalarNode && list.Tag == "!!null" {
+			return 0 // declarations with nothing under it: no declarations
+		}
+		for _, item := range list.Content {
+			if item.Kind == yaml.ScalarNode && item.Tag == "!!null" {
+				return item.Line
+			}
+		}
+	}
+	return 0
+}
+
+// UnmarshalYAML reads a declaration: a path, or a mapping of path and provider.
+func (d *Declaration) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		if err := n.Decode(&d.Path); err != nil {
+			return err
+		}
+		if d.Path == "" {
+			return fmt.Errorf("declarations: line %d: no path", n.Line)
+		}
+		return nil
+	}
+	var p Declaration
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("declarations: line %d: a path, or path and provider", n.Line)
+	}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i].Value, n.Content[i+1]
+		if seen[key] {
+			return fmt.Errorf("declarations: line %d: %s stands twice", n.Line, key)
+		}
+		seen[key] = true
+		switch key {
+		case "path":
+			if err := value.Decode(&p.Path); err != nil {
+				return err
+			}
+		case "provider":
+			if err := value.Decode(&p.Provider); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("declarations: line %d: %q is neither path nor provider", n.Line, key)
+		}
+	}
+	if p.Path == "" {
+		return fmt.Errorf("declarations: line %d: no path", n.Line)
+	}
+	*d = p
+	return nil
+}
+
 // Config is the broker's configuration file: what is set once at deployment. Who may approve
 // and what may be granted is the Policy, written here as well (policy: file, the default; a
 // change needs a restart) or kept in the store (policy: store), where it changes while the broker
@@ -53,7 +137,7 @@ type Config struct {
 	// Declarations beyond the built-in catalog: directories of UPDS manifests, provider bundles
 	// or provider binaries that carry their own declarations. The broker derives permissions
 	// itself and never takes them from the pipeline.
-	Declarations []string `yaml:"declarations"`
+	Declarations []Declaration `yaml:"declarations"`
 	// GitHub is a GitHub App for approvers from GitHub teams and the sign-in with GitHub.
 	GitHub *GitHubConfig `yaml:"github"`
 	// PolicyIn is "file" (default: approvers and targets below) or "store".
@@ -282,6 +366,9 @@ func ParseConfig(raw []byte) (*Config, error) {
 	if name, found := nullKey(raw, "grantor"); found {
 		return nil, fmt.Errorf("config: target %s: %w", name, errEmptyGrantor)
 	}
+	if line := emptyDeclaration(raw); line > 0 {
+		return nil, fmt.Errorf("config: declarations: line %d: an entry with nothing in it. The decoder would pass it over, and a source of declarations someone meant to list would be missing without a word", line)
+	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -299,6 +386,11 @@ func (c *Config) check() error {
 	c.PublicURL = strings.TrimSuffix(c.PublicURL, "/")
 	if c.Store == "" {
 		return fmt.Errorf("store is required")
+	}
+	for i, d := range c.Declarations {
+		if d.Path == "" {
+			return fmt.Errorf("declarations: entry %d has no path", i+1)
+		}
 	}
 	if c.ApprovalWindow == 0 {
 		c.ApprovalWindow = Duration(30 * time.Minute)

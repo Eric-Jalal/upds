@@ -36,7 +36,7 @@ type grantFlags struct {
 func (g *grantFlags) register(fs *flag.FlagSet) {
 	g.common.register(fs)
 	fs.Var(&g.extra, "extra", "an extra permission or action to include, e.g. for the state backend (repeatable)")
-	fs.BoolVar(&g.denyRisk, "deny-risky", false, "refuse when the change needs a permission that can widen access or act as another identity")
+	fs.BoolVar(&g.denyRisk, "deny-risky", false, "refuse when the change needs a risky permission: one that can widen access, act as another identity or read secrets, or that its manifest marks as sensitive")
 }
 
 // permissions derives the plan's apply permissions for one platform, plus the extras.
@@ -48,13 +48,23 @@ func (g *grantFlags) permissions(planPath, platform string) ([]string, error) {
 	if len(rep.Missing) > 0 || len(rep.Gaps) > 0 {
 		fmt.Fprintf(os.Stderr, "upds: warning: %d resource(s) without a declaration and %d with an incomplete one: the grant may be too small\n", len(rep.Missing), len(rep.Gaps))
 	}
+	if len(rep.UndeclaredData) > 0 {
+		fmt.Fprintf(os.Stderr, "upds: warning: the apply reads data sources that have no declaration, and nothing is granted for them: %s\n", strings.Join(rep.UndeclaredData, ", "))
+	}
 	set := rep.Permissions(false)[platform]
 	set = append(set, g.extra...)
 	set = dedupe(set)
 	if g.denyRisk {
+		// Risky by a rule of upds, or marked as sensitive by the manifest that asks for it.
+		marked := map[string]bool{}
+		for _, u := range rep.Usages() {
+			if u.Platform == platform && u.Risk != "" {
+				marked[u.Permission] = true
+			}
+		}
 		var risky []string
 		for _, p := range set {
-			if risk.Classify(platform, p) != "" {
+			if marked[p] || risk.Classify(platform, p) != "" {
 				risky = append(risky, p)
 			}
 		}

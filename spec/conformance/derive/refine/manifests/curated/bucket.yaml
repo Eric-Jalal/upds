@@ -1,0 +1,22 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/bucket
+aliases:
+  terraform: [example_bucket]
+actions:
+  create:
+    operations:
+      - call: demo.buckets.create
+        permissions: [demo.buckets.create]
+      - call: demo.keys.encrypt
+        permissions: [demo.keys.use]
+        when: {attr: kms_key, op: exists}
+      - call: demo.buckets.setPolicy
+        permissions: [demo.buckets.setIamPolicy]
+        when: {attr: public, op: truthy}
+      - call: demo.buckets.tune
+        permissions: [demo.buckets.tune]
+provenance:
+  method: documentation

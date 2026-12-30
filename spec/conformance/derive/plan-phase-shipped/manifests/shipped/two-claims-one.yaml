@@ -1,0 +1,14 @@
+upds: "1.1"
+resource: other/two/claim
+platform: other
+permission_model: other
+aliases:
+  terraform: [one_thing, three_thing]
+provider: {name: example/two, source: registry.terraform.io/example/two}
+actions:
+  read:
+    operations:
+      - call: two.claims.get
+        permissions: [two.claims.get]
+provenance:
+  method: vendor-declared

@@ -1,0 +1,10 @@
+upds: "1.1"
+resource: gcp/demo/gadget
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+actions: {}
+provenance:
+  method: generated
+gaps:
+  - "entry function not found: create"

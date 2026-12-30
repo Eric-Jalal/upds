@@ -1,0 +1,23 @@
+{
+ "about": "A resource type with no manifest, and one whose manifest has gaps, are reported. Neither is passed over without a word.",
+ "rules": [
+  "R-3",
+  "M-17"
+ ],
+ "permissions": {
+  "gcp": [
+   "demo.widgets.create",
+   "demo.widgets.get"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [
+  "example_unknown"
+ ],
+ "with_gaps": [
+  "example_widget"
+ ],
+ "destroyed": [
+  "example_unknown.v"
+ ]
+}

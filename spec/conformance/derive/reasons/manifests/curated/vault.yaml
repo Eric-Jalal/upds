@@ -1,0 +1,21 @@
+upds: "1.1"
+resource: other/demo/vault
+platform: other
+permission_model: other
+aliases:
+  terraform: [example_vault]
+provider: {name: example/example}
+actions:
+  create:
+    operations:
+      - call: vault.create
+        purpose: create the item and read back what the service stored
+        permissions: [vault.items.create, vault.items.read]
+  read:
+    operations:
+      - call: vault.get
+        permissions: [vault.items.get]
+risk:
+  sensitive_permissions: [vault.items.read]
+provenance:
+  method: documentation

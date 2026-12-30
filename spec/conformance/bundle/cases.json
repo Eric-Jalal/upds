@@ -1,0 +1,98 @@
+{
+ "about": "Files as a provider's binary could be, each with the resources of the manifests a reader finds in it by document 1, M-20 and M-21. An empty list: the reader uses no declarations from the file. Where 'refused' is true the file carries a whole bundle that is not used because of what is in it, and a reader says so. Otherwise it carries no bundle.",
+ "cases": [
+  {
+   "file": "plain.bin",
+   "rule": "M-20",
+   "why": "A bundle and nothing else.",
+   "manifests": [
+    "other/demo/queue",
+    "other/demo/topic"
+   ]
+  },
+  {
+   "file": "in-a-binary.bin",
+   "rule": "M-20",
+   "why": "The 14 bytes stand twice. The first place is no bundle, and the reader goes on to the second.",
+   "manifests": [
+    "other/demo/queue",
+    "other/demo/topic"
+   ]
+  },
+  {
+   "file": "wrong-digest.bin",
+   "rule": "M-20",
+   "why": "The last byte of the digest is changed.",
+   "manifests": []
+  },
+  {
+   "file": "changed-payload.bin",
+   "rule": "M-20",
+   "why": "One byte of the payload is changed, so the digest does not fit.",
+   "manifests": []
+  },
+  {
+   "file": "cut-short.bin",
+   "rule": "M-20",
+   "why": "The file ends before the digest does.",
+   "manifests": []
+  },
+  {
+   "file": "invalid-manifest.bin",
+   "rule": "M-20",
+   "why": "The frame is right and one of the two manifests is not valid: its platform is unknown. Nothing of the bundle is used.",
+   "manifests": [],
+   "refused": true
+  },
+  {
+   "file": "no-provider-source.bin",
+   "rule": "M-21",
+   "why": "A manifest in a bundle names the provider it ships in.",
+   "manifests": [],
+   "refused": true
+  },
+  {
+   "file": "two-providers.bin",
+   "rule": "M-21",
+   "why": "One bundle is one provider's. Here the second manifest names another provider.",
+   "manifests": [],
+   "refused": true
+  },
+  {
+   "file": "member-twice.bin",
+   "rule": "M-1",
+   "why": "The manifest holds the member platform twice.",
+   "manifests": [],
+   "refused": true
+  },
+  {
+   "file": "member-in-capitals.bin",
+   "rule": "M-1",
+   "why": "Actions is not actions. A manifest in JSON is read as strictly as one in YAML.",
+   "manifests": [],
+   "refused": true
+  },
+  {
+   "file": "null-member.bin",
+   "rule": "M-1",
+   "why": "aliases is null. Null is not a value any member takes.",
+   "manifests": [],
+   "refused": true
+  },
+  {
+   "file": "nested-too-deep.bin",
+   "rule": "M-1",
+   "why": "A condition compares with a value of 101 levels of lists: one more than a reader follows. A reader refuses it and is not harmed by it.",
+   "manifests": [],
+   "refused": true
+  },
+  {
+   "file": "call-with-no-known-permissions.bin",
+   "rule": "M-10",
+   "why": "An operation whose permissions are not known has no permissions member. The manifest is valid, and has a gap.",
+   "manifests": [
+    "other/demo/topic"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,741 @@
+{
+ "about": "Receipts in their envelopes, each with the order it is held against and what an approval service does with it at the moment 'now' (document 3, O-16 and O-17). 'grantor_keys' are the keys of the grantor of each target.",
+ "cases": [
+  {
+   "name": "granted",
+   "rule": "O-17",
+   "why": "Signed by the grantor of the order's target, for this order as it was sent.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": true,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "tLY1R/wl1pjsAZRmA/EHBSi6n0MeLgObbYVLm4QmNFLmjktf2aGd1PeZNO75Of1VQhrFgk1TZrs/jSe61u+sCg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "failed, with the reason",
+   "rule": "O-16",
+   "why": "A grantor says when it did not write the grant.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": true,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"failed\",\"detail\":\"this grantor grants to terraform-apply only, and the order names admin\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImZhaWxlZCIsImRldGFpbCI6InRoaXMgZ3JhbnRvciBncmFudHMgdG8gdGVycmFmb3JtLWFwcGx5IG9ubHksIGFuZCB0aGUgb3JkZXIgbmFtZXMgYWRtaW4iLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "0HlkJccpV/MuVPyhgirwyBUYLSvtTr8TSpwJ/W83fR11SHGbuV++ktQ1vxWqiR6kIE8Eo0WjMXsXHncQ7xuoDg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "no detail",
+   "rule": "O-16",
+   "why": "detail is for people and may be left out.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": true,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "Z+ytN8MwqGgyIeqvz/GtfdMMpqXfiRdnxDYjhpNczgPB3hAvU2LUx7fUB3AddwJ3FajYsAjZy193blZh/R3QBA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "ended, for an order to end",
+   "rule": "O-16",
+   "why": "The answer to an order to end.",
+   "now": "2027-01-12T10:06:20Z",
+   "accept": true,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"end\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"issued\":\"2027-01-12T10:06:00Z\",\"not_after\":\"2027-01-12T10:16:00Z\"}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImVuZCIsImlzc3VlciI6Imh0dHBzOi8vYXBwcm92ZS5leGFtcGxlLmNvbSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsImdyYW50ZWUiOiJ0ZXJyYWZvcm0tYXBwbHkiLCJpc3N1ZWQiOiIyMDI3LTAxLTEyVDEwOjA2OjAwWiIsIm5vdF9hZnRlciI6IjIwMjctMDEtMTJUMTA6MTY6MDBaIn0=",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "O/9BKuesNC8BDn/tcqdfiYLcjDKIAVU2V5RmO3slLeGBdybc8dqQbcRazLI1nMJnsqAr1Y8BNu+VypaEQozcBA=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"44a8733c167cbc3ceed3f9a8d8fe2f460dc4556a72dfada871afd25858311e49\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"ended\",\"detail\":\"the grant was removed\",\"at\":\"2027-01-12T10:06:10Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiNDRhODczM2MxNjdjYmMzY2VlZDNmOWE4ZDhmZTJmNDYwZGM0NTU2YTcyZGZhZGE4NzFhZmQyNTg1ODMxMWU0OSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImVuZGVkIiwiZGV0YWlsIjoidGhlIGdyYW50IHdhcyByZW1vdmVkIiwiYXQiOiIyMDI3LTAxLTEyVDEwOjA2OjEwWiJ9",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "VGYy/06AoTtxKsNMaOvpdoRiEa10B0ym8T7jMQqiuJ7Y+QeB/PChsvHO/LRKxm6d8gv/+YVVunDsmfSl6JpMDw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a receipt a minute older than the order",
+   "rule": "O-17",
+   "why": "Two clocks may differ by two minutes.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": true,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:04:00Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDQ6MDBaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "GeG8cdLak4xdGQjEoQCYgzjR/3H4xgHHv1A1z+sWhGcGisRE/IfjnC2A52mhyoxoBNUlg1cHOPvefJXoWTuhDA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a receipt a minute ahead of the service's clock",
+   "rule": "O-17",
+   "why": "Two clocks may differ by two minutes.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": true,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:06:10Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDY6MTBaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "2oru8R9E+vnZ2etKWHD+gNt4YpukvO4nNS30Exl8eXxqpmP3t1Jg9gbWJNlm1q1APeErYYHpZCEsypVFRSwRDg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "signed by the approval service itself",
+   "rule": "O-17",
+   "why": "A receipt is the grantor's word, not the service's.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "3OdfySjuf3YZ2wU1n8dHjhpBJmWi+yb+jKA8SgMiltlPMpVwFD+2q33PEByoLnygonJj49LMjPVbptRDCaBMDQ=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "signed by the grantor of another target",
+   "rule": "O-17",
+   "why": "Only the grantor of the order's target answers for it.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "cb8d6b2918f70e07",
+      "sig": "o5GpJu5gRJahKXvMAEDTPZ5bJNzTipye6kncjKb1TLmngohuz59Tt1xy33gwms2xGP4f21AJZTvfQ92YhBWKAA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "for another order",
+   "rule": "O-17",
+   "why": "It names another id.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-00000000\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTAwMDAwMDAwIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "p6s6iaZe3L+weG0/bHkc5SiEGaDYebjrHJUnCgB3y6bPBgWuP9MO4VmRm1nxvr6kFVckegwoT7qYtlvNkJBDDg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "for an order of the same id and another content",
+   "rule": "O-17",
+   "why": "The digest is of another payload. A receipt belongs to one exact order.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"745f42b44ff74a1b97c2ef11250e9e452557614c7104c39e859aaf1edaba902f\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiNzQ1ZjQyYjQ0ZmY3NGExYjk3YzJlZjExMjUwZTllNDUyNTU3NjE0YzcxMDRjMzllODU5YWFmMWVkYWJhOTAyZiIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "eorRWLYkQjxIaXpUbizMrEc5M9PEjSQNCdASUMiHNq29yvAiM/1EovnmdJbjMk83lLSpsj4WhEYhgUGpoLAVDw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "from another target",
+   "rule": "O-17",
+   "why": "The receipt says staging, the order prod.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"staging\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InN0YWdpbmciLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "er7VhZn3z/2uiWSF4IW+Q5OHOOa+HyIfJqAJgdtvFFPcEy317YGc9F66pCtICZ2q1HbkIhk53VDUjwox+fPADA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "from another platform",
+   "rule": "O-17",
+   "why": "The receipt says gcp, the order aws.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"gcp\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImdjcCIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "NQ10eAbLyGshJJ8LkcAR9j4m3n0NC6eoeAUxXdPmduw3GXJ4kSOMKAUgTWzmOmNmcbO4ZbyYGRH4ivNN8ZTzAQ=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "three minutes older than the order",
+   "rule": "O-17",
+   "why": "Yesterday's granted cannot answer today's order.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:02:00Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDI6MDBaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "t0Z1uU1nlNM+AGSYfWjqle6NNPQm1A/CUoVQG85e+syvlDlgbIIgC3lCa7V78O1xBHySxKfn9U5KcnL4Qw0HAQ=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "three minutes in the future",
+   "rule": "O-17",
+   "why": "Beyond what two clocks may differ.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:08:10Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDg6MTBaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "ggT5OgaGGLjjzNfniCdqL3/2ww5DvI88x+L4eaKiqzx0xoL7tsSoSRlIHpYRu/2GpO5brDrSD7RU7g5nqdoIBA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "granted, for an order to end",
+   "rule": "O-17",
+   "why": "An order to end is answered with ended or failed.",
+   "now": "2027-01-12T10:06:20Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"end\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"issued\":\"2027-01-12T10:06:00Z\",\"not_after\":\"2027-01-12T10:16:00Z\"}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImVuZCIsImlzc3VlciI6Imh0dHBzOi8vYXBwcm92ZS5leGFtcGxlLmNvbSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsImdyYW50ZWUiOiJ0ZXJyYWZvcm0tYXBwbHkiLCJpc3N1ZWQiOiIyMDI3LTAxLTEyVDEwOjA2OjAwWiIsIm5vdF9hZnRlciI6IjIwMjctMDEtMTJUMTA6MTY6MDBaIn0=",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "O/9BKuesNC8BDn/tcqdfiYLcjDKIAVU2V5RmO3slLeGBdybc8dqQbcRazLI1nMJnsqAr1Y8BNu+VypaEQozcBA=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"44a8733c167cbc3ceed3f9a8d8fe2f460dc4556a72dfada871afd25858311e49\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:06:10Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiNDRhODczM2MxNjdjYmMzY2VlZDNmOWE4ZDhmZTJmNDYwZGM0NTU2YTcyZGZhZGE4NzFhZmQyNTg1ODMxMWU0OSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDY6MTBaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "AH78wFUDqrCc996ISUclGhO9qr4AluexvA/QNDDpKHxo5WAjzo8+lW+XvuAvqAZaMy8uhTFBOyFNILOkmPSMAg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "ended, for an order to grant",
+   "rule": "O-17",
+   "why": "An order to grant is answered with granted or failed.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"ended\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImVuZGVkIiwiZGV0YWlsIjoiaW5saW5lIHBvbGljeSB1cGRzLXByb2Qgb24gcm9sZSB0ZXJyYWZvcm0tYXBwbHksIHVudGlsIDIwMjctMDEtMTJUMTA6MzU6MDBaIiwiYXQiOiIyMDI3LTAxLTEyVDEwOjA1OjA3WiJ9",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "mV2twQHEgJXpsg8Oka5kBW402SxNVTwF2HXoEmeNSWi+hd+o1FUVnNfdKkHF1m4VaCzXq4hsQElYXZfvpwb7Aw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a status the reader does not know",
+   "rule": "O-16",
+   "why": "A status is granted, failed or ended.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"partly\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6InBhcnRseSIsImRldGFpbCI6ImlubGluZSBwb2xpY3kgdXBkcy1wcm9kIG9uIHJvbGUgdGVycmFmb3JtLWFwcGx5LCB1bnRpbCAyMDI3LTAxLTEyVDEwOjM1OjAwWiIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowN1oifQ==",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "qwiOY8RVG67WLIgDDpE81wrQt5lDtHyxDeR3LM+VKWyOAN4syIDnCawY5fI4SrZO265FARxzR9Y9aino05nvDQ=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a digest that is not 64 digits",
+   "rule": "O-16",
+   "why": "A digest is SHA-256 in hexadecimal.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"abc123\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiYWJjMTIzIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwic3RhdHVzIjoiZ3JhbnRlZCIsImRldGFpbCI6ImlubGluZSBwb2xpY3kgdXBkcy1wcm9kIG9uIHJvbGUgdGVycmFmb3JtLWFwcGx5LCB1bnRpbCAyMDI3LTAxLTEyVDEwOjM1OjAwWiIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowN1oifQ==",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "5kl8MuryHe/cjzSZgjscT2wdvA5BTsgYEiqq1AitVZRfdzOX8SD3w18GLC1RJgOYA3qBw7K/rbTwCW6yjmsEDA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a detail of 2,001 bytes",
+   "rule": "O-16",
+   "why": "A detail is at most 2,000 bytes.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "M2l85LKx2RzV7wymShyNGdsSMovAKu0wDcIvA07OIqtP31ORDZndUXyMJMLgb0Cy+rmBwfuEPYAhoU9Jq7ouBw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "no time",
+   "rule": "O-16",
+   "why": "A receipt says when.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoifQ==",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "yryVIrUtqgn0QK5JaUZ+PWO537cxfJcsJjGFeV1u2r4fVlerO2QZzw4I911Os9AjLQRvzMvfzKes5EYSOEH4Dw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a member this version does not define",
+   "rule": "O-4",
+   "why": "A receipt is read as strictly as an order.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\",\"granted_also\":[\"iam:*\"]}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIiwiZ3JhbnRlZF9hbHNvIjpbImlhbToqIl19",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "txPJEdcHDgBIp8HZjROr3aOUgNp0110wC5pjgz/jdD4Gyw7JSB9BpPcno31apBszL4+WIy9Ggt+4FpaDDgqFDw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "the same member twice",
+   "rule": "O-4",
+   "why": "Readers differ on which of the two wins.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"failed\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\",\"status\":\"granted\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImZhaWxlZCIsImRldGFpbCI6ImlubGluZSBwb2xpY3kgdXBkcy1wcm9kIG9uIHJvbGUgdGVycmFmb3JtLWFwcGx5LCB1bnRpbCAyMDI3LTAxLTEyVDEwOjM1OjAwWiIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowN1oiLCJzdGF0dXMiOiJncmFudGVkIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "o2qtXrkjZ884nz0n6LiFj54BW3X9H3iM4LR4+2jOpogvTsTHZnFMu8PrZFOAGjThLfdozDFsacGo7mQH3lM7Cw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a member in another case",
+   "rule": "O-4",
+   "why": "status is not Status.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"Status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsIlN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "3wOmbMaAMzMpKpBZ+4DUtVf2yvyiYiJKa9FRzcFQdCgp99KP3SQ2spSSWUiT8a0L9OPA8/MU07opfW7m7NFCAw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a version the reader does not know",
+   "rule": "README",
+   "why": "A reader refuses a version it does not know.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"2\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIyIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "5XXKGDs7Gai3aiCXl3iI79EKhxiiAerWV9IYdClRSvEhz9jw/mUsPOqjEtX6Lx0QR/fV+nM2ycOJhNJT1X7QCQ=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "signed as an order",
+   "rule": "O-1",
+   "why": "The payload type is not a receipt's.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"inline policy upds-prod on role terraform-apply, until 2027-01-12T10:35:00Z\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJpbmxpbmUgcG9saWN5IHVwZHMtcHJvZCBvbiByb2xlIHRlcnJhZm9ybS1hcHBseSwgdW50aWwgMjAyNy0wMS0xMlQxMDozNTowMFoiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "KODI01rujr7QouyRl63vvgsHXKHE8bvGjCurHvMfAEFOHSlGY8eAoDnv3MpU62L0pHfd/hOOT25QzK1reWNVAg=="
+     }
+    ]
+   }
+  }
+ ],
+ "service": {
+  "grantor_keys": {
+   "prod": [
+    "ed25519:C4FgO4VAG1S0HpaiF920A2O4rWzjq4fLChj5C2pmTt8="
+   ],
+   "staging": [
+    "ed25519:DY7Q4IOHJBzNDdrGqJUXkyHOT4t6M7XGN4/C9i5229o="
+   ]
+  },
+  "issuer": "https://approve.example.com"
+ }
+}

@@ -3,6 +3,7 @@
 package derive
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -29,7 +30,13 @@ type Record struct {
 	Destructive      bool     `json:"destructive,omitempty"`
 	Risk             string   `json:"risk,omitempty"` // risk category of the most severe permission
 	PermissionSource string   `json:"permission_source,omitempty"`
+	// Marked are the permissions of this operation that its manifest lists as sensitive.
+	Marked []string `json:"marked_sensitive,omitempty"`
 }
+
+// MarkedSensitive is the risk of a permission that no rule of upds knows as risky and that its
+// manifest lists under risk.sensitive_permissions: the manifest's author asks for a second look.
+const MarkedSensitive = "sensitive"
 
 // Missing is a planned resource with no manifest.
 type Missing struct {
@@ -69,8 +76,20 @@ type Change struct {
 func Derive(p *plan.Plan, reg *registry.Registry) *Report {
 	rep := &Report{Tool: p.Tool}
 	for _, ch := range p.Changes {
+		// The plan says which provider the resource belongs to. What another provider ships in
+		// its binary does not speak for it.
+		m := reg.For(p.Tool, ch.Type, ch.Provider)
+		if m == nil && ch.Data {
+			// A data source is read like the managed resource of the same type name. One with
+			// no declaration is listed apart, not as a resource whose permissions are unknown:
+			// many make no call at all, and one that does fails for lack of a permission, so
+			// it never widens a grant.
+			if !slices.Contains(rep.UndeclaredData, ch.Type) {
+				rep.UndeclaredData = append(rep.UndeclaredData, ch.Type)
+			}
+			continue
+		}
 		rep.Changes = append(rep.Changes, Change{Address: ch.Address, Type: ch.Type, Actions: ch.RawActions})
-		m := reg.Lookup(p.Tool, ch.Type)
 		if m == nil {
 			rep.Missing = append(rep.Missing, Missing{Address: ch.Address, Type: ch.Type, Actions: ch.RawActions})
 			continue
@@ -136,11 +155,16 @@ func record(ch *plan.Change, m *manifest.Manifest, action string, op *manifest.O
 		if c := risk.Classify(m.Platform, p); c != "" && severity(c) > severity(rec.Risk) {
 			rec.Risk = c
 		} else if c == "" && m.Sensitive(p) && rec.Risk == "" {
-			rec.Risk = "sensitive"
+			rec.Risk = MarkedSensitive
 		}
 	}
 	if m.Platform == "kubernetes" {
 		rec.Permissions = kubePlaced(rec.Permissions, action, ch, m)
+	}
+	for _, p := range rec.Permissions {
+		if m.Sensitive(p) {
+			rec.Marked = append(rec.Marked, p)
+		}
 	}
 	return rec
 }
@@ -157,7 +181,7 @@ func severity(category string) int {
 		return 3
 	case risk.SecretAccess:
 		return 2
-	case "sensitive":
+	case MarkedSensitive:
 		return 1
 	}
 	return 0
@@ -237,6 +261,11 @@ func (r *Report) Usages() []Usage {
 			}
 			if c := risk.Classify(rec.Platform, p); severity(c) > severity(u.Risk) {
 				u.Risk = c
+			}
+			if u.Risk == "" && slices.Contains(rec.Marked, p) {
+				// No rule here knows it as risky, and the manifest's author says it is. The
+				// people who approve see it with the risky ones, and the rules count it so.
+				u.Risk = MarkedSensitive
 			}
 			use := rec.Address + ": " + rec.Action + " " + rec.Call
 			if rec.Purpose != "" {

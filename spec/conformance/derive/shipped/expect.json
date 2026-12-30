@@ -1,0 +1,23 @@
+{
+ "about": "Two providers ship a manifest for a type of the same name, and the second also claims a type name of the first. A manifest inside a provider speaks for that provider's resources: each resource gets its own provider's manifest, by the provider address the plan gives it. The two public registries name the same providers, and an address is not case sensitive. The third resource is of provider one, which ships nothing for its type. What provider two ships for that name does not count.",
+ "rules": [
+  "M-21",
+  "R-2"
+ ],
+ "permissions": {
+  "other": [
+   "one.things.create",
+   "one.things.get",
+   "two.things.delete",
+   "two.things.get"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [
+  "example_other"
+ ],
+ "with_gaps": [],
+ "destroyed": [
+  "example_thing.of_two"
+ ]
+}

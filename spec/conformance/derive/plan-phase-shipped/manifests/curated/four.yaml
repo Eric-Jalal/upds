@@ -1,0 +1,14 @@
+upds: "1.1"
+resource: other/four/thing
+platform: other
+permission_model: other
+aliases:
+  terraform: [four_thing]
+provider: {name: example/four, source: registry.terraform.io/example/four}
+actions:
+  read:
+    operations:
+      - call: four.things.get
+        permissions: [four.things.get]
+provenance:
+  method: documentation

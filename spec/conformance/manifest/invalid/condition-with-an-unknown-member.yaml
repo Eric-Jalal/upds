@@ -1,0 +1,13 @@
+upds: "1.1"
+resource: gcp/demo/thing
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+actions:
+  read:
+    operations:
+      - call: demo.things.get
+        permissions: [demo.things.get]
+        when: {attr: tier, op: exists, unless: true}
+provenance:
+  method: documentation

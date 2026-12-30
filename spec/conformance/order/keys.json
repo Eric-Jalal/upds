@@ -1,0 +1,35 @@
+{
+ "about": "The keys the vectors are signed with. They are published here, so they protect nothing: never give one of them to a grantor or an approval service. Each seed is the SHA-256 of the sentence 'upds conformance vectors, a key nobody may trust: ' followed by the key's name. A key is written as in document 3, O-2.",
+ "keys": [
+  {
+   "name": "the approval service",
+   "seed": "ed25519:TWrlS9xTHVk7cqO+LcP25htErP+ku/RQhq3RQ5+Pbfg=",
+   "public": "ed25519:UXp33Ozujx5B6yNfZhmi6ppdP6zRjGQ5323Ma61D4k4=",
+   "key_id": "af0453a7b8431585"
+  },
+  {
+   "name": "the approval service, its next key",
+   "seed": "ed25519:q4CP4AEP+0qa/jvLHYlGiuYlB9brcKjIMKva0waea8c=",
+   "public": "ed25519:zt7EDwCN8L2HCKPbCMgC98RVRWyDpOJOhskF1Qmt0X0=",
+   "key_id": "a46a8dc8de351d1a"
+  },
+  {
+   "name": "a stranger",
+   "seed": "ed25519:jsVgcUhn4rLzzcy3mGFDNKGk1vuqzq5zaCpCkeKpB1k=",
+   "public": "ed25519:D4qOGjwLvpWYKP/1TPJsozm4rhPViPyTaY7E+ayJr68=",
+   "key_id": "e0ba0afbe5dfbe79"
+  },
+  {
+   "name": "the grantor of prod",
+   "seed": "ed25519:eCuBj+ACfg24d5nb+I0CtVdm1icTzFbzSqZbQ7zbWXk=",
+   "public": "ed25519:C4FgO4VAG1S0HpaiF920A2O4rWzjq4fLChj5C2pmTt8=",
+   "key_id": "ee30b8b4d19ae4f6"
+  },
+  {
+   "name": "the grantor of staging",
+   "seed": "ed25519:NGSelJ2/uW/FDtwu/83Tg2E79H8C+u4nA+qF+6wag0M=",
+   "public": "ed25519:DY7Q4IOHJBzNDdrGqJUXkyHOT4t6M7XGN4/C9i5229o=",
+   "key_id": "cb8d6b2918f70e07"
+  }
+ ]
+}

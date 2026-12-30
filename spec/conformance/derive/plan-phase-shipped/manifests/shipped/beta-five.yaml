@@ -1,0 +1,14 @@
+upds: "1.1"
+resource: other/five/thing
+platform: other
+permission_model: other
+aliases:
+  terraform: [five_thing]
+provider: {name: beta/five, source: registry.terraform.io/beta/five}
+actions:
+  read:
+    operations:
+      - call: beta.five.get
+        permissions: [beta.five.get]
+provenance:
+  method: vendor-declared

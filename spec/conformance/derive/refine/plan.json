@@ -1,0 +1,42 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.9.8",
+ "resource_changes": [
+  {
+   "address": "example_bucket.plain",
+   "mode": "managed",
+   "type": "example_bucket",
+   "name": "plain",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "b",
+     "kms_key": null,
+     "public": false
+    },
+    "after_unknown": {}
+   }
+  }
+ ],
+ "configuration": {
+  "root_module": {
+   "resources": [
+    {
+     "address": "example_bucket.plain",
+     "mode": "managed",
+     "type": "example_bucket",
+     "name": "plain",
+     "expressions": {
+      "name": {
+       "constant_value": "b"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

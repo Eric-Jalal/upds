@@ -52,7 +52,7 @@ func writeRisky(b *strings.Builder, doc *Doc) {
 	if len(risky) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "> [!WARNING]\n> **%d permission%s can widen access, act as another identity or read secrets.** Check who and what they apply to before approving.\n>\n", len(risky), plural(len(risky)))
+	fmt.Fprintf(b, "> [!WARNING]\n> **%d permission%s can widen access, act as another identity or read secrets, or are marked as sensitive by their manifest.** Check who and what they apply to before approving.\n>\n", len(risky), plural(len(risky)))
 	b.WriteString("> | Permission | Risk | Needed by |\n> |---|---|---|\n")
 	for _, u := range risky {
 		fmt.Fprintf(b, "> | `%s` | %s | %s |\n", u.Permission, u.Risk, neededBy(u.NeededBy, 3))
@@ -88,6 +88,12 @@ func writeCoverage(b *strings.Builder, doc *Doc) {
 			parts = append(parts, "`"+m.Address+"`")
 		}
 		b.WriteString(strings.Join(parts, ", ") + ". With `--fail-closed` the pipeline stops here.\n\n")
+	}
+	if len(doc.UndeclaredData) > 0 {
+		// Not a hole in the report as a missing resource is: nothing is asked for them. Said so
+		// that a refused read during the apply can be traced to here.
+		fmt.Fprintf(b, "> [!NOTE]\n> **%d data source type%s the apply reads ha%s no permission declaration**, and nothing is asked for %s: `%s`. If one of them makes a call, the apply is refused that call.\n\n",
+			len(doc.UndeclaredData), plural(len(doc.UndeclaredData)), hasHave(len(doc.UndeclaredData)), itThem(len(doc.UndeclaredData)), strings.Join(doc.UndeclaredData, "`, `"))
 	}
 	if len(doc.Incomplete) > 0 {
 		fmt.Fprintf(b, "<details><summary>%d resource%s with partly unknown behaviour</summary>\n\n", len(doc.Incomplete), plural(len(doc.Incomplete)))
@@ -201,6 +207,10 @@ func changeLine(c map[string]int) string {
 			parts = append(parts, fmt.Sprintf("**%d** to %s", c[k], k))
 		}
 	}
+	if n := c["read"]; n > 0 {
+		// Data sources the plan could not read yet: the apply reads them.
+		parts = append(parts, fmt.Sprintf("**%d** data source%s to read", n, plural(n)))
+	}
 	if len(parts) == 0 {
 		return "No resource changes (refresh only)"
 	}
@@ -276,6 +286,13 @@ func hasHave(n int) string {
 		return "s"
 	}
 	return "ve"
+}
+
+func itThem(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
 }
 
 func verbS(n int) string {

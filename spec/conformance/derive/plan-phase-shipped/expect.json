@@ -1,0 +1,22 @@
+{
+ "about": "Before a plan exists nothing says which provider a resource belongs to. A manifest that ships inside a provider is then heard only for the type names that begin with the provider's own name and an underscore, the way Terraform and OpenTofu find the provider of a resource that names none. Provider two ships a manifest for its own type and one that claims a type name of provider one. The second is not heard. Provider one also claims onesie_thing, which begins with its letters and not with its name: that is not heard either. A curated manifest says that four_thing is the type of example/four, so the provider elsewhere/four is not heard for it. Two providers called five, of two namespaces, both ship five_thing: nothing says which one a bare name means, and neither is heard. A type no manifest speaks for is reported.",
+ "rules": [
+  "M-21",
+  "R-5"
+ ],
+ "permissions": {
+  "other": [
+   "four.things.get",
+   "one.things.get",
+   "two.things.get"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [
+  "five_thing",
+  "onesie_thing",
+  "three_thing"
+ ],
+ "with_gaps": [],
+ "destroyed": []
+}

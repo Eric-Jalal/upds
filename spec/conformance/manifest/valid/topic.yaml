@@ -1,0 +1,38 @@
+upds: "1.1"
+resource: gcp/pubsub/topic
+platform: gcp
+permission_model: gcp-iam
+aliases:
+  terraform: [example_topic]
+provider: {name: example/example}
+actions:
+  create:
+    operations:
+      - call: pubsub.projects.topics.create
+        purpose: create the topic
+        permissions: [pubsub.topics.create]
+      - call: iam.serviceAccounts.actAs
+        permissions: [iam.serviceAccounts.actAs]
+        cross_service: true
+        when: {attr: service_account, op: exists}
+  read:
+    operations:
+      - call: pubsub.projects.topics.get
+        permissions: [pubsub.topics.get]
+  update:
+    operations:
+      - call: pubsub.projects.topics.patch
+        permissions: [pubsub.topics.update]
+        when: {any: [{attr: labels, op: changed}, {not: {attr: kms_key_name, op: absent}}]}
+  delete:
+    operations:
+      - call: pubsub.projects.topics.delete
+        permissions: [pubsub.topics.delete]
+        destructive: true
+risk:
+  sensitive_permissions: [iam.serviceAccounts.actAs]
+  destructive_actions: [delete]
+provenance:
+  method: vendor-declared
+  sources: [internal/services/pubsub/topic.go]
+  last_reviewed: "2026-12-16"

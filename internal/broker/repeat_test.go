@@ -793,23 +793,33 @@ func TestAnApprovalStandsForWhatItsPageSaid(t *testing.T) {
 		t.Errorf("kept as standing for %v s, want the week both approvers read", within)
 	}
 
-	// How long an approval stands is part of what an approval covers. A request that stands
-	// for nothing has the digest it always had.
-	plain := &Request{ID: "x", Target: "prod", Phase: PhaseApply, Platform: "gcp", Grantee: "g", PlanSHA256: "p", TTL: 600, Permissions: []string{"a.b.c"}}
-	old, _ := json.Marshal(struct {
-		ID, Target, Phase, Platform, Grantee, PlanSHA256 string
-		TTL                                              int64
-		Permissions                                      []string
-	}{"x", "prod", PhaseApply, "gcp", "g", "p", 600, []string{"a.b.c"}})
-	if hashOf(plain) != digest(string(old)) {
-		t.Error("the digest of a request that stands for nothing has changed")
+	// How long an approval stands is part of what an approval covers: it is a line of the text
+	// the request's digest is taken over.
+	plain := &Request{ID: "x", Target: "prod", Phase: PhaseApply, Platform: "gcp", Grantee: "g", PlanSHA256: "p", TTL: 600, Permissions: []string{"a.b.c", "a.b.d"}}
+	want := "upds-request/v1\nid:x\ntarget:prod\nphase:apply\nplatform:gcp\ngrantee:g\nplan:p\nseconds:600\nstands:0\npermissions:2\na.b.c\na.b.d\n"
+	if ApprovalText(plain) != want || hashOf(plain) != digest(want) {
+		t.Errorf("the text a request's digest is taken over:\n%q\nwant\n%q", ApprovalText(plain), want)
 	}
 	standing := *plain
 	standing.StandsFor = 3600
 	longer := *plain
 	longer.StandsFor = 7200
-	if hashOf(&standing) == hashOf(plain) || hashOf(&standing) == hashOf(&longer) {
+	if hashOf(&standing) == hashOf(plain) || hashOf(&standing) == hashOf(&longer) || !strings.Contains(ApprovalText(&standing), "\nstands:3600\n") {
 		t.Error("how long an approval stands is not part of the request's digest")
+	}
+	// A member with a line break could pass for two members. Such a request has no digest, and
+	// is refused when it is made.
+	for member, r := range map[string]*Request{
+		"grantee":     {ID: "x", Grantee: "g\nplan:other"},
+		"target":      {ID: "x", Target: "prod\r"},
+		"permissions": {ID: "x", Permissions: []string{"a.b.c\nseconds:9"}},
+	} {
+		if got := plainLines(r); got != member {
+			t.Errorf("a request with a line break in its %s: %q", member, got)
+		}
+	}
+	if got := plainLines(plain); got != "" {
+		t.Errorf("a plain request: %q", got)
 	}
 }
 

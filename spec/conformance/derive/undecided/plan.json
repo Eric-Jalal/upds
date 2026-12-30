@@ -1,0 +1,76 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.9.8",
+ "resource_changes": [
+  {
+   "address": "example_vault.written",
+   "mode": "managed",
+   "type": "example_vault",
+   "name": "written",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "w",
+     "tier": null,
+     "zone": "a"
+    },
+    "after_unknown": {
+     "tier": true,
+     "id": true
+    }
+   }
+  },
+  {
+   "address": "example_vault.unsaid",
+   "mode": "managed",
+   "type": "example_vault",
+   "name": "unsaid",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "u",
+     "tier": "hot",
+     "zone": null
+    },
+    "after_unknown": {
+     "zone": true,
+     "id": true
+    }
+   }
+  }
+ ],
+ "configuration": {
+  "root_module": {
+   "resources": [
+    {
+     "address": "example_vault.written",
+     "mode": "managed",
+     "type": "example_vault",
+     "name": "written",
+     "expressions": {
+      "name": {
+       "constant_value": "w"
+      },
+      "tier": {
+       "references": [
+        "example_key.k.id",
+        "example_key.k"
+       ]
+      },
+      "zone": {
+       "constant_value": "a"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

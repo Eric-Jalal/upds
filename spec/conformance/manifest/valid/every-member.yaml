@@ -1,0 +1,84 @@
+upds: "1.1"
+resource: aws/s3/bucket
+platform: aws
+permission_model: aws-iam
+aliases:
+  terraform: [example_bucket, example_bucket_v2]
+  opentofu: [example_bucket]
+  pulumi: ["example:s3/bucket:Bucket"]
+  a-tool-of-tomorrow: [Bucket]
+provider:
+  name: example/aws
+  iac: terraform
+  source: registry.terraform.io/example/aws
+  versions: ">= 6.0.0, < 7.0.0"
+lifecycle:
+  update_strategy: conditional
+  replace_triggers: [bucket, region]
+  data_loss_on_replace: true
+  notes: a new name is a new bucket
+actions:
+  create:
+    notes: the provider waits for the bucket after it creates it
+    operations:
+      - call: s3:CreateBucket
+        purpose: create the bucket
+        permissions: ["s3:CreateBucket"]
+        permission_source: documented
+        evidence: internal/service/s3/bucket.go resourceBucketCreate
+      - call: s3:PutBucketTagging
+        permissions: ["s3:PutBucketTagging"]
+        permission_source: convention
+        when: {attr: tags, op: exists}
+      - call: kms:GenerateDataKey
+        purpose: use the key the bucket encrypts with
+        permissions: ["kms:Decrypt", "kms:GenerateDataKey"]
+        permission_source: rule
+        cross_service: true
+        when:
+          all:
+            - {attr: encryption.rule.algorithm, op: eq, value: "aws:kms"}
+            - {attr: encryption.rule.key_id, op: truthy}
+            - any:
+                - {attr: encryption.rule.bucket_key, op: falsy}
+                - {attr: region, op: in, value: [eu-north-1, eu-west-1]}
+                - not: {attr: acl, op: ne, value: private}
+  read:
+    operations:
+      - call: s3:GetBucketLocation
+        permissions: ["s3:GetBucketLocation"]
+        permission_source: observed
+      - call: s3:GetBucketOwnershipControls
+        permissions: []
+        permission_source: none
+  update:
+    operations:
+      - call: s3:PutBucketVersioning
+        permissions: ["s3:PutBucketVersioning"]
+        permission_source: curated
+        when: {attr: versioning, op: changed}
+      - call: s3:DeleteBucketPolicy
+        permissions: ["s3:DeleteBucketPolicy"]
+        when: {attr: policy, op: absent}
+  delete:
+    operations:
+      - call: s3:DeleteBucket
+        permissions: ["s3:DeleteBucket"]
+        destructive: true
+  import:
+    operations:
+      - call: s3:HeadBucket
+        permissions: ["s3:ListBucket"]
+risk:
+  sensitive_permissions: ["kms:Decrypt"]
+  destructive_actions: [delete, update]
+  notes: a change of the key re-encrypts nothing that is there
+provenance:
+  method: hybrid
+  sources: [internal/service/s3/bucket.go, "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html"]
+  generator: an example generator 1.0
+  last_reviewed: "2026-12-30"
+  reviewed_by: the provider's maintainers
+  notes: the ownership call needs a permission the reference does not name
+gaps:
+  - "no permission known for the call s3:GetBucketOwnershipControls"

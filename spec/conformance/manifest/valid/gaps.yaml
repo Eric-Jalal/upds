@@ -1,0 +1,16 @@
+upds: "1.1"
+resource: gcp/demo/widget
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+actions:
+  read:
+    operations:
+      - call: demo.projects.widgets.get
+        permissions: []
+        permission_source: none
+provenance:
+  method: generated
+  generator: an example generator
+gaps:
+  - "no permission known for method: demo.projects.widgets.get"

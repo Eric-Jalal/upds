@@ -2,8 +2,11 @@ package derive
 
 import (
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/plan"
 	"github.com/Eric-Jalal/upds/internal/registry"
 )
@@ -249,5 +252,150 @@ func TestKubernetesNamesThatAreNoDNSNames(t *testing.T) {
 	})
 	if !contains(got["update"], "apps/deployments:patch@shop") || contains(got["update"], "apps/deployments:patch") {
 		t.Errorf("a name that cannot be written: %v, want the namespace and no wider", got["update"])
+	}
+}
+
+// What a manifest lists as sensitive is shown as such, also where no rule of upds knows the
+// permission. A category of upds' own rules outranks the manifest's plain mark.
+func TestAManifestsOwnMarkOfSensitivity(t *testing.T) {
+	parse := func(text string) *manifest.Manifest {
+		t.Helper()
+		m, err := manifest.ParseYAML([]byte(text), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if errs := manifest.Validate(m); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		return m
+	}
+	vault := parse(`upds: "1.1"
+resource: other/demo/vault
+platform: other
+permission_model: other
+aliases: {terraform: [example_vault]}
+provider: {name: example/example}
+actions:
+  create:
+    operations:
+      - call: vault.create
+        permissions: [vault.items.create, vault.items.read]
+  read:
+    operations:
+      - call: vault.get
+        permissions: [vault.items.get]
+risk:
+  sensitive_permissions: [vault.items.read, vault.items.never_asked_for]
+provenance: {method: documentation}
+`)
+	account := parse(`upds: "1.1"
+resource: gcp/demo/job
+platform: gcp
+permission_model: gcp-iam
+aliases: {terraform: [example_job]}
+provider: {name: example/example}
+actions:
+  create:
+    operations:
+      - call: demo.jobs.create
+        permissions: [demo.jobs.create, iam.serviceAccounts.actAs]
+risk:
+  sensitive_permissions: [iam.serviceAccounts.actAs]
+provenance: {method: documentation}
+`)
+	secret := parse(`upds: "1.1"
+resource: kubernetes/demo/widget
+platform: kubernetes
+permission_model: kubernetes-rbac
+aliases: {terraform: [example_widget]}
+provider: {name: example/example}
+actions:
+  read:
+    operations:
+      - call: demo.example.com/widgets:get
+        permissions: ["demo.example.com/widgets:get"]
+risk:
+  sensitive_permissions: ["demo.example.com/widgets:get"]
+provenance: {method: documentation}
+`)
+	p, err := plan.Parse(strings.NewReader(`{"format_version":"1.2","resource_changes":[
+	 {"address":"example_vault.v","mode":"managed","type":"example_vault","change":{"actions":["create"],"before":null,"after":{"name":"v"},"after_unknown":{}}},
+	 {"address":"example_job.j","mode":"managed","type":"example_job","change":{"actions":["create"],"before":null,"after":{"name":"j"},"after_unknown":{}}},
+	 {"address":"example_widget.w","mode":"managed","type":"example_widget","change":{"actions":["no-op"],"before":{"metadata":[{"name":"w","namespace":"shop"}]},"after":{"metadata":[{"name":"w","namespace":"shop"}]},"after_unknown":{}}}
+	]}`), "terraform", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Derive(p, registry.FromLayers(registry.Layers{Curated: []*manifest.Manifest{vault, account, secret}}))
+	risk := map[string]string{}
+	for _, u := range rep.Usages() {
+		risk[u.Permission] = u.Risk
+	}
+	want := map[string]string{
+		"vault.items.create": "", "vault.items.get": "", "demo.jobs.create": "",
+		"vault.items.read":                    MarkedSensitive, // only its manifest says so
+		"iam.serviceAccounts.actAs":           "impersonation", // upds' own rule names the kind
+		"demo.example.com/widgets:get@shop#w": MarkedSensitive, // marked without a place, asked for with one
+	}
+	if !reflect.DeepEqual(risk, want) {
+		t.Errorf("risk by permission:\n got  %v\n want %v", risk, want)
+	}
+	// The marked ones come before the plain ones, with the risky.
+	usages := rep.Usages()
+	for i, u := range usages {
+		if u.Risk == "" && i < 3 {
+			t.Errorf("a plain permission at place %d, before the three that need a second look: %+v", i+1, usages)
+		}
+	}
+}
+
+// A data source that the plan leaves to the apply is read like the managed resource of the
+// same type name. One with no declaration is listed apart, and is no resource whose
+// permissions are unknown.
+func TestADataSourceTheApplyReads(t *testing.T) {
+	m, err := manifest.ParseYAML([]byte(`upds: "1.1"
+resource: gcp/demo/zone
+platform: gcp
+permission_model: gcp-iam
+aliases: {terraform: [example_zone]}
+provider: {name: example/example}
+actions:
+  create:
+    operations:
+      - call: demo.zones.create
+        permissions: [demo.zones.create]
+  read:
+    operations:
+      - call: demo.zones.get
+        permissions: [demo.zones.get]
+      - call: demo.zones.getPolicy
+        permissions: [demo.zones.getIamPolicy]
+        when: {attr: with_policy, op: truthy}
+provenance: {method: documentation}
+`), "zone.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := plan.Parse(strings.NewReader(`{"format_version":"1.2","resource_changes":[
+	 {"address":"data.example_zone.late","mode":"data","type":"example_zone","change":{"actions":["read"],"before":null,"after":{"name":null,"with_policy":true},"after_unknown":{"name":true}}},
+	 {"address":"data.example_other.late","mode":"data","type":"example_other","change":{"actions":["read"],"before":null,"after":{},"after_unknown":{}}},
+	 {"address":"data.example_other.second","mode":"data","type":"example_other","change":{"actions":["read"],"before":null,"after":{},"after_unknown":{}}},
+	 {"address":"example_unknown.u","mode":"managed","type":"example_unknown","change":{"actions":["create"],"before":null,"after":{},"after_unknown":{}}}
+	]}`), "terraform", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Derive(p, registry.FromLayers(registry.Layers{Curated: []*manifest.Manifest{m}}))
+	if got := rep.Permissions(false)["gcp"]; !reflect.DeepEqual(got, []string{"demo.zones.get", "demo.zones.getIamPolicy"}) {
+		t.Errorf("the data source's reads: %v", got)
+	}
+	if !reflect.DeepEqual(rep.UndeclaredData, []string{"example_other"}) {
+		t.Errorf("data sources with no declaration, each type once: %v", rep.UndeclaredData)
+	}
+	if len(rep.Missing) != 1 || rep.Missing[0].Type != "example_unknown" {
+		t.Errorf("a data source with no declaration is no missing resource: %+v", rep.Missing)
+	}
+	if got := rep.Counts(); got["read"] != 1 || got["create"] != 1 || len(rep.Changes) != 2 {
+		t.Errorf("the changes: %v, %+v", got, rep.Changes)
 	}
 }

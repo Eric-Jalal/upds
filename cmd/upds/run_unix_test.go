@@ -119,7 +119,14 @@ func TestRunDoesNotStartACommandItWasToldToStop(t *testing.T) {
 // not take upds away: the grant would stay until its own end.
 func TestRunEndsTheGrantThroughASecondSignal(t *testing.T) {
 	b := newTestBroker(t, "granted")
-	b.onDone = func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) }
+	b.onDone = func() {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		// The signal is on its way when the call returns, and on a loaded machine it can take a
+		// moment to arrive. The answer waits for it: this test is about a signal that comes
+		// while upds is telling the broker. One that arrives after upds has returned finds
+		// nobody listening and ends the test run itself, which says nothing about upds.
+		time.Sleep(300 * time.Millisecond)
+	}
 	t.Setenv("UPDS_TEST_COMMAND_EXIT", "0")
 	if err := cmdRun(runArgs(t, b), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)

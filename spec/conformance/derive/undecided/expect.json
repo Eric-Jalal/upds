@@ -1,0 +1,42 @@
+{
+ "about": "A condition that cannot be decided before the apply leaves its operation in the request, and the request names the permissions that are in it for that reason alone. The first resource writes tier as a reference whose value is not known yet: that it is written is known (k02), what it will be is not (k01, k04, k09, k10, k13, k14). all is decided when one part does not hold (k07), any when one part holds (k08). The second resource has no configuration in the plan, so whether zone was written cannot be told (n02). A permission that one resource needs for certain is not listed as undecided because another resource might need it too (k03, k05, k06, k11, n01).",
+ "rules": [
+  "M-14",
+  "M-15",
+  "R-6",
+  "R-8"
+ ],
+ "permissions": {
+  "gcp": [
+   "demo.k01.maybe",
+   "demo.k02.yes",
+   "demo.k03.maybe",
+   "demo.k04.maybe",
+   "demo.k05.maybe",
+   "demo.k06.maybe",
+   "demo.k08.yes",
+   "demo.k09.maybe",
+   "demo.k10.maybe",
+   "demo.k11.maybe",
+   "demo.k13.maybe",
+   "demo.k14.maybe",
+   "demo.n01.maybe",
+   "demo.n02.maybe",
+   "demo.read.yes"
+  ]
+ },
+ "undecided": {
+  "gcp": [
+   "demo.k01.maybe",
+   "demo.k04.maybe",
+   "demo.k09.maybe",
+   "demo.k10.maybe",
+   "demo.k13.maybe",
+   "demo.k14.maybe",
+   "demo.n02.maybe"
+  ]
+ },
+ "without_manifest": [],
+ "with_gaps": [],
+ "destroyed": []
+}

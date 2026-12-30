@@ -1,0 +1,70 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.9.8",
+ "resource_changes": [
+  {
+   "address": "example_vault.a",
+   "mode": "managed",
+   "type": "example_vault",
+   "name": "a",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "a"
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_vault.b",
+   "mode": "managed",
+   "type": "example_vault",
+   "name": "b",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {
+     "name": "b"
+    },
+    "after": {
+     "name": "b"
+    },
+    "after_unknown": {}
+   }
+  }
+ ],
+ "configuration": {
+  "root_module": {
+   "resources": [
+    {
+     "address": "example_vault.a",
+     "mode": "managed",
+     "type": "example_vault",
+     "name": "a",
+     "expressions": {
+      "name": {
+       "constant_value": "a"
+      }
+     }
+    },
+    {
+     "address": "example_vault.b",
+     "mode": "managed",
+     "type": "example_vault",
+     "name": "b",
+     "expressions": {
+      "name": {
+       "constant_value": "b"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,26 @@
+upds: "1.1"
+platform: kubernetes
+permission_model: kubernetes-rbac
+provider: {name: example/kubernetes}
+resource: kubernetes/core/namespace
+aliases:
+  terraform: [example_namespace]
+actions:
+  create:
+    operations:
+      - call: "core/namespaces:create"
+        permissions: ["core/namespaces:create"]
+  read:
+    operations:
+      - call: "core/namespaces:get"
+        permissions: ["core/namespaces:get"]
+  update:
+    operations:
+      - call: "core/namespaces:patch"
+        permissions: ["core/namespaces:patch"]
+  delete:
+    operations:
+      - call: "core/namespaces:delete"
+        permissions: ["core/namespaces:delete"]
+provenance:
+  method: documentation

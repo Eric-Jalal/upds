@@ -219,6 +219,47 @@ func openStore(cfg *broker.Config, c *clouds) (broker.Store, error) {
 	return broker.OpenStore(cfg.Store, gclient)
 }
 
+// declared reads the declarations the configuration names beyond the built-in catalog:
+// directories of the operator's own manifests, and bundles or provider binaries.
+func declared(list []broker.Declaration, log *slog.Logger) (registry.Options, error) {
+	opts := registry.Options{}
+	for _, d := range list {
+		st, err := os.Stat(d.Path)
+		if err != nil {
+			return opts, fmt.Errorf("declarations: %w", err)
+		}
+		if st.IsDir() {
+			if d.Provider != "" {
+				return opts, fmt.Errorf("declarations: %s is a directory of manifests: those are the operator's own and belong to no provider", d.Path)
+			}
+			opts.UserDirs = append(opts.UserDirs, d.Path)
+			continue
+		}
+		ms, err := sdk.FindFile(d.Path)
+		if err != nil {
+			return opts, fmt.Errorf("declarations: %s: %w", d.Path, err)
+		}
+		if len(ms) == 0 {
+			return opts, fmt.Errorf("declarations: %s carries no UPDS bundle", d.Path)
+		}
+		// Which provider the file belongs to is not the file's to say: a bundle that names
+		// another provider would change what is asked for that provider's resources.
+		known := d.Provider
+		if known == "" {
+			known = sdk.InstalledAs(d.Path)
+		}
+		if err := sdk.SpeaksFor(ms, known); err != nil {
+			return opts, fmt.Errorf("declarations: %s: %w", d.Path, err)
+		}
+		if known == "" {
+			log.Warn("declarations are taken by the file's own word for which provider it is. Give its provider in the configuration to hold it to that",
+				"event", "declarations.unpinned", "path", d.Path, "provider", sdk.Provider(ms))
+		}
+		opts.Vendor = append(opts.Vendor, ms...)
+	}
+	return opts, nil
+}
+
 // service builds the service with the broker's own cloud credentials.
 func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker.Service, error) {
 	c := &clouds{}
@@ -226,24 +267,9 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 	if err != nil {
 		return nil, err
 	}
-	opts := registry.Options{}
-	for _, path := range cfg.Declarations {
-		st, err := os.Stat(path)
-		if err != nil {
-			return nil, fmt.Errorf("declarations: %w", err)
-		}
-		if st.IsDir() {
-			opts.UserDirs = append(opts.UserDirs, path)
-			continue
-		}
-		ms, err := sdk.FindFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("declarations: %w", err)
-		}
-		if len(ms) == 0 {
-			return nil, fmt.Errorf("declarations: %s carries no UPDS bundle", path)
-		}
-		opts.Vendor = append(opts.Vendor, ms...)
+	opts, err := declared(cfg.Declarations, log)
+	if err != nil {
+		return nil, err
 	}
 	reg, err := registry.Load(opts)
 	if err != nil {

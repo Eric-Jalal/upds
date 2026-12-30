@@ -1,0 +1,218 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.9.8",
+ "resource_changes": [
+  {
+   "address": "example_secret.key",
+   "mode": "managed",
+   "type": "example_secret",
+   "name": "key",
+   "provider_name": "registry.terraform.io/example/kubernetes",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": "api-key",
+       "namespace": "shop"
+      }
+     ]
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_secret.generated",
+   "mode": "managed",
+   "type": "example_secret",
+   "name": "generated",
+   "provider_name": "registry.terraform.io/example/kubernetes",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": null,
+       "namespace": "shop",
+       "generate_name": "session-"
+      }
+     ]
+    },
+    "after_unknown": {
+     "metadata": [
+      {
+       "name": true
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "example_secret.in_default",
+   "mode": "managed",
+   "type": "example_secret",
+   "name": "in_default",
+   "provider_name": "registry.terraform.io/example/kubernetes",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {
+     "metadata": [
+      {
+       "name": "tls",
+       "namespace": null
+      }
+     ]
+    },
+    "after": {
+     "metadata": [
+      {
+       "name": "tls",
+       "namespace": null
+      }
+     ]
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_deployment.web",
+   "mode": "managed",
+   "type": "example_deployment",
+   "name": "web",
+   "provider_name": "registry.terraform.io/example/kubernetes",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "before": {
+     "metadata": [
+      {
+       "name": "web",
+       "namespace": "shop"
+      }
+     ]
+    },
+    "after": {
+     "metadata": [
+      {
+       "name": "web",
+       "namespace": "shop"
+      }
+     ]
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_deployment.moved",
+   "mode": "managed",
+   "type": "example_deployment",
+   "name": "moved",
+   "provider_name": "registry.terraform.io/example/kubernetes",
+   "change": {
+    "actions": [
+     "delete",
+     "create"
+    ],
+    "before": {
+     "metadata": [
+      {
+       "name": "api",
+       "namespace": "old-shop"
+      }
+     ]
+    },
+    "after": {
+     "metadata": [
+      {
+       "name": "api",
+       "namespace": "shop"
+      }
+     ]
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_namespace.old",
+   "mode": "managed",
+   "type": "example_namespace",
+   "name": "old",
+   "provider_name": "registry.terraform.io/example/kubernetes",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "metadata": [
+      {
+       "name": "old-shop"
+      }
+     ]
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_secret.somewhere",
+   "mode": "managed",
+   "type": "example_secret",
+   "name": "somewhere",
+   "provider_name": "registry.terraform.io/example/kubernetes",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": "late",
+       "namespace": null
+      }
+     ]
+    },
+    "after_unknown": {
+     "metadata": [
+      {
+       "namespace": true
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "configuration": {
+  "root_module": {
+   "resources": [
+    {
+     "address": "example_secret.key",
+     "mode": "managed",
+     "type": "example_secret",
+     "name": "key",
+     "expressions": {
+      "metadata": [
+       {
+        "name": {
+         "constant_value": "api-key"
+        },
+        "namespace": {
+         "constant_value": "shop"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

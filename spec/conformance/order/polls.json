@@ -1,0 +1,376 @@
+{
+ "about": "Polls in their envelopes, each with what an approval service does with it at the moment 'now' (document 3, O-19). That each nonce is answered once is not in these vectors: it needs two requests to one service.",
+ "cases": [
+  {
+   "name": "a poll",
+   "rule": "O-19",
+   "why": "Signed by the grantor of the target it names, for this service, from now.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": true,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "K0T4BGogdRxxLkrUWPLdaK9LLABvX4e8XiP4QTCBTtQjX1lX6+uIoYX8VDiX0/G/H9auKdMkK6vv5JsoSycbDA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a poll of a minute ago",
+   "rule": "O-19",
+   "why": "Two clocks may differ by two minutes.",
+   "now": "2027-01-12T10:06:05Z",
+   "accept": true,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "K0T4BGogdRxxLkrUWPLdaK9LLABvX4e8XiP4QTCBTtQjX1lX6+uIoYX8VDiX0/G/H9auKdMkK6vv5JsoSycbDA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a poll a minute ahead of the service's clock",
+   "rule": "O-19",
+   "why": "Two clocks may differ by two minutes.",
+   "now": "2027-01-12T10:04:05Z",
+   "accept": true,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "K0T4BGogdRxxLkrUWPLdaK9LLABvX4e8XiP4QTCBTtQjX1lX6+uIoYX8VDiX0/G/H9auKdMkK6vv5JsoSycbDA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a nonce of 16 characters",
+   "rule": "O-19",
+   "why": "The shortest nonce.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": true,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"0123456789abcdef\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjAxMjM0NTY3ODlhYmNkZWYifQ==",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "i8k846Plyz05ZgvDJNua77Zh0LwUuE3l8zEyB2HaL1F6HClLetF7JgzUop3vwUXA43ZzPlyRWJDFbb1G4V/rBw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "the grantor of another target, for its own target",
+   "rule": "O-19",
+   "why": "Each target has its own grantor and its own key.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": true,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"staging\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0Ijoic3RhZ2luZyIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "cb8d6b2918f70e07",
+      "sig": "V7fKYoawE8vcPP6GH+jaKTZ22N0Ksry/hAT7XtQWW2iBkyeuhekrgPRT/2xmzrpPdRylrE7D3e9PcazfiK/ECQ=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "signed with the key of another target's grantor",
+   "rule": "O-19",
+   "why": "The grantor of staging asks for the orders of prod.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "cb8d6b2918f70e07",
+      "sig": "WpTP5IIvqRTPTfK5TOGX4AEq/XphcB41ejeIp6MbiSMTvQTltmQs4OYq1hJ0m98r4QUefm/rAKm7T4F/u/C3Cw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "signed by a stranger",
+   "rule": "O-19",
+   "why": "Orders name people and permissions. They go to the grantor and to nobody else.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "e0ba0afbe5dfbe79",
+      "sig": "LhtEpwvyD4cQ6chVTK2Gb1qxtp5PfY/CiOts/yBxKsdMgQAvLub6sm0RZbnP/EBPMHuxTk7oMuuuY3J112K+Bg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "signed by the approval service's own key",
+   "rule": "O-19",
+   "why": "The service's key is not a grantor's.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "ZDDzgeM60T7qmivhPIMW05NiJIBSzdMNIvR/xhzhUywN8WYSYsaDhL4cIheVQ3QjGsXgiM+pV1SiWD//EkUMBg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "for a target that has no grantor",
+   "rule": "O-19",
+   "why": "Nobody is known to ask for it.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"dev\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoiZGV2IiwiYXQiOiIyMDI3LTAxLTEyVDEwOjA1OjA1WiIsIm5vbmNlIjoiOWIxZDZjMGU1YTdmNGMzZThkMmExYjBjOWY4ZTdkNmMifQ==",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "QUT8uq/SN9JX2jq3hMoIMq7WhibORV6S8UDKHZEwns/q0VeoTQbO/RzQUls79seCRD0Usjr1l19vW/k9pGB1Cw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "for another approval service",
+   "rule": "O-19",
+   "why": "A poll names the service it is for, so a poll for one service is worth nothing at another.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.staging.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLnN0YWdpbmcuZXhhbXBsZS5jb20iLCJ0YXJnZXQiOiJwcm9kIiwiYXQiOiIyMDI3LTAxLTEyVDEwOjA1OjA1WiIsIm5vbmNlIjoiOWIxZDZjMGU1YTdmNGMzZThkMmExYjBjOWY4ZTdkNmMifQ==",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "jcOY9DvxhaRmIIi1nsEe4iW7oCq3xbEoQVyq0IYAd7YTOHBElgsP+nPd77RbxMDdnSyxBcOG4bQm4lOdcOZJAQ=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "three minutes old",
+   "rule": "O-19",
+   "why": "A poll is from now.",
+   "now": "2027-01-12T10:08:05Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "K0T4BGogdRxxLkrUWPLdaK9LLABvX4e8XiP4QTCBTtQjX1lX6+uIoYX8VDiX0/G/H9auKdMkK6vv5JsoSycbDA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "three minutes in the future",
+   "rule": "O-19",
+   "why": "A poll is from now.",
+   "now": "2027-01-12T10:02:05Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "K0T4BGogdRxxLkrUWPLdaK9LLABvX4e8XiP4QTCBTtQjX1lX6+uIoYX8VDiX0/G/H9auKdMkK6vv5JsoSycbDA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a nonce of 15 characters",
+   "rule": "O-19",
+   "why": "A nonce has at least 16 characters.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"0123456789abcde\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjAxMjM0NTY3ODlhYmNkZSJ9",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "l/QT9rFviMoDioE+UBhQA3SQEvfe2qbjUq6Hl3VIa1bmeohRcCVLkCVrPLqDsa3vvxjjT51enuUuVyEfL3SGDw=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a nonce of 129 characters",
+   "rule": "O-19",
+   "why": "A nonce has at most 128 characters.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSJ9",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "qqH1x4JjY7XhJwaQ6yJNJ5LoXtFs8dPJVoaIGEip7/B392fsxkTQYA2BsgObhhk7RKcDsZtCeU2Y+xxT5gYaAQ=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "no nonce",
+   "rule": "O-19",
+   "why": "Without a nonce a copied poll could be answered again.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoifQ==",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "aE9rQSfwjBa7LgaLeJSyd+od2Az3wFbwMWwpr9ndrILleuLTc6XCtJ0e95gs0nlZJWquIHKWL+XDgQnrysoZBA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "no time",
+   "rule": "O-19",
+   "why": "A poll says when it was made.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsIm5vbmNlIjoiOWIxZDZjMGU1YTdmNGMzZThkMmExYjBjOWY4ZTdkNmMifQ==",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "J3oSlQGolXY0b4nibNaBDy+AhvRePHKDNu1dllYjsvKGRqsQzglt0f6mBfmv0KlIFnCkziB1p+c4yBxiz0s0AA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a member this version does not define",
+   "rule": "O-4",
+   "why": "A poll is read as strictly as an order.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\",\"also_for\":\"staging\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIiwiYWxzb19mb3IiOiJzdGFnaW5nIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "DQ916+guLX9MApsqamp8MG3GbyKqmLh3lPmWu+RTpDR45ObzWqiAiH7pQeOl1sZJNbdtgg4lQf7bfcN+PNcHDg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "the same member twice",
+   "rule": "O-4",
+   "why": "Readers differ on which of the two wins.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\",\"target\":\"staging\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIiwidGFyZ2V0Ijoic3RhZ2luZyJ9",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "cT9vkbW8cixKNW3BInQ8HmnbR/DFFVEDEm+H/Is6PA7d7tlFJ7tV/YqQVad2xx+5wjZSG6uAPABHhaI6lT1kDg=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "a version the reader does not know",
+   "rule": "README",
+   "why": "A reader refuses a version it does not know.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"2\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-poll+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIyIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "iunFs4pp9Jnk2nWlmBIKvcnuQj7CksH3v7OseSKWNvKEQmUgmtqqN7w0XXseR8zrqQLy/aqpoUy+BvQUGAXrAA=="
+     }
+    ]
+   }
+  },
+  {
+   "name": "signed as a receipt",
+   "rule": "O-1",
+   "why": "The payload type is not a poll's.",
+   "now": "2027-01-12T10:05:06Z",
+   "accept": false,
+   "payload_text": "{\"upds_poll\":\"1\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"at\":\"2027-01-12T10:05:05Z\",\"nonce\":\"9b1d6c0e5a7f4c3e8d2a1b0c9f8e7d6c\"}",
+   "poll": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3BvbGwiOiIxIiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsImF0IjoiMjAyNy0wMS0xMlQxMDowNTowNVoiLCJub25jZSI6IjliMWQ2YzBlNWE3ZjRjM2U4ZDJhMWIwYzlmOGU3ZDZjIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "IcYKCS8OL0VtnrMEWtxmFDKOIrTVtSiyMggyzhVSJP63e9HO3r/h/7j/UqwT4U6nD0cfFFh2Cz6P0zXSsVAVCQ=="
+     }
+    ]
+   }
+  }
+ ],
+ "service": {
+  "grantor_keys": {
+   "prod": [
+    "ed25519:C4FgO4VAG1S0HpaiF920A2O4rWzjq4fLChj5C2pmTt8="
+   ],
+   "staging": [
+    "ed25519:DY7Q4IOHJBzNDdrGqJUXkyHOT4t6M7XGN4/C9i5229o="
+   ]
+  },
+  "issuer": "https://approve.example.com"
+ }
+}

@@ -54,7 +54,8 @@ provider: {name: hashicorp/google, versions: v8.12.0}</pre>
   sensitive_permissions: [iam.serviceAccounts.actAs]
   destructive_actions: [delete]</pre>
   <p><b>What a reviewer sees first</b>Permissions that can widen access, act as another identity or read
-  secrets, and actions that destroy.</p>
+  secrets, and actions that destroy. What a manifest lists here counts as risky for the rules of an
+  approval service too: it is never granted without a person.</p>
 
   <pre>provenance:
   method: generated

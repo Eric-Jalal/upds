@@ -1,0 +1,48 @@
+{
+ "about": "Every operator, where it holds and where it does not. A permission that ends in .yes belongs in the request, one that ends in .no does not. An attribute the author wrote counts as set, also when its value is known only after the apply (c02) and when it is written as an empty list (c06). An attribute nobody wrote does not, whatever the plan says of its value (c03, c05). ne holds only for an attribute that has a value (c22). A path through a list names the attribute in every block: eq and in hold when one block fits, ne when none equals. A deleted resource is judged as it is before the change (d01 to d03).",
+ "rules": [
+  "M-12",
+  "M-13",
+  "M-14",
+  "R-1",
+  "R-6",
+  "R-7"
+ ],
+ "permissions": {
+  "gcp": [
+   "demo.c01.yes",
+   "demo.c02.yes",
+   "demo.c06.yes",
+   "demo.c07.yes",
+   "demo.c09.yes",
+   "demo.c10.yes",
+   "demo.c12.yes",
+   "demo.c14.yes",
+   "demo.c16.yes",
+   "demo.c17.yes",
+   "demo.c19.yes",
+   "demo.c20.yes",
+   "demo.c23.yes",
+   "demo.c25.yes",
+   "demo.c27.yes",
+   "demo.c29.yes",
+   "demo.c31.yes",
+   "demo.c33.yes",
+   "demo.c35.yes",
+   "demo.c36.yes",
+   "demo.c37.yes",
+   "demo.d01.yes",
+   "demo.d03.yes",
+   "demo.read.yes",
+   "demo.u01.yes",
+   "demo.u03.yes",
+   "demo.u04.yes"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [],
+ "with_gaps": [],
+ "destroyed": [
+  "example_store.old"
+ ]
+}

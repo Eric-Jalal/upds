@@ -1,0 +1,85 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.9.8",
+ "resource_changes": [
+  {
+   "address": "example_widget.w",
+   "mode": "managed",
+   "type": "example_widget",
+   "name": "w",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "w"
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_unknown.u",
+   "mode": "managed",
+   "type": "example_unknown",
+   "name": "u",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "u"
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "example_unknown.v",
+   "mode": "managed",
+   "type": "example_unknown",
+   "name": "v",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "name": "v"
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  }
+ ],
+ "configuration": {
+  "root_module": {
+   "resources": [
+    {
+     "address": "example_widget.w",
+     "mode": "managed",
+     "type": "example_widget",
+     "name": "w",
+     "expressions": {
+      "name": {
+       "constant_value": "w"
+      }
+     }
+    },
+    {
+     "address": "example_unknown.u",
+     "mode": "managed",
+     "type": "example_unknown",
+     "name": "u",
+     "expressions": {
+      "name": {
+       "constant_value": "u"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

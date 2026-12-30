@@ -61,7 +61,7 @@
 
   {{if .Risky}}
   <section class="risky">
-    <h2>{{len .Risky}} {{plural (len .Risky) "permission" "permissions"}} can widen access, act as another identity or read secrets</h2>
+    <h2>{{len .Risky}} {{plural (len .Risky) "permission" "permissions"}} can widen access, act as another identity or read secrets, or are marked as sensitive by their manifest</h2>
     {{template "usages" .Risky}}
   </section>
   {{end}}
