@@ -38,6 +38,7 @@ var pages = []page{
 	{"grant", "Grants", "The grant, on every platform", "The four parts that turn an approved permission list into a grant for one run, the platform API calls behind them, and what each platform still lacks."},
 	{"scale", "At scale", "UPDS at scale", "Where each part of UPDS sits in an organisation with many teams, accounts, projects and clusters, and how approval is kept from becoming a queue."},
 	{"security", "Security", "Security of UPDS", "What an attacker in a pipeline gets with UPDS and when, what each safeguard stops, what the design does not solve, and what an auditor can be shown."},
+	{"spec", "Specification", "The specification of UPDS", "The three documents of UPDS as numbered rules, the conformance cases that hold an implementation in any language to them, and how the specification changes."},
 	{"adopt", "Adoption", "Adopting UPDS", "What each party would have to do to adopt UPDS: provider authors, cloud vendors, Terraform and OpenTofu, CI systems and platform teams."},
 	{"404", "", "Not found", "There is nothing at this address."},
 }

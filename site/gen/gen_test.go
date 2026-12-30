@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
@@ -222,5 +225,88 @@ func TestTheKubernetesRolesAndTheServerFigureAreBuilt(t *testing.T) {
 		if !strings.Contains(string(run), want) {
 			t.Errorf("the Run page's figure of a server's applies lacks %q", want)
 		}
+	}
+}
+
+// The Specification page counts the rules and the cases from the repository when the site is
+// built, and shows one request of the vectors with the digest an implementation has to reach.
+func TestTheSpecificationPageCountsTheRepository(t *testing.T) {
+	repo := filepath.Join("..", "..")
+	s, err := loadSpec(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := s.Rules["M"] + s.Rules["R"] + s.Rules["O"]
+	if s.Rules["M"] < 20 || s.Rules["R"] < 20 || s.Rules["O"] < 20 {
+		t.Errorf("the rules of the three documents: %v", s.Rules)
+	}
+	cases := 0
+	for _, name := range []string{"manifests", "bundles", "derivations", "requests", "orders", "scenarios", "receipts", "polls"} {
+		if s.Cases[name] == 0 {
+			t.Errorf("no cases counted for %s", name)
+		}
+		cases += s.Cases[name]
+	}
+	if len(s.Cases) != 8 || cases < 200 {
+		t.Errorf("the cases: %v", s.Cases)
+	}
+	if s.NoVector == 0 || s.NoVector >= rules || s.TextOnly == 0 || s.TextOnly >= s.Cases["manifests"] {
+		t.Errorf("%d rules without a case of %d, %d manifest cases about the text of %d", s.NoVector, rules, s.TextOnly, s.Cases["manifests"])
+	}
+	sum := sha256.Sum256([]byte(s.Request.Text))
+	if hex.EncodeToString(sum[:]) != s.Request.Digest || !strings.HasPrefix(s.Request.Text, "upds-request/v1\n") {
+		t.Errorf("the request shown on the page: its digest is not the SHA-256 of its text")
+	}
+	out := t.TempDir()
+	if err := build(repo, filepath.Join(repo, "site"), out); err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile(filepath.Join(out, "spec.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		s.Request.Digest, "upds-request/v1", "PERMISSION MANIFEST", "GRANT ORDER", "THREE READERS",
+		fmt.Sprintf("in %s numbered rules", number(float64(rules))), fmt.Sprintf("<dd>%s</dd>", number(float64(cases))),
+		fmt.Sprintf("rules M-1 to M-%d", s.Rules["M"]), fmt.Sprintf("rules O-1 to O-%d", s.Rules["O"]),
+	} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("the Specification page lacks %q", want)
+		}
+	}
+	front, _ := os.ReadFile(filepath.Join(out, "index.html"))
+	if !strings.Contains(string(front), `href="/spec"`) {
+		t.Error("the front page does not lead to the specification")
+	}
+}
+
+// What the Specification page prints is checked where the site is built: rules that are not
+// numbered in a row, a rule defined twice, and fault numbers that do not add up end the build.
+func TestTheSpecificationPageIsCheckedWhenTheSiteIsBuilt(t *testing.T) {
+	docs := func(manifest string) string {
+		repo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(repo, "spec"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range map[string]string{"1-permission-manifest.md": manifest, "2-permission-request.md": "**R-1.** a rule\n", "3-grant-order.md": "**O-1.** a rule\n"} {
+			if err := os.WriteFile(filepath.Join(repo, "spec", name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return repo
+	}
+	if _, err := loadSpec(docs("**M-1.** one\n**M-3.** three\n")); err == nil || !strings.Contains(err.Error(), "M-2 is missing") {
+		t.Errorf("rules M-1 and M-3 with no M-2: %v", err)
+	}
+	if _, err := loadSpec(docs("**M-1.** one\n**M-2.** two\n**M-1.** one again\n")); err == nil || !strings.Contains(err.Error(), "M-1 is defined twice") {
+		t.Errorf("the rule M-1 twice: %v", err)
+	}
+	facts := map[string]fact{"spec_faults": {Value: 10}, "spec_faults_by_cases": {Value: 6}, "spec_faults_by_tests": {Value: 3}, "spec_faults_unseen": {Value: 1}}
+	if err := faultsAddUp(facts); err != nil {
+		t.Errorf("ten faults that are six, three and one: %v", err)
+	}
+	facts["spec_faults_by_cases"] = fact{Value: 7}
+	if err := faultsAddUp(facts); err == nil {
+		t.Error("ten faults that are seven, three and one were taken")
 	}
 }
