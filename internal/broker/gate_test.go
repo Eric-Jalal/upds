@@ -343,7 +343,8 @@ func TestGateInEitherOrder(t *testing.T) {
 		if got, err := f.svc.GateAsked(context.Background(), ev); err != nil || got != GateApproved {
 			t.Fatalf("asked about Production: %q %v", got, err)
 		}
-		if last := f.gh.last(t); last.Env != "production" {
+		// GitHub is answered in the spelling it asked in.
+		if last := f.gh.last(t); last.Env != "Production" {
 			t.Fatalf("GitHub was answered for %q", last.Env)
 		}
 		// The job's token may carry the name as the workflow wrote it.

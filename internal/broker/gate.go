@@ -267,8 +267,10 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 		return GateRejected, nil
 	}
 	now := s.now()
+	// The environment is kept as GitHub wrote it, and GitHub is answered in its own spelling.
+	// It is the target's gate, give or take the case of its letters.
 	asked := Gate{
-		Target: t.Name, Repository: ev.Repository, Environment: t.Gate.Environment, Run: run, Asked: now,
+		Target: t.Name, Repository: ev.Repository, Environment: ev.Environment, Run: run, Asked: now,
 		Deployment: ev.Deployment, Delivery: eventText(ev.Delivery, 64),
 		SHA: eventText(ev.SHA, 64), Ref: eventText(ev.Ref, 255), Event: eventText(ev.Event, 64),
 	}
