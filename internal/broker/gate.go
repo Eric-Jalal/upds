@@ -2,7 +2,9 @@ package broker
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -97,6 +99,9 @@ type RequestGate struct {
 	// token said about it. A request is taken once.
 	Claimed   time.Time         `json:"claimed,omitzero"`
 	ClaimedBy map[string]string `json:"claimed_by,omitempty"`
+	// PlanKept is the size in bytes of the saved plan the service keeps for the job that
+	// applies. Zero: it keeps none, and that job brings the plan itself.
+	PlanKept int64 `json:"plan_kept,omitempty"`
 }
 
 // runLink says which request is the one of a run, for a target with a gate.
@@ -110,6 +115,10 @@ func gateOpenKey(target string, run int64) string { return fmt.Sprintf("gate-ope
 func gateRunKey(target string, run int64) string {
 	return fmt.Sprintf("gate-run/%s/%d.json", target, run)
 }
+
+// gatePlanKey is where the saved plan of a request at a gate is kept, sealed. It lies beside the
+// plans of the comment flow, so that whatever clears those from the store clears these too.
+func gatePlanKey(target, id string) string { return "plans/" + target + "/gate-" + id + ".bin" }
 
 // runNumber reads GitHub's workflow run out of a token's claims.
 func runNumber(run map[string]string) (int64, bool) {
@@ -304,10 +313,11 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 	return answer, nil
 }
 
-// settleRequest answers the gate a request goes through, if GitHub has asked. It is called
-// whenever a request may have changed its state. It never fails its caller: what could not be
-// done now is done by the sweep.
+// settleRequest answers the gate a request goes through, if GitHub has asked, and deletes the
+// plan kept for a request that has ended. It is called whenever a request may have changed its
+// state. It never fails its caller: what could not be done now is done by the sweep.
 func (s *Service) settleRequest(ctx context.Context, r *Request) {
+	s.forgetPlanOf(ctx, r)
 	if r == nil || r.Gate == nil || r.Kind == KindPolicy || s.Deployments == nil {
 		return
 	}
@@ -474,11 +484,16 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 	now := s.now()
 	key := gateKey(g.Target, g.Run)
 	if err := s.Deployments.ReviewDeployment(ctx, g.Repository, g.Run, g.Environment, v.state, v.comment); err != nil {
-		dropped, limit := false, maxGateTries
+		dropped, limit, told := false, maxGateTries, ""
 		if v.state == GateRejected {
 			limit = maxGateRejections
 		}
 		if _, uerr := update(ctx, s.Store, key, func(x *Gate) error {
+			if told = x.Answer; told != "" {
+				// Another instance of the service delivered the answer in the meantime, and
+				// GitHub has nothing left to take this one for.
+				return nil
+			}
 			x.Tries++
 			x.Error = eventText(err.Error(), 300)
 			if dropped = x.Tries >= limit; dropped {
@@ -487,6 +502,9 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 			return nil
 		}); uerr != nil {
 			return "", errors.Join(err, uerr)
+		}
+		if told != "" {
+			return told, nil
 		}
 		if dropped {
 			_ = s.Store.Delete(ctx, gateOpenKey(g.Target, g.Run))
@@ -546,8 +564,101 @@ func (s *Service) sweepGates(ctx context.Context) error {
 // ClaimInput is what the job that applies sends to take its run's request over.
 type ClaimInput struct {
 	Target string `json:"target"`
-	// PlanSHA256 is the digest of the saved plan the job is about to apply.
-	PlanSHA256 string `json:"plan_sha256"`
+	// PlanSHA256 is the digest of the saved plan the job is about to apply. A job that holds
+	// no plan leaves it out, and gets the plan the service keeps.
+	PlanSHA256 string `json:"plan_sha256,omitempty"`
+}
+
+// KeepPlan keeps the saved plan of a request at a gate for the job that applies, sealed with the
+// service's key. The asking job sends it, and proves the request with its poll token.
+//
+// A saved plan holds sensitive values in the clear. Kept here, it is not left as an artifact of
+// the run: GitHub lets anyone with read access to a repository download its artifacts, and a
+// public repository is read by everyone. And the job that applies gets the very bytes that were
+// approved: the plan has to have the digest the request was made with, which is the digest the
+// approval page shows.
+func (s *Service) KeepPlan(ctx context.Context, keys *Keys, id, poll string, plan []byte) (*Request, error) {
+	r, err := s.ForPipeline(ctx, id, poll)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(plan)
+	switch {
+	case r.Gate == nil:
+		return nil, refuse(409, "this request does not go through a gate: its job holds the plan itself")
+	case Final(r.Status):
+		return nil, refuse(409, "this request is %s", r.Status)
+	case !r.Gate.Claimed.IsZero():
+		return nil, refuse(409, "this request was taken over by the job that applies")
+	case subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(r.PlanSHA256)) != 1:
+		return nil, refuse(409, "this is not the plan the request was made for (SHA-256 %s)", r.PlanSHA256)
+	}
+	sealed, err := keys.SealBytes(plan, "gate-plan:"+r.ID)
+	if err != nil {
+		return nil, err
+	}
+	// Written once. The same plan sent again finds it there.
+	if _, err := s.Store.Put(ctx, gatePlanKey(r.Target, r.ID), sealed, ""); err != nil && !errors.Is(err, ErrConflict) {
+		return nil, err
+	}
+	out, err := update(ctx, s.Store, "requests/"+r.ID+".json", func(x *Request) error {
+		if x.Gate == nil || x.Gate.PlanKept > 0 {
+			return nil
+		}
+		x.Gate.PlanKept = int64(len(plan))
+		x.event(s.now(), "the saved plan is kept here, sealed, for the job that applies")
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.Log.Info("plan kept", "event", "gate.plan_kept", "request", r.ID, "target", r.Target, "bytes", len(plan))
+	// The request may have ended while the plan was on its way.
+	s.forgetPlanOf(ctx, out)
+	return out, nil
+}
+
+// KeptPlan hands the saved plan to the job that took the request over, with its digest. Only
+// that job gets it: the poll token after a claim is the claiming job's.
+func (s *Service) KeptPlan(ctx context.Context, keys *Keys, id, poll string) ([]byte, string, error) {
+	r, err := s.ForPipeline(ctx, id, poll)
+	if err != nil {
+		return nil, "", err
+	}
+	switch {
+	case r.Gate == nil || r.Gate.PlanKept == 0:
+		return nil, "", refuse(404, "the approval service keeps no plan for this request")
+	case r.Gate.Claimed.IsZero():
+		return nil, "", refuse(403, "the plan is handed to the job that applies, once it has taken the request over")
+	case Final(r.Status):
+		return nil, "", refuse(409, "this request is %s", r.Status)
+	}
+	sealed, _, err := s.Store.Get(ctx, gatePlanKey(r.Target, r.ID))
+	if errors.Is(err, ErrNotFound) {
+		return nil, "", refuse(404, "the plan of this request is no longer kept")
+	} else if err != nil {
+		return nil, "", err
+	}
+	plan, err := keys.OpenBytes(sealed, "gate-plan:"+r.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	if sum := sha256.Sum256(plan); hex.EncodeToString(sum[:]) != r.PlanSHA256 {
+		return nil, "", fmt.Errorf("the plan kept for request %s does not have the request's digest", r.ID)
+	}
+	s.Log.Info("plan handed over", "event", "gate.plan_fetched", "request", r.ID, "target", r.Target, "bytes", len(plan))
+	return plan, r.PlanSHA256, nil
+}
+
+// forgetPlanOf deletes the plan kept for a request that has ended. A plan is of no use to
+// anyone then, and it holds sensitive values.
+func (s *Service) forgetPlanOf(ctx context.Context, r *Request) {
+	if r == nil || r.Gate == nil || r.Gate.PlanKept == 0 || !Final(r.Status) {
+		return
+	}
+	if err := s.Store.Delete(context.WithoutCancel(ctx), gatePlanKey(r.Target, r.ID)); err != nil {
+		s.Log.Warn("a kept plan could not be deleted", "event", "gate.plan_left", "request", r.ID, "error", err.Error())
+	}
 }
 
 // Claim hands a run's request to the job that applies. The job proves with its own token that
@@ -587,7 +698,7 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 	if !ok {
 		return refused(422, "this token names no workflow run (run_id)")
 	}
-	if !hexPattern(in.PlanSHA256) {
+	if in.PlanSHA256 != "" && !hexPattern(in.PlanSHA256) {
 		return refused(400, "plan_sha256: the SHA-256 of the saved plan, in hexadecimal digits")
 	}
 	var link runLink
@@ -610,7 +721,9 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 			return refuse(409, "the request of this run is %s. Run the workflow again from the job that plans", r.Status)
 		case !r.Gate.Claimed.IsZero():
 			return refuse(409, "the request of this run was taken by a job already. A request is taken once")
-		case subtle.ConstantTimeCompare([]byte(r.PlanSHA256), []byte(in.PlanSHA256)) != 1:
+		case in.PlanSHA256 == "" && r.Gate.PlanKept == 0:
+			return refuse(409, "the approval service keeps no plan for this request, so this job has to bring the saved plan and name its SHA-256")
+		case in.PlanSHA256 != "" && subtle.ConstantTimeCompare([]byte(r.PlanSHA256), []byte(in.PlanSHA256)) != 1:
 			return refuse(409, "the plan this job holds is not the plan the request was made for (SHA-256 %s). Nothing is handed over", r.PlanSHA256)
 		}
 		r.Gate.Claimed = now

@@ -1130,6 +1130,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 			continue
 		}
 		if r, err = s.Get(ctx, id); err == nil && Final(r.Status) {
+			s.forgetPlanOf(ctx, r)
 			s.Store.Delete(ctx, key)
 		}
 	}

@@ -1,7 +1,11 @@
 package broker
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -63,6 +67,8 @@ type gateGitHub struct {
 	reviews []gateReview
 	down    error
 	refused int
+	// during is called while an answer is on its way to GitHub.
+	during func()
 }
 
 func (g *gateGitHub) CallbackRun(callback, repo string) (int64, error) {
@@ -72,6 +78,9 @@ func (g *gateGitHub) CallbackRun(callback, repo string) (int64, error) {
 func (g *gateGitHub) ReviewDeployment(_ context.Context, repo string, run int64, env, state, comment string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.during != nil && state != "" {
+		g.during()
+	}
 	if g.down != nil {
 		g.refused++
 		return g.down
@@ -662,6 +671,38 @@ func TestGateAnswerIsTriedAgain(t *testing.T) {
 	}
 }
 
+// Several instances of the service share one store. When two of them answer one gate at the
+// same moment, GitHub takes the first answer and may refuse the second. The second instance
+// then finds the answer written down, and leaves the gate as it is.
+func TestGateAnsweredByAnotherInstance(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	r, _ := f.ask("1")
+	f.asked(1001)
+	f.gh.during = func() {
+		// The other instance writes its answer down while this one's is on its way.
+		if _, err := update(ctx, f.svc.Store, gateKey("prod", 777), func(g *Gate) error {
+			g.Answer, g.Request, g.Answered = GateApproved, r.ID, f.now
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	f.gh.down = errors.New("github: 422 there is no deployment to review")
+	if out := f.approve(r); out.Status != StatusGranted {
+		t.Fatalf("the approval: %s", out.Status)
+	}
+	if g := f.gate(); g.Answer != GateApproved || g.Tries != 0 || g.Error != "" {
+		t.Fatalf("the gate after the second instance's answer was refused: %+v", g)
+	}
+	if err := f.svc.Sweep(ctx); err != nil {
+		t.Fatalf("the sweep after it: %v", err)
+	}
+	if f.gh.refused != 1 {
+		t.Fatalf("GitHub was asked %d times", f.gh.refused)
+	}
+}
+
 // What an event may and may not do.
 func TestGateEvents(t *testing.T) {
 	ctx := context.Background()
@@ -758,7 +799,7 @@ func TestClaimRefusals(t *testing.T) {
 		"a token that names no run":                        {f.applyJob("1", map[string]any{"run_id": "x/y"}), in, 422, "names no workflow run"},
 		"a target with no gate":                            {f.applyJob("1", nil), ClaimInput{Target: "plain", PlanSHA256: r.PlanSHA256}, 404, "has no gate"},
 		"a target that is not there":                       {f.applyJob("1", nil), ClaimInput{Target: "nope", PlanSHA256: r.PlanSHA256}, 404, "no target"},
-		"no plan":                                          {f.applyJob("1", nil), ClaimInput{Target: "prod"}, 400, "plan_sha256"},
+		"no plan, and none kept by the service":            {f.applyJob("1", nil), ClaimInput{Target: "prod"}, 409, "keeps no plan"},
 		"a plan that is no digest":                         {f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: strings.Repeat("Z", 64)}, 400, "plan_sha256"},
 		"another plan":                                     {f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: strings.Repeat("a", 64)}, 409, "not the plan"},
 		"no token":                                         {"nonsense", in, 401, ""},
@@ -861,5 +902,195 @@ func TestGateConfig(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the comparison of the two policies: %+v", notes)
+	}
+}
+
+// The saved plan of a request at a gate is kept by the service, sealed, and handed to the job
+// that takes the request over, and to nobody else. It is deleted when the request ends.
+func TestGateKeepsThePlan(t *testing.T) {
+	ctx := context.Background()
+	keys, err := NewKeys(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := []byte("a saved plan with the password hunter2 in the clear")
+	sum := sha256.Sum256(plan)
+	ask := func(f *gateFixture) (*Request, string) {
+		t.Helper()
+		in := planInput(t, "../../examples/gcp-app/plan-create.json")
+		in.PlanSHA256 = hex.EncodeToString(sum[:])
+		r, poll, err := f.svc.Create(ctx, f.planJob("1", nil), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, poll
+	}
+	kept := func(f *gateFixture, r *Request) []byte {
+		raw, _, err := f.svc.Store.Get(ctx, gatePlanKey("prod", r.ID))
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	f := newGateFixture(t)
+	r, poll := ask(f)
+	// Who may not keep a plan, and what is no plan of this request.
+	if _, err := f.svc.KeepPlan(ctx, keys, r.ID, "another token", plan); status(err) != 404 {
+		t.Errorf("a plan sent with another poll token: %v", err)
+	}
+	if _, err := f.svc.KeepPlan(ctx, keys, r.ID, poll, []byte("another plan")); status(err) != 409 || !strings.Contains(err.Error(), "not the plan") {
+		t.Errorf("another plan: %v", err)
+	}
+	if kept(f, r) != nil {
+		t.Fatal("a plan that was refused is in the store")
+	}
+	// A claim that names no plan finds none kept.
+	if _, _, err := f.svc.Claim(ctx, f.applyJob("1", nil), ClaimInput{Target: "prod"}); status(err) != 409 || !strings.Contains(err.Error(), "keeps no plan") {
+		t.Errorf("a claim with no plan while none is kept: %v", err)
+	}
+
+	out, err := f.svc.KeepPlan(ctx, keys, r.ID, poll, plan)
+	if err != nil || out.Gate.PlanKept != int64(len(plan)) || !strings.Contains(history(out), "the saved plan is kept here, sealed") {
+		t.Fatalf("keeping the plan: %v %+v", err, out)
+	}
+	sealed := kept(f, r)
+	if sealed == nil || bytes.Contains(sealed, []byte("hunter2")) || bytes.Contains(sealed, plan[:12]) {
+		t.Fatalf("the plan in the store is not sealed: %q", sealed)
+	}
+	// Sent again, it is there already, and the history says it once.
+	if out, err := f.svc.KeepPlan(ctx, keys, r.ID, poll, plan); err != nil || strings.Count(history(out), "the saved plan is kept") != 1 {
+		t.Fatalf("the same plan again: %v", err)
+	}
+	// The digest people approve does not depend on whether the plan is kept.
+	if cur, _ := f.svc.Get(ctx, r.ID); ApprovalHash(cur) != r.Hash {
+		t.Fatal("keeping the plan changed the digest an approval covers")
+	}
+	// Nobody gets the plan before the request is taken over: not the job that asked either.
+	if _, _, err := f.svc.KeptPlan(ctx, keys, r.ID, poll); status(err) != 403 {
+		t.Errorf("the plan before the claim: %v", err)
+	}
+	f.approve(r)
+	_, mine, err := f.svc.Claim(ctx, f.applyJob("1", nil), ClaimInput{Target: "prod"})
+	if err != nil {
+		t.Fatalf("a claim with no plan while one is kept: %v", err)
+	}
+	if _, _, err := f.svc.KeptPlan(ctx, keys, r.ID, poll); status(err) != 404 {
+		t.Errorf("the plan for the asking job's token after the claim: %v", err)
+	}
+	if _, err := f.svc.KeepPlan(ctx, keys, r.ID, mine, plan); status(err) != 409 {
+		t.Errorf("a plan sent after the claim: %v", err)
+	}
+	got, digest, err := f.svc.KeptPlan(ctx, keys, r.ID, mine)
+	if err != nil || !bytes.Equal(got, plan) || digest != hex.EncodeToString(sum[:]) {
+		t.Fatalf("the plan for the job that took the request: %v %q %s", err, got, digest)
+	}
+	// Another service's key does not open it.
+	other, _ := NewKeys(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32)))
+	if _, _, err := f.svc.KeptPlan(ctx, other, r.ID, mine); err == nil {
+		t.Error("the plan opened with another key")
+	}
+	// A plan in the store that is not the request's is not handed out, even sealed with the
+	// service's own key for this very request.
+	_, ver, _ := f.svc.Store.Get(ctx, gatePlanKey("prod", r.ID))
+	swapped, _ := keys.SealBytes([]byte("another plan"), "gate-plan:"+r.ID)
+	if _, err := f.svc.Store.Put(ctx, gatePlanKey("prod", r.ID), swapped, ver); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := f.svc.KeptPlan(ctx, keys, r.ID, mine); err == nil {
+		t.Errorf("a plan with another digest was handed out: %q", got)
+	}
+	// One sealed for another request does not open here.
+	elsewhere, _ := keys.SealBytes(plan, "gate-plan:another-request")
+	_, ver, _ = f.svc.Store.Get(ctx, gatePlanKey("prod", r.ID))
+	if _, err := f.svc.Store.Put(ctx, gatePlanKey("prod", r.ID), elsewhere, ver); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := f.svc.KeptPlan(ctx, keys, r.ID, mine); err == nil {
+		t.Errorf("a plan sealed for another request was handed out: %q", got)
+	}
+	// When the job is done the plan goes.
+	if _, err := f.svc.Done(ctx, r.ID, mine); err != nil {
+		t.Fatal(err)
+	}
+	if kept(f, r) != nil {
+		t.Fatal("the plan is still kept after the job was done")
+	}
+	if _, _, err := f.svc.KeptPlan(ctx, keys, r.ID, mine); status(err) != 409 {
+		t.Errorf("the plan after the job was done: %v", err)
+	}
+
+	// However a request ends, its plan goes.
+	for name, end := range map[string]func(f *gateFixture, r *Request, poll string){
+		"denied": func(f *gateFixture, r *Request, _ string) {
+			if _, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, false, r.Hash); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"nobody decided": func(f *gateFixture, r *Request, _ string) {
+			f.now = f.now.Add(31 * time.Minute)
+			if err := f.svc.Sweep(ctx); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"withdrawn": func(f *gateFixture, r *Request, poll string) {
+			if _, err := f.svc.Done(ctx, r.ID, poll); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the grant could not be made": func(f *gateFixture, r *Request, _ string) {
+			f.granter.fail = errors.New("no")
+			if _, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the run was started again": func(f *gateFixture, r *Request, _ string) {
+			in := planInput(t, "../../examples/gcp-app/plan-create.json")
+			if _, _, err := f.svc.Create(ctx, f.planJob("2", nil), in); err != nil {
+				t.Fatal(err)
+			}
+			// The earlier request is ended on the way of the new one. Its plan goes at the
+			// next sweep at the latest.
+			if err := f.svc.Sweep(ctx); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		f := newGateFixture(t)
+		r, poll := ask(f)
+		if _, err := f.svc.KeepPlan(ctx, keys, r.ID, poll, plan); err != nil {
+			t.Fatal(err)
+		}
+		end(f, r, poll)
+		if cur, _ := f.svc.Get(ctx, r.ID); !Final(cur.Status) || kept(f, r) != nil {
+			t.Errorf("%s: the request is %s and its plan is kept: %v", name, cur.Status, kept(f, r) != nil)
+		}
+	}
+
+	// A request that does not go through a gate keeps no plan here.
+	f = newGateFixture(t)
+	in := planInput(t, "../../examples/gcp-app/plan-create.json")
+	in.Target, in.PlanSHA256 = "plain", hex.EncodeToString(sum[:])
+	r, poll, err = f.svc.Create(ctx, f.planJob("1", nil), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.KeepPlan(ctx, keys, r.ID, poll, plan); status(err) != 409 || !strings.Contains(err.Error(), "does not go through a gate") {
+		t.Errorf("a plan for a request with no gate: %v", err)
+	}
+	if _, _, err := f.svc.KeptPlan(ctx, keys, r.ID, poll); status(err) != 404 {
+		t.Errorf("the plan of a request with no gate: %v", err)
+	}
+	// A plan that arrives after its request ended is not kept.
+	f = newGateFixture(t)
+	r, poll = ask(f)
+	if _, err := f.svc.Done(ctx, r.ID, poll); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.KeepPlan(ctx, keys, r.ID, poll, plan); status(err) != 409 || kept(f, r) != nil {
+		t.Errorf("a plan for a request that has ended: %v, kept %v", err, kept(f, r) != nil)
 	}
 }

@@ -673,6 +673,9 @@ func describe(p *broker.Policy) {
 		if t.RepeatWithin > 0 {
 			fmt.Printf("  no person is asked for what people approved within the last %s (repeat_within), unless it is risky or destroys\n", time.Duration(t.RepeatWithin))
 		}
+		if t.Gate != nil {
+			fmt.Printf("  the job that applies is held by GitHub at the environment %s of %s until the grant is made (gate)\n", t.Gate.Environment, t.Claims["repository"])
+		}
 		for _, note := range t.ExtraNotes() {
 			fmt.Println("  warning: " + note)
 		}

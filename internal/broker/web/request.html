@@ -31,6 +31,7 @@
     {{if or .Reported .R.ReportedDropped}}<dt>The runner says</dt><dd>{{range $i, $d := .Reported}}{{if $i}}, {{end}}{{$d.Label}} <code>{{$d.Value}}</code>{{if $d.URL}} at <a href="{{$d.URL}}" rel="noreferrer">{{$d.Address}}</a>{{end}}{{end}}{{with .R.ReportedDropped}}{{if $.Reported}}. {{end}}Not shown, because the value has not the shape of one: {{range $i, $n := .}}{{if $i}}, {{end}}{{$n}}{{end}}{{end}}<br><small>Reported by the runner. Its token does not prove it.</small></dd>{{end}}
     {{if .R.RepeatOf}}<dt>Approved by</dt><dd>no person: everything it asks for was approved in <a href="/r/{{.R.RepeatOf}}">request <code>{{short .R.RepeatOf}}</code></a>, and the target lets such a request through for a time (<code>repeat_within</code>). The plan of this request was not looked at here.</dd>{{end}}
     <dt>Granted to</dt><dd><code>{{.R.Grantee}}</code></dd>
+    {{with .R.Gate}}<dt>Applied by</dt><dd>a job that GitHub holds at the environment <code>{{.Environment}}</code> until the grant is made</dd>{{end}}
     <dt>For</dt><dd>{{dur .R.TTL}} from approval, then it expires on its own</dd>
     {{if .R.PlanSHA256}}<dt>Plan</dt><dd><code>{{short .R.PlanSHA256}}</code> (SHA-256 of the saved plan)</dd>{{end}}
     <dt>Changes</dt><dd>{{range $i, $c := .Counts}}{{if $i}}, {{end}}{{$c}}{{end}}</dd>

@@ -112,18 +112,27 @@ func (g *gateLoop) command() (marker string) {
 
 // claims runs the step of the job that applies: upds run --claim -- the command. It says
 // whether the command ran.
-func (g *gateLoop) claims(job map[string]any, marker string) (out string, ran bool, err error) {
+func (g *gateLoop) claims(job map[string]any, marker, planFile string) (out string, ran bool, err error) {
 	g.job.Store(&job)
 	var buf bytes.Buffer
-	args := []string{"--claim", "--plan-file", g.planFile, "--broker", g.ts.URL, "--target", "prod", "--wait-iam", "0", "--wait", "1m",
+	args := []string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait-iam", "0", "--wait", "1m",
 		"-o", filepath.Join(g.dir, "apply-job.json"), "--", os.Args[0]}
 	err = cmdRun(args, &buf)
 	_, serr := os.Stat(marker)
 	return buf.String(), serr == nil, err
 }
 
+// applies is the job that applies on a runner that holds the plan file already.
 func (g *gateLoop) applies(job map[string]any) (out string, ran bool, err error) {
-	return g.claims(job, g.command())
+	return g.claims(job, g.command(), g.planFile)
+}
+
+// appliesFresh is the job that applies on a fresh runner: it holds no plan, and names where the
+// one the approval service keeps is to be put.
+func (g *gateLoop) appliesFresh(job map[string]any) (out string, ran bool, planFile string, err error) {
+	planFile = filepath.Join(g.t.TempDir(), "tf.plan")
+	out, ran, err = g.claims(job, g.command(), planFile)
+	return out, ran, planFile, err
 }
 
 func (g *gateLoop) theRequest() *broker.Request {
@@ -155,14 +164,16 @@ func TestGateTheJobThatAppliesTakesTheRequestOver(t *testing.T) {
 		t.Fatalf("upds request --gate: %v\n%s", err, out)
 	}
 	// It came back with nobody deciding, said where to approve, and kept nothing of the request.
-	if !strings.Contains(out, "approve on your phone: "+g.ts.URL+"/r/") || !strings.Contains(out, "not waiting here") || !strings.Contains(out, "environment production") {
+	// The saved plan went to the approval service.
+	if !strings.Contains(out, "approve on your phone: "+g.ts.URL+"/r/") || !strings.Contains(out, "not waiting here") || !strings.Contains(out, "environment production") ||
+		!strings.Contains(out, "keeps the plan") {
 		t.Fatalf("output:\n%s", out)
 	}
 	if raw, _ := os.ReadFile(planRecord); string(raw) != before {
 		t.Fatalf("the record of the job that plans was changed:\n%s", raw)
 	}
 	r := g.theRequest()
-	if r.Status != broker.StatusPending || r.Gate == nil || r.PlanSHA256 == "" {
+	if r.Status != broker.StatusPending || r.Gate == nil || r.PlanSHA256 == "" || r.Gate.PlanKept != int64(len("a saved plan")) {
 		t.Fatalf("the request: %s %+v", r.Status, r.Gate)
 	}
 	if strings.Contains(out, r.PollHash) {
@@ -177,14 +188,26 @@ func TestGateTheJobThatAppliesTakesTheRequestOver(t *testing.T) {
 		t.Fatalf("GitHub was told %q", got)
 	}
 
-	out, ran, err := g.applies(jobThatApplies)
+	// The job that applies runs on a fresh runner: no artifact carried the plan to it. It gets
+	// the plan from the approval service, for itself alone.
+	out, ran, fetched, err := g.appliesFresh(jobThatApplies)
 	if err != nil || !ran {
 		t.Fatalf("upds run --claim: %v, command ran: %v\n%s", err, ran, out)
 	}
-	for _, want := range []string{"took over request " + r.ID, "granted", "request " + r.ID + " is revoked"} {
+	for _, want := range []string{"took over request " + r.ID, "the approved plan " + r.PlanSHA256[:12] + " is in " + fetched, "granted", "request " + r.ID + " is revoked"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
 		}
+	}
+	if raw, err := os.ReadFile(fetched); err != nil || string(raw) != "a saved plan" {
+		t.Fatalf("the plan the job got: %q %v", raw, err)
+	}
+	if info, err := os.Stat(fetched); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the plan the job got is readable by others: %v", info.Mode().Perm())
+	}
+	// The plan is gone from the service once the job is done.
+	if keys, _ := g.svc.Store.List(context.Background(), "plans/"); len(keys) != 0 {
+		t.Fatalf("plans still kept after the job was done: %v", keys)
 	}
 	if g.granter.granted != 1 || g.granter.revoked != 1 {
 		t.Fatalf("granted %d, revoked %d", g.granter.granted, g.granter.revoked)
@@ -259,7 +282,7 @@ func TestGateClaimBeforeTheApprovalWaits(t *testing.T) {
 	ended := make(chan error, 1)
 	marker := g.command()
 	go func() {
-		out, ran, err := g.claims(jobThatApplies, marker)
+		out, ran, err := g.claims(jobThatApplies, marker, g.planFile)
 		done <- result{out, ran, err}
 		ended <- err
 	}()
@@ -304,6 +327,7 @@ func TestGateFlags(t *testing.T) {
 		"a gate for the plan's reads": {false, append([]string{"--phase", "plan", "--gate"}, base...), "are for the apply"},
 		"a claim with a plan":         {false, append([]string{plan, "--claim"}, base...), "Give no plan JSON"},
 		"a claim with no plan file":   {false, []string{"--claim", "--broker", g.ts.URL, "--target", "prod"}, "needs --plan-file"},
+		"a gate with no plan file":    {false, []string{plan, "--gate", "--broker", g.ts.URL, "--target", "prod"}, "--gate needs --plan-file"},
 		"a run that only asks":        {true, append(append([]string{plan, "--gate"}, base...), "--", os.Args[0]), "nothing to run"},
 	} {
 		var buf bytes.Buffer
@@ -340,4 +364,50 @@ func TestGateFlags(t *testing.T) {
 	if _, err := os.Stat(rec); err != nil {
 		t.Fatalf("the record of a request that waits here: %v", err)
 	}
+}
+
+// What can go wrong with the plan on its way through the approval service.
+func TestGateThePlanOnItsWay(t *testing.T) {
+	// The service does not take the plan: the request is taken back, and the step fails.
+	g := newGateLoop(t)
+	g.svc.Store = &refusingPlans{Store: g.svc.Store}
+	out, err := g.asks("prod")
+	if err == nil || !strings.Contains(err.Error(), "did not take the saved plan") || !strings.Contains(err.Error(), "withdrawn") {
+		t.Fatalf("upds request --gate when the plan cannot be kept: %v\n%s", err, out)
+	}
+	if r := g.theRequest(); r.Status != broker.StatusWithdrawn {
+		t.Fatalf("the request whose plan could not be kept is %s", r.Status)
+	}
+
+	// The job that applies holds no plan and the service keeps none: nothing is handed over.
+	g = newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	g.decide("approve", make(chan error))
+	r := g.theRequest()
+	if err := g.svc.Store.Delete(context.Background(), "plans/prod/gate-"+r.ID+".bin"); err != nil {
+		t.Fatal(err)
+	}
+	out, ran, fetched, err := g.appliesFresh(jobThatApplies)
+	if err == nil || ran || !strings.Contains(err.Error(), "could not be fetched") {
+		t.Fatalf("upds run --claim when the plan is gone: %v, command ran: %v\n%s", err, ran, out)
+	}
+	if _, serr := os.Stat(fetched); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("a plan file was written: %v", serr)
+	}
+	// The request was taken over, so it is ended: no grant is left behind.
+	if got := g.theRequest(); got.Status != broker.StatusRevoked || g.granter.revoked != 1 {
+		t.Fatalf("the request after a claim whose plan was gone: %s, %d revoked", got.Status, g.granter.revoked)
+	}
+}
+
+// refusingPlans is a store that keeps no plan.
+type refusingPlans struct{ broker.Store }
+
+func (s *refusingPlans) Put(ctx context.Context, key string, value []byte, ifVersion string) (string, error) {
+	if strings.HasPrefix(key, "plans/") {
+		return "", errors.New("the store is full")
+	}
+	return s.Store.Put(ctx, key, value, ifVersion)
 }

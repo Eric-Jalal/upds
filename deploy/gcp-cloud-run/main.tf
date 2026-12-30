@@ -78,6 +78,11 @@ variable "github_app" {
   type        = bool
   default     = false
 }
+variable "github_webhook" {
+  description = "A gate, by which GitHub holds the job that applies: a secret for the GitHub App's webhook secret. Needs github_app"
+  type        = bool
+  default     = false
+}
 
 locals {
   # Every grant slot's role: upds_<target> for slot 0, upds_<target>_<n> for the others.
@@ -182,11 +187,12 @@ resource "google_storage_bucket" "state" {
   lifecycle_rule {
     condition {
       age            = 400
-      matches_prefix = ["requests/", "sessions/", "runs/", "open/", "enroll-used/", "orders/", "receipts/", "polls/"]
+      matches_prefix = ["requests/", "sessions/", "runs/", "open/", "enroll-used/", "orders/", "receipts/", "polls/", "gate/", "gate-open/", "gate-run/"]
     }
     action { type = "Delete" }
   }
-  # Saved plans of the comment flow, sealed: useless once their lock (7 days) is gone.
+  # Saved plans, sealed: of the comment flow, useless once their lock (7 days) is gone, and of
+  # requests at a gate, which the service deletes itself when the request ends.
   lifecycle_rule {
     condition {
       age            = 30
@@ -223,11 +229,20 @@ resource "google_secret_manager_secret" "config" {
 # With github_app: the GitHub App's private key (PEM) and client secret. Add their values by hand:
 #   gcloud secrets versions add upds-broker-github-key --data-file=app.private-key.pem
 #   printf %s "$CLIENT_SECRET" | gcloud secrets versions add upds-broker-github-client-secret --data-file=-
+# With github_webhook: the secret GitHub signs the app's events with (webhook: true in broker.yaml):
+#   openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add upds-broker-github-webhook-secret --data-file=-
+# The same value goes into the app's settings as its webhook secret, and the webhook URL there is
+# the broker's URL followed by /api/v1/github/webhook.
 locals {
-  github_secrets = var.github_app ? {
-    UPDS_GITHUB_APP_KEY       = "upds-broker-github-key"
-    UPDS_GITHUB_CLIENT_SECRET = "upds-broker-github-client-secret"
-  } : {}
+  github_secrets = merge(
+    var.github_app ? {
+      UPDS_GITHUB_APP_KEY       = "upds-broker-github-key"
+      UPDS_GITHUB_CLIENT_SECRET = "upds-broker-github-client-secret"
+    } : {},
+    var.github_app && var.github_webhook ? {
+      UPDS_GITHUB_WEBHOOK_SECRET = "upds-broker-github-webhook-secret"
+    } : {},
+  )
 }
 
 resource "google_secret_manager_secret" "github" {

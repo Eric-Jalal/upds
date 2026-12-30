@@ -141,6 +141,27 @@ func (c *client) sendEvent(kind, delivery, sig string, body []byte) (int, map[st
 	return resp.StatusCode, out
 }
 
+// sendBytes sends a body as it is, with a bearer token, and returns the answer as it is.
+func (c *client) sendBytes(method, path, auth string, body []byte) (int, []byte, http.Header) {
+	c.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, _ := http.NewRequest(method, c.base+path, rd)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	if auth != "" {
+		req.Header.Set("Authorization", "Bearer "+auth)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw, resp.Header
+}
+
 // The gate over HTTP, on both sides: GitHub's event comes in signed, and the service's answer
 // goes out through the GitHub App client to GitHub's API.
 func TestGateOverHTTP(t *testing.T) {
@@ -162,6 +183,35 @@ func TestGateOverHTTP(t *testing.T) {
 	id, planPoll := created["id"].(string), created["poll_token"].(string)
 	if gate, _ := created["gate"].(map[string]any); gate["environment"] != "production" || gate["claimed"] != false {
 		t.Fatalf("the answer to the asking job does not tell of the gate: %v", created["gate"])
+	}
+
+	// The asking job sends the saved plan, which the service keeps for the job that applies.
+	// (In these tests the plan's digest is taken over the plan JSON, so that is the plan.)
+	saved := []byte(in.Plan)
+	planPath := "/api/v1/requests/" + id + "/plan"
+	if code, _, _ := c.sendBytes("POST", planPath, "another-token", saved); code != 404 {
+		t.Errorf("a plan sent with another token: %d", code)
+	}
+	if code, _, _ := c.sendBytes("POST", planPath, "", saved); code != 404 {
+		t.Errorf("a plan sent with no token: %d", code)
+	}
+	if code, raw, _ := c.sendBytes("POST", planPath, planPoll, []byte("another plan")); code != 409 {
+		t.Errorf("another plan: %d %s", code, raw)
+	}
+	if code, raw, _ := c.sendBytes("POST", planPath, planPoll, []byte{}); code != 400 {
+		t.Errorf("no plan: %d %s", code, raw)
+	}
+	if code, raw, _ := c.sendBytes("POST", planPath, planPoll, bytes.Repeat([]byte("x"), maxPlanFile+1)); code != 413 {
+		t.Errorf("a plan beyond the size the service keeps: %d %.80s", code, raw)
+	}
+	code, raw, _ := c.sendBytes("POST", planPath, planPoll, saved)
+	var keptDoc map[string]any
+	json.Unmarshal(raw, &keptDoc)
+	if gate, _ := keptDoc["gate"].(map[string]any); code != 200 || gate["plan_kept"] != true {
+		t.Fatalf("keeping the plan: %d %s", code, raw)
+	}
+	if code, _, _ := c.sendBytes("GET", planPath, planPoll, nil); code != 403 {
+		t.Errorf("the plan before the request was taken over: %d", code)
 	}
 
 	// Events that are not GitHub's.
@@ -259,6 +309,18 @@ func TestGateOverHTTP(t *testing.T) {
 	poll := taken["poll_token"].(string)
 	if code, out := c.do("GET", "/api/v1/requests/"+id, "", poll, nil); code != 200 || out["status"] != StatusGranted {
 		t.Errorf("the claiming job reads its request: %d %v", code, out)
+	}
+	// It gets the saved plan, with the digest that was approved, and the asking job's token
+	// gets nothing any more.
+	if taken["plan_sha256"] != in.PlanSHA256 {
+		t.Errorf("the answer to the claim does not carry the approved plan's digest: %v", taken["plan_sha256"])
+	}
+	code, got, hdr := c.sendBytes("GET", planPath, poll, nil)
+	if code != 200 || !bytes.Equal(got, saved) || hdr.Get("X-Plan-SHA256") != in.PlanSHA256 || hdr.Get("Content-Type") != "application/octet-stream" {
+		t.Errorf("the plan for the claiming job: %d, %d bytes, digest %s", code, len(got), hdr.Get("X-Plan-SHA256"))
+	}
+	if code, _, _ := c.sendBytes("GET", planPath, planPoll, nil); code != 404 {
+		t.Errorf("the plan for the asking job's token after the claim: %d", code)
 	}
 	if code, _ := c.do("GET", "/api/v1/requests/"+id, "", planPoll, nil); code != 404 {
 		t.Errorf("the asking job reads the request after the claim: %d", code)

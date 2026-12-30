@@ -144,6 +144,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/requests/{id}", s.apiStatus)
 	mux.HandleFunc("POST /api/v1/requests/{id}/done", s.apiDone)
 	mux.HandleFunc("POST /api/v1/gate/claim", s.apiClaim)
+	mux.HandleFunc("POST /api/v1/requests/{id}/plan", s.apiKeepPlan)
+	mux.HandleFunc("GET /api/v1/requests/{id}/plan", s.apiKeptPlan)
 	mux.HandleFunc("POST /api/v1/github/webhook", s.apiGitHubWebhook)
 	mux.HandleFunc("POST /api/v1/policy/proposals", s.apiPropose)
 	mux.HandleFunc("POST /api/v1/grantor/orders", s.apiGrantorOrders)
@@ -265,7 +267,48 @@ func (s *Server) apiClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	doc := statusDoc(s.Svc, req)
 	doc["poll_token"] = poll
+	// The digest of the approved plan: a job that gets the plan from here holds it against this.
+	doc["plan_sha256"] = req.PlanSHA256
 	writeJSON(w, http.StatusOK, doc)
+}
+
+// apiKeepPlan takes the saved plan of a request at a gate from the job that asked, as bytes.
+func (s *Server) apiKeepPlan(w http.ResponseWriter, r *http.Request) {
+	id, poll := r.PathValue("id"), bearer(r)
+	// The caller is checked before the body is read: an unknown caller gets nothing buffered.
+	if _, err := s.Svc.ForPipeline(r.Context(), id, poll); err != nil {
+		writeError(w, err)
+		return
+	}
+	plan, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPlanFile))
+	if err != nil {
+		writeError(w, refuse(413, "the saved plan is larger than the %d MiB the approval service keeps", maxPlanFile>>20))
+		return
+	}
+	if len(plan) == 0 {
+		writeError(w, refuse(400, "no plan: send the saved plan as the body"))
+		return
+	}
+	req, err := s.Svc.KeepPlan(r.Context(), s.Keys, id, poll, plan)
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, statusDoc(s.Svc, req))
+}
+
+// apiKeptPlan hands the saved plan to the job that took the request over.
+func (s *Server) apiKeptPlan(w http.ResponseWriter, r *http.Request) {
+	plan, sum, err := s.Svc.KeptPlan(r.Context(), s.Keys, r.PathValue("id"), bearer(r))
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Plan-SHA256", sum)
+	w.Write(plan)
 }
 
 // maxEventBody is the largest event of GitHub the service reads. An event that asks about a
@@ -513,7 +556,7 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	}
 	if r.Gate != nil {
 		// The job that applies waits at this GitHub environment, and takes the request over.
-		doc["gate"] = map[string]any{"environment": r.Gate.Environment, "claimed": !r.Gate.Claimed.IsZero()}
+		doc["gate"] = map[string]any{"environment": r.Gate.Environment, "claimed": !r.Gate.Claimed.IsZero(), "plan_kept": r.Gate.PlanKept > 0}
 	}
 	approvals := []map[string]any{}
 	for _, d := range r.Approvals {

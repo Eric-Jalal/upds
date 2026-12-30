@@ -272,6 +272,8 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 		return rec, exitCode{exitUsage, "request: --gate asks and --claim takes over what was asked. One job does one of the two"}
 	case (*f.gate || *f.claim) && *phase != "apply":
 		return rec, exitCode{exitUsage, "request: --gate and --claim are for the apply. The reads of a plan are waited for by the job that asks: leave the flag out"}
+	case *f.gate && *planFile == "":
+		return rec, exitCode{exitUsage, "request: --gate needs --plan-file. The approval service keeps the saved plan, and the job that applies gets exactly it"}
 	case *f.claim:
 		return f.take(ctx, base, pos, stdout)
 	}
@@ -406,6 +408,15 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	perms, _ := created["permissions"].([]any)
 	fmt.Fprintf(stdout, "upds: asked %s for %d %s permissions (%v risky) on target %s, granted to %s\n",
 		base, len(perms), str(created["platform"]), created["risky"], *target, str(created["grantee"]))
+	if *f.gate {
+		// The saved plan goes to the approval service, which keeps it sealed and hands it to
+		// the job that applies and to nobody else. It is not left as an artifact of the run.
+		if err := keepPlan(ctx, rec, *planFile); err != nil {
+			withdraw(rec)
+			return requestRecord{}, fmt.Errorf("the approval service did not take the saved plan, so the request was withdrawn: %w", err)
+		}
+		fmt.Fprintf(stdout, "upds: the approval service keeps the plan %.12s, sealed, for the job that applies\n", f.approvedSum)
+	}
 	if *f.gate && str(created["status"]) != "pending" {
 		// A rule of the policy decided at once: nobody has to be asked.
 		fmt.Fprintf(stdout, "upds: the request is %s already. GitHub starts the job that names the environment %s when it has asked about it\n", str(created["status"]), environment)
@@ -432,14 +443,21 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 		return rec, exitCode{exitUsage, "request: --claim takes over a request that was made already. Give no plan JSON, only --plan-file"}
 	}
 	if *f.planFile == "" {
-		return rec, exitCode{exitUsage, "request: --claim needs --plan-file, the saved plan this job is about to apply"}
+		return rec, exitCode{exitUsage, "request: --claim needs --plan-file: the saved plan this job is about to apply, or where to put the one the approval service keeps"}
 	}
+	// A job that holds the plan names its digest, and nothing is handed over for another plan.
+	// A job that holds none gets the plan the approval service keeps.
+	body := map[string]any{"target": *f.target}
 	raw, err := os.ReadFile(*f.planFile)
-	if err != nil {
+	held := err == nil
+	switch {
+	case held:
+		sum := sha256.Sum256(raw)
+		f.approvedPath, f.approvedSum = *f.planFile, hex.EncodeToString(sum[:])
+		body["plan_sha256"] = f.approvedSum
+	case !errors.Is(err, os.ErrNotExist):
 		return rec, err
 	}
-	sum := sha256.Sum256(raw)
-	f.approvedPath, f.approvedSum = *f.planFile, hex.EncodeToString(sum[:])
 	aud := *f.audience
 	if aud == "" {
 		aud = base
@@ -451,7 +469,7 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 	// Not cut short by a stop signal: a request that was taken and whose id nobody here
 	// learned could not be ended by this job.
 	var taken map[string]any
-	if err := call(context.WithoutCancel(ctx), http.MethodPost, base+"/api/v1/gate/claim", token, map[string]any{"target": *f.target, "plan_sha256": f.approvedSum}, &taken); err != nil {
+	if err := call(context.WithoutCancel(ctx), http.MethodPost, base+"/api/v1/gate/claim", token, body, &taken); err != nil {
 		return rec, err
 	}
 	rec = requestRecord{Broker: base, ID: str(taken["id"]), PollToken: str(taken["poll_token"])}
@@ -464,11 +482,57 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 	perms, _ := taken["permissions"].([]any)
 	fmt.Fprintf(stdout, "upds: took over request %s of this run: %d %s permissions on target %s, granted to %s\n",
 		rec.ID, len(perms), str(taken["platform"]), *f.target, str(taken["grantee"]))
+	if !held {
+		// From here on the request is this job's, and whoever called ends it whatever comes.
+		if err := f.fetchPlan(ctx, rec, str(taken["plan_sha256"]), stdout); err != nil {
+			return rec, err
+		}
+	}
 	if str(taken["status"]) == "pending" {
 		// GitHub did not hold this job: the environment has no rule of the approval service.
 		fmt.Fprintf(stdout, "upds: the request is not decided yet, so this job waits here. Approve on your phone: %s\n", str(taken["approve_url"]))
 	}
 	return rec, f.await(ctx, rec, stdout)
+}
+
+// keepPlan sends the saved plan of a request at a gate to the approval service.
+func keepPlan(ctx context.Context, rec requestRecord, planFile string) error {
+	plan, err := os.ReadFile(planFile)
+	if err != nil {
+		return err
+	}
+	// Not cut short by a stop signal, like the call that made the request.
+	_, _, err = rawCall(context.WithoutCancel(ctx), http.MethodPost, rec.Broker+"/api/v1/requests/"+rec.ID+"/plan", rec.PollToken, plan)
+	return err
+}
+
+// fetchPlan gets the saved plan the approval service keeps for the request this job took over,
+// and writes it where --plan-file says, for its owner alone. The plan has to have the digest the
+// request was approved with.
+func (f *requestFlags) fetchPlan(ctx context.Context, rec requestRecord, approved string, stdout io.Writer) error {
+	plan, _, err := rawCall(ctx, http.MethodGet, rec.Broker+"/api/v1/requests/"+rec.ID+"/plan", rec.PollToken, nil)
+	if err != nil {
+		return fmt.Errorf("the saved plan could not be fetched: %w", err)
+	}
+	sum := sha256.Sum256(plan)
+	if got := hex.EncodeToString(sum[:]); approved == "" || got != approved {
+		return fmt.Errorf("the plan the approval service sent has the digest %s, and the approved plan %s. Nothing is run", got, approved)
+	}
+	// Not over a file that appeared meanwhile: the plan is written where there was none.
+	file, err := os.OpenFile(*f.planFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(plan); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	f.approvedPath, f.approvedSum = *f.planFile, approved
+	fmt.Fprintf(stdout, "upds: the approved plan %.12s is in %s\n", approved, *f.planFile)
+	return nil
 }
 
 // await waits until the request is decided, and until its grant is in effect.
