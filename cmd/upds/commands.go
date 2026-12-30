@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -64,7 +65,7 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 	}
 	var out []*manifest.Manifest
 	for _, dir := range dirs {
-		binaries, err := providerBinaries(dir)
+		binaries, err := providerBinaries(dir, func(what string) { fmt.Fprintf(os.Stderr, "upds: %s\n", what) })
 		if err != nil {
 			return nil, fmt.Errorf("providers in %s: %w", dir, err)
 		}
@@ -116,52 +117,83 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 	return out, nil
 }
 
-// A plugin directory is six levels deep: host, namespace, name, version, platform, and the
-// binary. A walk that follows links goes a little deeper than that and no further, and gives
-// up on a directory tree that is far larger than any plugin directory.
-const providerDepth = 8
-
-// providerEntries is how many entries the walk reads before it gives up. A mirror of many
-// providers in many versions has thousands. A link that leads to the root of a disk has more.
+// providerEntries is how many entries the walk reads behind links before it gives up. A cache
+// or a mirror of many providers in many versions has thousands. A link that leads to the root
+// of a disk has more.
 var providerEntries = 200000
 
-// providerBinaries lists the files named terraform-provider-* under dir, in a fixed order.
+// providerBinaries lists the files named terraform-provider-* under dir, in the order a walk
+// gives them: by name, directory by directory. The order matters where two versions of one
+// provider are installed, because their declarations are merged in this order.
 //
 // Terraform and OpenTofu link a provider from a plugin cache or a mirror into the working
-// directory where they can, in place of copying it. So a symbolic link is followed, to a
-// directory as to a file. The path that is returned is the one under dir, the place the tool
-// installed the provider at, and not where a link leads. Each directory is entered once, so a
-// link that leads back up ends there.
-func providerBinaries(dir string) ([]string, error) {
+// directory where they can, in place of copying it. So a link is followed, to a directory as to
+// a file. The path that is returned is the one under dir, the place the tool installed the
+// provider at, and not where a link leads. A directory that is reached twice, by a link and by
+// its own path, is walked twice: each path is a place of its own, and only one of them is where
+// the provider is installed.
+//
+// What dir itself holds is walked whole, however large it is. Behind a link the walk has two
+// bounds. A link that leads back into a directory the walk is inside of is not followed, so no
+// path goes in a circle. And the entries read behind links are counted. A link that leads to the
+// root of a disk ends the walk with an error: half a walk would give a result that depends on
+// where it stopped.
+//
+// A directory below dir that cannot be read is passed over, and note is told. That dir itself
+// is missing, is no directory or cannot be read is an error.
+func providerBinaries(dir string, note func(string)) ([]string, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := os.Stat(root); err != nil {
+		return nil, err
+	} else if !st.IsDir() {
+		return nil, errors.New("it is not a directory")
+	}
 	var out []string
-	seen := map[string]bool{}
-	entries := 0
-	var walk func(path string, depth int) error
-	walk = func(path string, depth int) error {
-		real, err := filepath.EvalSymlinks(path)
-		if err != nil || seen[real] {
-			return nil // a link to nowhere, or a place that was walked already
-		}
-		seen[real] = true
+	behindLinks := 0
+	// chain holds the real paths of the directories the walk is inside of, dir first. via is the
+	// link the walk went through to get here, or empty.
+	var walk func(path string, chain []string, via string) error
+	walk = func(path string, chain []string, via string) error {
 		list, err := os.ReadDir(path)
 		if err != nil {
-			return err
+			if len(chain) == 1 {
+				return err
+			}
+			note(fmt.Sprintf("%s cannot be read and is passed over: %v", path, err))
+			return nil
 		}
 		for _, e := range list {
-			if entries++; entries > providerEntries {
-				return fmt.Errorf("more than %d entries: this is no plugin directory", providerEntries)
-			}
 			full := filepath.Join(path, e.Name())
+			if via != "" {
+				if behindLinks++; behindLinks > providerEntries {
+					return fmt.Errorf("the link %s leads to more than %d entries: this is no plugin directory. Remove the link, or name the plugin directory itself", via, providerEntries)
+				}
+			}
 			info, err := os.Stat(full) // through a link, to what it leads to
 			if err != nil {
 				continue // a link to nowhere
 			}
 			switch {
 			case info.IsDir():
-				if depth < providerDepth {
-					if err := walk(full, depth+1); err != nil {
-						return err
+				// An entry that is no directory itself and leads to one is a link, of whatever
+				// kind the system has.
+				real, through := filepath.Join(chain[len(chain)-1], e.Name()), via
+				if !e.IsDir() {
+					if real, err = filepath.EvalSymlinks(full); err != nil {
+						continue
 					}
+					if through == "" {
+						through = full
+					}
+				}
+				if slices.Contains(chain, real) {
+					continue // it leads back into a directory the walk is inside of
+				}
+				if err := walk(full, append(chain, real), through); err != nil {
+					return err
 				}
 			case info.Mode().IsRegular() && strings.HasPrefix(e.Name(), "terraform-provider-"):
 				out = append(out, full)
@@ -169,10 +201,9 @@ func providerBinaries(dir string) ([]string, error) {
 		}
 		return nil
 	}
-	if err := walk(dir, 1); err != nil {
+	if err := walk(dir, []string{root}, ""); err != nil {
 		return nil, err
 	}
-	sort.Strings(out)
 	return out, nil
 }
 
