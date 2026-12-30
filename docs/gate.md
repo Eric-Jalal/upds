@@ -1,0 +1,259 @@
+# A gate: GitHub holds the job, and no runner waits
+
+In the [plain workflow](zero-standing.md#setting-it-up-google-cloud) the job that asks waits for
+the approval itself. A runner sits idle for as long as a person takes, up to `--wait`.
+
+With a gate, the workflow has two jobs. The first plans, asks, and ends. The second names a GitHub
+environment, and GitHub does not start it. GitHub asks the approval service about it, and the
+service answers when the request is decided. Nothing runs in between.
+
+```
+ job that plans           approval service             GitHub              job that applies
+ (no environment)                                                          (environment: production)
+       |                         |                        |                         .
+       |-- request, saved plan ->|                        |                         .
+       |   ends                  |                        |-- holds the job, no runner
+       .                         |<-- a job waits --------|                         .
+       .                         |-- where to approve --->|                         .
+       .                         |                        |                         .
+       .            people approve on their phones        |                         .
+       .                         |   the grant is made    |                         .
+       .                         |-- approved ----------->|-- starts the job ------>|
+       .                         |<-------------- takes the request over -----------|
+       .                         |--------------- the request, the saved plan ----->|
+       .                         |                        |          terraform apply|
+       .                         |<-------------- done: the grant is taken away ----|
+```
+
+What decides a grant has not changed: approvals of the request, on the approvers' phones.
+GitHub's question only says that a job waits.
+
+## What it takes
+
+**1. The GitHub App.** The approval service answers GitHub as a GitHub App, the one its
+`github:` settings name ([approvers from GitHub teams](zero-standing.md#approvers-from-github-teams)).
+For a gate the app also has:
+
+* the repository permissions "Deployments: read and write" and "Actions: read-only",
+* a subscription to the event "Deployment protection rule",
+* its webhook URL set to the service's URL followed by `/api/v1/github/webhook`, with a secret,
+* an installation on the repository.
+
+**2. The approval service.** It gets `webhook: true` under `github:`, and the webhook's secret in
+`UPDS_GITHUB_WEBHOOK_SECRET` (16 characters or more, for example from `openssl rand -hex 32`).
+It does not start without the secret. In the Cloud Run example that is `github_webhook = true`.
+
+```yaml
+# broker.yaml
+github:
+  app_id: "123456"
+  installation_id: 7890123
+  client_id: Iv23liREPLACE
+  webhook: true
+```
+
+At its start the service reads the app's installation and logs what it lacks: a permission, or
+the event.
+
+**3. The environment.** In the repository: Settings, Environments, the environment, and under
+"Deployment protection rules" the box beside the app, then "Save protection rules"
+([GitHub's page on creating such a rule](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules)
+has the app's side).
+
+**4. The policy.** The target names the environment as its gate:
+
+```yaml
+targets:
+  - name: prod
+    platform: gcp
+    gcp:
+      project: shop-prod
+      member: serviceAccount:terraform-apply@shop-prod.iam.gserviceaccount.com
+    claims:
+      repository: acme/infra        # one repository, written out
+      ref: refs/heads/main
+    plan_reads: auto
+    gate:
+      environment: production
+```
+
+A target with a gate names one repository under `claims`, with no pattern: GitHub asks about a
+repository and an environment, and the target is found by the two. It cannot pin the claims `sub`
+and `environment`, because the job that asks runs outside the environment and the job that
+applies inside it, and the two differ in exactly these. No two targets share a repository and an
+environment, and a target with `require_lock` has no gate. GitHub takes the name of an
+environment without regard to case, and so does the service.
+
+**5. The workflow.**
+
+```yaml
+# .github/workflows/deploy.yml
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  id-token: write
+concurrency: deploy-prod
+env:
+  UPDS_BROKER: ${{ vars.UPDS_BROKER }}
+  UPDS_TARGET: prod
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # ... install upds and terraform, sign in to the cloud, as in the plain workflow
+      - run: terraform init -backend=false
+      - name: Reads for the plan
+        run: upds request --phase plan
+      - run: terraform init && terraform plan -out tf.plan && terraform show -json tf.plan > plan.json
+      - name: Ask, and do not wait
+        run: upds request plan.json --plan-file tf.plan --gate
+      - name: End the reads
+        if: always()
+        run: upds done
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production          # GitHub holds the job here
+    steps:
+      - uses: actions/checkout@v4
+      # ... install upds and terraform, sign in to the cloud
+      - name: Take the approved request over
+        run: upds request --claim --plan-file tf.plan
+      - run: terraform init && terraform apply tf.plan
+      - name: End the grant
+        if: always()
+        run: upds done
+```
+
+`upds run --claim --plan-file tf.plan -- <command>` does the last three steps in one: it takes
+the request over, runs the command, and ends the grant whatever the command did.
+
+## The two commands
+
+**`upds request plan.json --plan-file tf.plan --gate`** makes the request as ever, prints the
+approval link, and returns at once. Two things differ from a request that waits.
+
+* It sends the saved plan to the approval service, which keeps it sealed with its own key. The
+  service takes the plan only if it has the SHA-256 the request was made with, the one the
+  approval page shows. A saved plan holds sensitive values in the clear, so it should not travel
+  as an artifact of the run: GitHub lets anyone with read access to a repository download its
+  artifacts. If the service cannot keep the plan, the request is withdrawn and the step fails.
+* It keeps nothing of the request in the job. The request belongs to the job that applies. So a
+  later `upds done` in the same job ends the plan's reads and leaves the new request alone.
+
+For a target with no gate the command fails and withdraws the request: nothing would ever start
+the job that applies.
+
+**`upds request --claim --plan-file tf.plan`** takes the run's request over. The job proves with
+its own token that it belongs to the same repository, run and attempt as the request, and that
+it runs in the gate's environment. GitHub writes the environment into the token of a job it let
+in, so a job that was not held cannot claim to be one. Then:
+
+* If `tf.plan` is not there, the job gets the plan the service keeps, checks its SHA-256 against
+  the approved one, and writes it for its owner alone. A fresh runner needs nothing else.
+* If `tf.plan` is there, its SHA-256 is sent, and the service hands nothing over for another
+  plan than the approved one.
+
+The job gets a poll token of its own. The one of the job that asked stops working, and a request
+is taken once. From here on everything is as without a gate: the command waits until the grant is
+in effect, `upds done` ends it, and the plan the service kept is deleted when the request ends.
+
+A job that GitHub did not hold, because the environment has no rule yet, starts at once. It takes
+the request over all the same and waits on its runner. No grant is made before the approval
+either way.
+
+## Who can become the identity that applies
+
+Without a gate the job that asks is the job that applies, so the cloud has to trust a job that
+nothing held. With a gate the job that applies runs in an environment, and its token says so:
+by [GitHub's page on OpenID Connect](https://docs.github.com/en/actions/reference/security/oidc)
+the subject of a job that references an environment names that environment, and the claim
+`environment` carries the name too.
+
+So the cloud's trust for the identity that applies can ask for the environment. A job of the
+repository that did not pass the gate can then not become that identity at all, and GitHub lets a
+job pass only when the approval service said so for its run.
+
+The job that plans runs outside the environment and still needs the plan's reads. Under such a
+trust it cannot be the identity that applies. It gets an identity and a target of its own:
+
+```yaml
+targets:
+  - name: prod-plan                  # the reads of a plan, for the job that plans
+    platform: gcp
+    gcp: {project: shop-prod, member: "serviceAccount:terraform-plan@shop-prod.iam.gserviceaccount.com"}
+    claims: {repository: acme/infra, ref: refs/heads/main}
+    plan_reads: auto
+  - name: prod                       # the apply, for the job GitHub holds
+    platform: gcp
+    gcp: {project: shop-prod, member: "serviceAccount:terraform-apply@shop-prod.iam.gserviceaccount.com"}
+    claims: {repository: acme/infra, ref: refs/heads/main}
+    gate: {environment: production}
+```
+
+The job that plans then asks with `upds request --phase plan --target prod-plan`, and with
+`upds request plan.json --plan-file tf.plan --gate --target prod`.
+
+How the trust is written is the cloud's matter: on Google Cloud the binding that lets a federated
+identity act as the service account names the subject of the environment's jobs and not the
+whole repository, and on AWS the role's trust policy has a condition on the token's subject. Take
+the form of the subject from GitHub's page or from a token of your own repository, not from an
+example: the page says that repositories created after 15 July 2026 get another default form of
+the subject, one that carries the ids of the owner and of the repository.
+
+## What GitHub is told
+
+What the service tells GitHub is shown on the page of the run, and the page of a run of a public
+repository is public. So it says the state in plain words and names no person and no permission.
+
+| The request of the run | GitHub is told |
+|---|---|
+| waits for a person | nothing yet. Once, a line for the run's page with the approval link, which the log of the job that plans shows already |
+| is granted | approved, and the job starts |
+| is denied, expired, withdrawn or replaced, or its grant failed | rejected, with which of these it was |
+| was used by an earlier attempt of the run | rejected: run the workflow again from the job that plans |
+| never came, within the service's `approval_window` | rejected |
+
+GitHub's question arrives signed with the webhook's secret, and an event with another signature
+is refused. An event that is forged all the same, or delivered twice, can at most make the
+service tell GitHub what the request's state already is. The service never calls an address an
+event carries. It reads the run out of the callback address, which has to be GitHub's own for
+that repository, and builds the address itself.
+
+An answer GitHub does not take is tried again once a minute: an approval 60 times, a rejection
+10 times. After that the gate is given up and the service's log says so. A job that gets no
+answer waits up to 30 days and then fails, by
+[GitHub's page on configuring these rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/configure-custom-protection-rules).
+
+## Running again
+
+* **The whole workflow again.** The job that plans asks again. The request the earlier attempt
+  left is ended, with its grant if it had one, and the gate goes by the new request.
+* **The job that applies alone.** It is rejected at once. Its run's request was used, and an
+  approval stands for one apply. Run the workflow again from the job that plans.
+* **A run that is cancelled while it waits.** GitHub does not tell the service. The request
+  expires at its deadline like any other. If people approve it before that, the grant lasts
+  until its own end, and nobody takes it over.
+
+## Limits
+
+* By [GitHub's page on deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments),
+  custom deployment protection rules are available only for public repositories on the Free, Pro
+  and Team plans. The pages read for this do not say what holds for private repositories or for
+  Enterprise. GitHub marks the rules as a public preview that may change, and an environment can
+  have at most 6 of them.
+* One job of a run asks at a gate. A second request of the same run and attempt for the same
+  target is refused. Several jobs that apply to one target in one run, such as a matrix over
+  directories, each need a target of their own, or wait themselves on a target without a gate.
+* The service keeps a saved plan of up to 31 MiB.
+* On GitHub Enterprise Server the `api:` setting under `github:` is the address GitHub's
+  callback has to begin with.
+* **Not verified against GitHub.** No GitHub App was made for this. The service is tested
+  against a stand-in built from GitHub's pages: the event's members, the signature (with the
+  example of GitHub's own page), and the call that answers. What GitHub answers to an approval of
+  a run with nothing waiting, whether one event comes for each job of a run, and how the trust of
+  a cloud reads the new form of the subject are not known from a real run.

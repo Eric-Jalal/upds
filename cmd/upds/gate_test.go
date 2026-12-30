@@ -411,3 +411,56 @@ func (s *refusingPlans) Put(ctx context.Context, key string, value []byte, ifVer
 	}
 	return s.Store.Put(ctx, key, value, ifVersion)
 }
+
+// The job that applies in three steps, as a workflow writes it: take the request over, run the
+// command, and end the grant in a step that always runs.
+func TestGateClaimThenDone(t *testing.T) {
+	g := newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	g.decide("approve", make(chan error))
+	g.job.Store(&jobThatApplies)
+	work := t.TempDir()
+	planFile, record := filepath.Join(work, "tf.plan"), filepath.Join(work, "request.json")
+	var out bytes.Buffer
+	err := cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait-iam", "0", "--wait", "1m", "-o", record}, &out)
+	if err != nil || !strings.Contains(out.String(), "took over request") || !strings.Contains(out.String(), "granted") {
+		t.Fatalf("upds request --claim: %v\n%s", err, out.String())
+	}
+	if raw, err := os.ReadFile(planFile); err != nil || string(raw) != "a saved plan" {
+		t.Fatalf("the plan the job got: %q %v", raw, err)
+	}
+	r := g.theRequest()
+	if r.Status != broker.StatusGranted || r.Gate.Claimed.IsZero() {
+		t.Fatalf("the request after the claim: %s %+v", r.Status, r.Gate)
+	}
+	// The record the claim left is the job's own: upds done ends the grant with it.
+	out.Reset()
+	if err := cmdDone([]string{"--record", record}, &out); err != nil || !strings.Contains(out.String(), "is revoked") {
+		t.Fatalf("upds done: %v\n%s", err, out.String())
+	}
+	if g.granter.granted != 1 || g.granter.revoked != 1 {
+		t.Fatalf("granted %d, revoked %d", g.granter.granted, g.granter.revoked)
+	}
+	// A plan file that is there is never written over: the job names it, and it is held
+	// against the approved one.
+	g = newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	g.decide("approve", make(chan error))
+	g.job.Store(&jobThatApplies)
+	stale := filepath.Join(t.TempDir(), "tf.plan")
+	if err := os.WriteFile(stale, []byte("a plan left on the runner"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	err = cmdRequest([]string{"--claim", "--plan-file", stale, "--broker", g.ts.URL, "--target", "prod", "--wait-iam", "0", "-o", filepath.Join(work, "second.json")}, &out)
+	if err == nil || !strings.Contains(err.Error(), "not the plan") {
+		t.Fatalf("upds request --claim with a plan left on the runner: %v\n%s", err, out.String())
+	}
+	if raw, _ := os.ReadFile(stale); string(raw) != "a plan left on the runner" {
+		t.Fatalf("the plan file on the runner was written over: %q", raw)
+	}
+}

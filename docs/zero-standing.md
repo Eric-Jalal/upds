@@ -321,7 +321,8 @@ jobs:
 
 For plan and apply from pull request comments instead of a merge to `main`, see
 [pull request comments](pr-comments.md). On an Atlantis server, see
-[upds with Atlantis](../integrations/atlantis/README.md).
+[upds with Atlantis](../integrations/atlantis/README.md). To have GitHub hold the job that
+applies, so that no runner waits for the approval, see [a gate](gate.md).
 
 `upds request` prints the approval link in the job log and the job summary, and the broker sends
 it to the configured chat webhooks and [ntfy](https://ntfy.sh) topics, which push it to phones.
@@ -699,6 +700,9 @@ APIs are documented to. The command has not been run against a real account or p
 | proposes a policy change and approves it themselves | whoever pushed or merged it cannot approve it. With the GitHub App, neither can whoever opened a pull request that changed the file since the version in force, and where that is not known in full (direct pushes, a partial history) the change needs a second approver. Two people who collude (one opens, the other approves) are not stopped: `admins.approvals: 2` keeps a second admin in every change. |
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
+| forges GitHub's question about a held job, or sends a real one again ([a gate](gate.md)) | the event is taken only with the signature of the webhook's secret, and it decides nothing: the answer is read off the request of that run. The service calls no address an event carries. |
+| starts another job in the gate's environment | GitHub holds it until the request of its own run is granted. A request is handed to a job of the same run and attempt only, once, and only for the approved plan. |
+| reads the artifacts of the run | the saved plan is not among them. The approval service keeps it sealed and hands it to the job that took the request over. |
 
 **The broker itself is the trust anchor.** Whoever controls it can grant the `upds_*` roles
 anything. Keep it small (one Go binary, readable in an afternoon), keep its configuration in
@@ -789,6 +793,10 @@ Cloud reads it as intended is not verified.
 * IAM changes take seconds to a few minutes to apply. `upds request` waits on Google Cloud. On
   AWS it waits 10 seconds.
 * At most `slots` runs per target hold a grant at the same time.
+* A [gate](gate.md) is not verified against GitHub: no GitHub App was made for it, and the
+  service is tested against a stand-in built from GitHub's pages. One job of a run asks at a
+  gate. GitHub offers the rules a gate is made of for public repositories on its Free, Pro and
+  Team plans, as a preview.
 * An AWS grant is an inline policy of the role, and AWS takes at most 10,240 characters for all
   inline policies of a role together. A request whose grant is larger than that by itself is
   refused when it arrives, with its size: such a change has to be split. The grants that runs
