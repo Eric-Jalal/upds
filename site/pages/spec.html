@@ -40,7 +40,8 @@ it.</p>
   <p>A document that is only half understood must not be acted on. So every document of UPDS is read
   strictly, and the specification says what that means, because readers differ where nobody says. A
   reader refuses a member the format does not have, a member under another spelling, a member that
-  stands twice, null where a value belongs, and objects and lists nested deeper than 100 levels.</p>
+  stands twice, null where a value belongs, objects and lists nested deeper than 100 levels, and a
+  text that is not whole characters.</p>
   <aside class="note"><b>Found while writing it down</b>The reference implementation read an empty
   <code>when:</code> in a manifest as no condition, which turned a conditional call into an
   unconditional one without a word. It refuses that now, with the line number.</aside>
@@ -53,6 +54,44 @@ it.</p>
   shows an approver one reading while a grantor acts on the other would make the signature worth
   nothing.</figcaption>
 </figure>
+
+<h3>The same words, three readers</h3>
+<p>A manifest is written in YAML, and readers of YAML do not agree on what a word without quotes
+is. Three common libraries read these words on one machine, on one day.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="w20"><col class="w20"><col class="w20"><col class="w20"><col></colgroup>
+  <thead><tr><th>Written</th><th>Python, PyYAML</th><th>Ruby, Psych</th><th>Go, yaml.v3</th><th>In a manifest</th></tr></thead>
+  <tbody>
+  <tr><td><code>no</code></td><td>false</td><td>false</td><td>the text</td><td>refused</td></tr>
+  <tr><td><code>010</code></td><td>8</td><td>8</td><td>8</td><td>refused: ten to YAML 1.2</td></tr>
+  <tr><td><code>0o17</code></td><td>the text</td><td>the text</td><td>15</td><td>refused</td></tr>
+  <tr><td><code>1e3</code></td><td>the text</td><td>the text</td><td>1000</td><td>refused</td></tr>
+  <tr><td><code>1:30</code></td><td>90</td><td>5400</td><td>the text</td><td>refused</td></tr>
+  <tr><td><code>2026-12-30</code></td><td>a date</td><td>a date</td><td>a time</td><td>refused</td></tr>
+  <tr><td><code>tRUE</code></td><td>the text</td><td>true</td><td>the text</td><td>refused</td></tr>
+  <tr><td><code>:create</code></td><td>the text</td><td>a symbol</td><td>the text</td><td>refused</td></tr>
+  <tr><td><code>"no"</code>, <code>"010"</code></td><td>the text</td><td>the text</td><td>the text</td><td>the text</td></tr>
+  <tr><td><code>1000</code>, <code>3.5</code></td><td>the number</td><td>the number</td><td>the number</td><td>the number</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Inside the value a condition compares with, each difference changes which permissions are
+derived. So a manifest holds only words that every reader reads alike. Whatever some reader takes
+for something else stands in quotes, or the manifest is refused: <code>no</code>, a day, and
+whatever begins like a number and is not a plain one. YAML's own devices are refused as well, an
+anchor, a merge key, a tag: a manifest is written out in full. A reader that is careless about its
+library then still reads a valid manifest as every other reader does. The libraries were PyYAML
+6.0.3, Psych 3.1.0 and yaml.v3 3.0.1, read on 30 December 2026.</p>
+<div class="noted">
+  <p>Readers do not even agree on where a line ends. All three libraries end a line at three
+  characters of Unicode's own, as YAML 1.1 says. YAML 1.2 does not. After a <code>#</code> the
+  rest of the line is a comment. So a permission that is written after such a character is read by
+  one reader, and is the end of a comment to another.</p>
+  <aside class="note"><b>Found in review</b>The reference implementation read two permissions from
+  such a line. A manifest that holds one of the three characters is refused now, and three cases
+  hold every implementation to that.</aside>
+</div>
 
 <h2>The digest people approve is a plain text</h2>
 <div class="noted">
@@ -93,8 +132,9 @@ outcome the rules ask for.</p>
   not make.</dd>
   <dt>The schema is tested too</dt>
   <dd>The JSON Schema of a manifest gives the same verdict as the reference on every manifest case that
-  is about a manifest's value. {{n "spec_cases_text_only"}} cases are about its text, a member that
-  stands twice and a second document in a file, and a schema cannot see those.</dd>
+  is about a manifest's value, when the value is read as the specification reads it.
+  {{n "spec_cases_text_only"}} cases are about its text: a member that stands twice, a second document
+  in a file, an anchor, a word that readers dispute. A schema cannot see those.</dd>
   <dt>Tested by breaking it</dt>
   <dd>{{n "spec_faults"}} deliberate faults were put into the reference implementation, one at a time.
   The cases notice {{n "spec_faults_by_cases"}} of them. {{n "spec_faults_by_tests"}} more are noticed
