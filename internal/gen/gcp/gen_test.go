@@ -186,8 +186,12 @@ func TestConditionFromGuards(t *testing.T) {
 func TestPermissionConvention(t *testing.T) {
 	idx := &permIndex{
 		byMethod: map[string][]string{"sql.instances.insert": {"cloudsql.instances.create"}},
-		valid:    map[string]bool{"cloudsql.databases.create": true, "pubsub.topics.update": true, "apihub.pluginInstances.create": true},
-		prefix:   map[string]string{"sql": "cloudsql"},
+		valid: map[string]bool{"cloudsql.databases.create": true, "pubsub.topics.update": true, "apihub.pluginInstances.create": true,
+			// Google writes these with the service's address, and two of them plainly as well.
+			"iam.googleapis.com/workloadIdentityPools.update": true, "iam.googleapis.com/workloadIdentityPools.setIamPolicy": true,
+			"iam.googleapis.com/workloadIdentityPoolNamespaces.create": true,
+			"logging.settings.get": true, "logging.googleapis.com/settings.get": true},
+		prefix: map[string]string{"sql": "cloudsql"},
 	}
 	cases := map[string][]string{
 		"sql.instances.insert":                               {"cloudsql.instances.create"}, // documented
@@ -196,6 +200,14 @@ func TestPermissionConvention(t *testing.T) {
 		"apihub.projects.locations.plugins.instances.create": {"apihub.pluginInstances.create"},
 		"pubsub.projects.topics.testIamPermissions":          nil,
 		"pubsub.projects.snapshots.get":                      nil, // not in the valid list: no guess
+		// Where the plain name is no permission, the name with the service's address is tried,
+		// by the same rule: the collection, a nested collection as one noun, the verb's rule.
+		"iam.projects.locations.workloadIdentityPools.patch":                {"iam.googleapis.com/workloadIdentityPools.update"},
+		"iam.projects.locations.workloadIdentityPools.setIamPolicy":         {"iam.googleapis.com/workloadIdentityPools.setIamPolicy"},
+		"iam.projects.locations.workloadIdentityPools.namespaces.create":    {"iam.googleapis.com/workloadIdentityPoolNamespaces.create"},
+		"iam.projects.locations.workloadIdentityPools.listAttestationRules": nil, // no such permission in either spelling: no guess
+		// Where both spellings are permissions, the plain one is taken, as before.
+		"logging.projects.settings.get": {"logging.settings.get"},
 	}
 	for method, want := range cases {
 		got, _ := idx.permissions(method)

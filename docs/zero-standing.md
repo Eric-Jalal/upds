@@ -627,9 +627,9 @@ Cloud reads it as intended is not verified.
   table does not have at all may be newer than the table, or no permission: the request is made,
   and the approval page shows the name and says that Google refuses the whole grant if it is
   none. The run's own output and the announcement say it too. A target's `extra` permissions
-  are held against the same table: `upds-broker check` and the service at its start name one
-  that a custom role cannot hold, for which every request of that target is refused, and one
-  the table does not have. The policy is read all the same, so that its other targets go on
+  are held against the same table: `upds-broker check`, the page of a proposed policy change
+  and the service's log name one that a custom role cannot hold, for which every request of
+  that target is refused, and one the table does not have. The policy is read all the same, so that its other targets go on
   working. The table is as old as the build of the service: a permission Google has since
   opened to custom roles stays refused until the service carries a newer table.
 * Google writes the permissions of a few services, and of some partners, with an address before
@@ -643,9 +643,12 @@ Cloud reads it as intended is not verified.
   An address belongs to a service only when every one of its names is in the list under that
   service too: a partner's address is another product than Google's of a like name. A deny
   pattern that names one address outright also speaks of every plain name of the service of
-  that name. One whose address has a wildcard (`*.googleapis.com/*`) speaks of the plain names
-  only where the list has them with an address as well. An allow pattern is read narrowly:
-  written with an address, it allows the names written with that address and no others.
+  that name, and of that service's permissions under its other address. One whose address has
+  a wildcard (`*.googleapis.com/*`) speaks of the plain names only where the list has them
+  with an address as well. An allow pattern is read narrowly: written with an address, it
+  allows the names written with that address and no others, and written for a service
+  (`compute.*`), nothing under an address that merely begins with the service's name. Only an
+  allow pattern that begins with a wildcard, such as `*.get`, speaks of names with any address.
 * IAM changes take seconds to a few minutes to apply. `upds request` waits on Google Cloud. On
   AWS it waits 10 seconds.
 * At most `slots` runs per target hold a grant at the same time.

@@ -220,6 +220,12 @@ func TestGoogleNamesWithAServiceAddress(t *testing.T) {
 	if out := (&Ceiling{Deny: []string{"bigqueryreservation.googleapis.com/*"}}).Outside("gcp", []string{plainReservation, "bigquery.datasets.get"}); !reflect.DeepEqual(out, []string{plainReservation}) {
 		t.Errorf("deny the reservation address, and the plain names: outside %v", out)
 	}
+	// A deny pattern written with the address that is named after the service speaks of the
+	// service's permissions under every spelling: the plain names, and the names under another
+	// address that Google's list says belongs to the service.
+	if out := (&Ceiling{Deny: []string{"bigquery.googleapis.com/*"}}).Outside("gcp", []string{reservation, plainReservation, "bigquery.datasets.get", "storage.buckets.get"}); !reflect.DeepEqual(out, []string{"bigquery.datasets.get", plainReservation, reservation}) {
+		t.Errorf("deny bigquery.googleapis.com/*: outside %v", out)
+	}
 	// A partner's address is another product than Google's of a like name. Denying the one
 	// does not deny the other.
 	if out := (&Ceiling{Deny: []string{"cloudvolumesgcp-api.netapp.com/*"}}).Outside("gcp", []string{"netapp.storagePools.create", "netapp.volumes.create", "cloudvolumesgcp-api.netapp.com/volumes.create"}); !reflect.DeepEqual(out, []string{"cloudvolumesgcp-api.netapp.com/volumes.create"}) {
@@ -229,6 +235,23 @@ func TestGoogleNamesWithAServiceAddress(t *testing.T) {
 	// own address, and not those of another address that the list pairs with it.
 	if out := (&Ceiling{Allow: []string{"bigquery.*"}}).Outside("gcp", []string{reservation, plainReservation}); !reflect.DeepEqual(out, []string{reservation}) {
 		t.Errorf("allow bigquery.*: outside %v", out)
+	}
+	// An allow pattern for a service does not allow what merely begins with the service's name:
+	// an address is not a service. Only a pattern that begins with a wildcard speaks of names
+	// with any address.
+	stranger := "compute.evil.example/instances.delete"
+	for pattern, allowed := range map[string]bool{"compute.*": false, "compute.evil.*": false, "*": true, "*.delete": true, "compute.evil.example/*": true} {
+		if got := len((&Ceiling{Allow: []string{pattern}}).Outside("gcp", []string{stranger})) == 0; got != allowed {
+			t.Errorf("allow %s, and %s: allowed %v, want %v", pattern, stranger, got, allowed)
+		}
+	}
+	// A deny pattern is read the other way: denying compute.* denies that name too.
+	if out := (&Ceiling{Deny: []string{"compute.*"}}).Outside("gcp", []string{stranger}); len(out) != 1 {
+		t.Errorf("deny compute.*, and %s: outside %v", stranger, out)
+	}
+	// An allow pattern for iam still allows the names under the address named after iam.
+	if out := (&Ceiling{Allow: []string{"iam.*"}}).Outside("gcp", []string{"iam.googleapis.com/workloadIdentityPools.get", "iam.roles.get"}); len(out) != 0 {
+		t.Errorf("allow iam.*: outside %v", out)
 	}
 	// A deny pattern whose own address has a wildcard is about the names written with an
 	// address. Of the plain names it speaks only of those the list also has with an address,

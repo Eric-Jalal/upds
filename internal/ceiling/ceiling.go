@@ -177,34 +177,51 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 // a slash: iam.googleapis.com/workloadIdentityPools.create,
 // cloudvolumesgcp-api.netapp.com/volumes.delete. In a pattern * does not reach across a slash,
 // so "*.delete" or "iam.*" would not speak of them, and a deny pattern that does not speak of a
-// permission lets it through. So such a permission is also held against the patterns with a dot
-// in place of the slash, and one of Google's own services under its common name
-// (iam.workloadIdentityPools.create) too.
+// permission lets it through.
 //
-// A deny pattern speaks of more: of the other spellings Google's list has. A permission written
-// with an address is held under the plain name of its service, where the list says which
-// service that is (the BigQuery reservation permissions have the address
-// bigqueryreservation.googleapis.com and are bigquery.reservations.* in plain). A plain
-// permission is held against a pattern written with an address under the spellings with an
-// address that the list has for that very permission. A pattern that names one address
-// outright also speaks of every plain name of the service of that name, listed or not. A
-// pattern whose address has a wildcard (*.googleapis.com/*) does not: it would deny everything.
+// A deny pattern speaks of a permission under every spelling of it:
+//
+//   - a name with an address, with a dot in place of the slash;
+//   - a name with a Google address, as the plain name of the service the address is named after
+//     (iam.googleapis.com/x.y: iam.x.y), and as the plain name of the service Google's list
+//     says the address belongs to (bigqueryreservation.googleapis.com/reservations.create:
+//     bigquery.reservations.create), and each of those plain names again under the address
+//     named after its service (bigquery.googleapis.com/reservations.create);
+//   - a plain name, against a pattern written with an address, under the spellings with an
+//     address that Google's list has for that very permission, and, where the pattern names
+//     one address outright, under the address named after its service, listed or not. A
+//     pattern whose address has a wildcard (*.googleapis.com/*) does not get the last: it
+//     would deny everything.
 //
 // An allow pattern is read narrowly. Written with an address, it allows the names written with
-// that address and no others. Written for a service, it allows the names of that service's own
-// address, and not those of another address that Google's list pairs with the service.
+// that address and no others. Written for a service, it allows the plain names of the service
+// and the names under the address named after it, and no name under another address: not one
+// that Google's list pairs with the service, and not one that merely begins with the service's
+// name (compute.evil.example/x.y is nothing of compute). Only a pattern that begins with a
+// wildcard, such as * or *.get, speaks of names with any address.
 func otherNames(platform, perm, pattern string, deny bool) []string {
 	if platform != "gcp" {
 		return []string{perm}
 	}
 	names := []string{perm}
 	if strings.Contains(perm, "/") {
-		names = append(names, strings.ReplaceAll(perm, "/", "."))
+		var plain []string
 		if common := risk.GCPCommonName(perm); common != perm {
-			names = append(names, common)
+			plain = append(plain, common)
 		}
 		if deny {
-			names = append(names, grant.GCPOtherNames(perm)...)
+			plain = append(plain, grant.GCPOtherNames(perm)...)
+		}
+		names = append(names, plain...)
+		if deny || strings.HasPrefix(pattern, "*") {
+			names = append(names, strings.ReplaceAll(perm, "/", "."))
+		}
+		if deny {
+			for _, name := range plain {
+				if service, rest, ok := strings.Cut(name, "."); ok && service != "" && rest != "" {
+					names = append(names, service+".googleapis.com/"+rest)
+				}
+			}
 		}
 		return names
 	}

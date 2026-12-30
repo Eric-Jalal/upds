@@ -1,9 +1,11 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -211,5 +213,56 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	if _, _, err := denied.svc.Create(ctx, denied.token(nil), planWith(t, "google_iam_workload_identity_pool")); status(err) != 422 ||
 		!strings.Contains(err.Error(), "outside the ceiling") || !strings.Contains(err.Error(), "iam.googleapis.com/workloadIdentityPools.create") {
 		t.Errorf("a pool under a ceiling that denies iam.*: %v", err)
+	}
+}
+
+// A proposed policy gives a target an extra permission that no custom role can hold. Every
+// request of the target would fail once the policy is in force. The admins read that beside
+// the change before they decide, and the log says it when the policy comes into force.
+func TestAProposedPolicySaysWhatACustomRoleCannotHold(t *testing.T) {
+	f := policyFixture(t)
+	var log bytes.Buffer
+	f.svc.Log = slog.New(slog.NewTextHandler(&log, nil))
+	next := strings.Replace(testPolicy, "    approvals: 1\n    approvals_risky: 1\n", "    approvals: 1\n    approvals_risky: 1\n    extra: [storage.objects.get, gkehub.fleet.get, storage.buckets.fly]\n", 1)
+	r := f.propose(t, next, nil)
+	var notes []string
+	for _, n := range r.Policy.Notes {
+		notes = append(notes, n.Text)
+	}
+	joined := strings.Join(notes, "\n")
+	for _, want := range []string{
+		"target prod: extra: gkehub.fleet.get cannot be held by a custom role (Google's table, read " + grant.GCPSupportRead() + "). Every request of target prod is refused for it",
+		"target prod: extra: storage.buckets.fly is not in Google's list of permissions",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the admins are not told %q:\n%s", want, joined)
+		}
+	}
+	for _, name := range []string{"alice", "bob"} {
+		if r.Status == StatusPending {
+			var err error
+			if r, err = approve(f, r, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if r.Status != StatusApplied {
+		t.Fatalf("the proposal: %s", r.Status)
+	}
+	if !strings.Contains(log.String(), "event=policy.extra") || !strings.Contains(log.String(), "gkehub.fleet.get cannot be held by a custom role") {
+		t.Errorf("the log does not say it when the policy comes into force:\n%s", log.String())
+	}
+	// A policy with nothing of the kind gets no such note and no such line.
+	g := policyFixture(t)
+	var quiet bytes.Buffer
+	g.svc.Log = slog.New(slog.NewTextHandler(&quiet, nil))
+	plain := g.propose(t, strings.Replace(testPolicy, "    approvals: 1\n    approvals_risky: 1\n", "    approvals: 1\n    approvals_risky: 1\n    extra: [storage.objects.get]\n", 1), nil)
+	for _, n := range plain.Policy.Notes {
+		if strings.Contains(n.Text, "extra:") && strings.Contains(n.Text, "custom role") {
+			t.Errorf("a note for a policy with ordinary extra permissions: %s", n.Text)
+		}
+	}
+	if strings.Contains(quiet.String(), "policy.extra") {
+		t.Errorf("a line for a policy with ordinary extra permissions:\n%s", quiet.String())
 	}
 }

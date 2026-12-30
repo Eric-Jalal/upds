@@ -123,7 +123,13 @@ A method the reference marks as needing no permission is written with no permiss
 gap. On the three workforce pool IAM types and the agent gateway, the mark for a permission of
 another service went away with the names that had caused it.
 
-The catalog was corrected line by line, not generated anew: 11 of its lines changed. 34 names that
+Where the plain name is no permission, the naming rule now tries the name with the service's
+address. That gave 41 operations of seven IAM types their permission: updating a workload
+identity pool and setting its attestation rules, the pool's IAM bindings, the pool's namespaces
+and the OAuth clients of workforce identity. Six of those types have no gap left. The coverage
+file was brought in step, and its counts agree with a count over the catalog.
+
+The catalog was corrected line by line, not generated anew: 17 of its lines changed. 34 names that
 the generator made by its naming rule are still not in Google's table and are listed in
 `gcp-unlisted.txt`. The approval service shows such a name to the approver, with what follows if
 it is no permission, and says it in the run's own output and in the announcement.

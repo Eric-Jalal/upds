@@ -235,6 +235,19 @@ func (idx *permIndex) permissions(methodID string) ([]string, string) {
 			}
 		}
 	}
+	// Google writes the permissions of a few services with the service's address before a
+	// slash (iam.googleapis.com/workloadIdentityPools.update). Where the plain name is no
+	// permission, the name with the address is tried, by the same rule.
+	for _, prefix := range prefixes {
+		for _, collection := range collections {
+			for _, v := range verbs {
+				candidate := prefix + ".googleapis.com/" + collection + "." + v
+				if idx.valid[candidate] {
+					return []string{candidate}, permConvention
+				}
+			}
+		}
+	}
 	return nil, permNone
 }
 

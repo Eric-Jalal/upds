@@ -106,16 +106,30 @@ func runGCPCustomRoles(args []string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.Create(*out)
-	if err != nil {
-		return err
-	}
-	if err := gcp.WriteCustomRoleSupport(f, table, *read); err != nil {
-		f.Close()
+	if err := writeWhole(*out, func(f *os.File) error { return gcp.WriteCustomRoleSupport(f, table, *read) }); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "upds-gen: %d permissions written to %s\n", len(table), *out)
-	return f.Close()
+	return nil
+}
+
+// writeWhole writes a file beside the one it is to become and moves it into place when it is
+// whole. The table is built into the grant code: a write that stops halfway must not leave a
+// short table where the last whole one was.
+func writeWhole(path string, write func(*os.File) error) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := write(tmp); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func runGCP(args []string) error {

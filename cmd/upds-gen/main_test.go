@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,5 +31,38 @@ func TestTheDayAPageWasRead(t *testing.T) {
 		if got != c.want || (err == nil) != (c.refused == "") || (err != nil && !strings.Contains(err.Error(), c.refused)) {
 			t.Errorf("from %q, read %q: %q, %v", c.from, c.read, got, err)
 		}
+	}
+}
+
+// The table is built into the grant code. A write that stops halfway leaves the last whole table
+// where it was, and nothing half-written beside it.
+func TestTheTableIsWrittenWhole(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "table.txt")
+	if err := os.WriteFile(path, []byte("the last whole table\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	broken := errors.New("the disk is full")
+	err := writeWhole(path, func(f *os.File) error {
+		f.WriteString("half of a new ta")
+		return broken
+	})
+	if !errors.Is(err, broken) {
+		t.Fatalf("a write that stopped halfway: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "the last whole table\n" {
+		t.Errorf("after a write that stopped halfway the table is %q", got)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("%d files are left in the folder", len(left))
+	}
+	if err := writeWhole(path, func(f *os.File) error { _, err := f.WriteString("a new whole table\n"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "a new whole table\n" {
+		t.Errorf("after a whole write the table is %q", got)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("%d files are left in the folder", len(left))
 	}
 }

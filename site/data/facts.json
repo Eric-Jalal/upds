@@ -57,7 +57,7 @@
     "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0"
   },
   "gcp_types_complete": {
-    "value": 897,
+    "value": 903,
     "source": "catalog/gcp-coverage.json, generated from hashicorp/google v8.12.0"
   },
   "aws_types": {
@@ -78,7 +78,7 @@
     "read": "2026-12-22"
   },
   "gcp_types_with_gaps": {
-    "value": 273,
+    "value": 267,
     "source": "catalog/gcp-coverage.json"
   },
   "gcp_types_empty": {
@@ -156,12 +156,12 @@
     "read": "2026-12-22"
   },
   "gcp_custom_role_supported": {
-    "value": 2551,
+    "value": 2567,
     "source": "the distinct permissions of the generated Google catalog held against Google's table of custom role support (internal/grant/gcp-custom-role-support.txt)",
     "read": "2026-12-29"
   },
   "gcp_catalog_permissions": {
-    "value": 2639,
+    "value": 2655,
     "source": "distinct permissions in catalog/gcp.jsonl, counted by a test"
   },
   "gcp_custom_role_unsupported": {
