@@ -126,6 +126,12 @@ func writeWhole(path string, write func(*os.File) error) error {
 		tmp.Close()
 		return err
 	}
+	// A temporary file is readable by its owner alone. The table is a file of the source tree,
+	// built into the grant code by whoever builds it.
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}

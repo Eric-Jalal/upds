@@ -321,7 +321,10 @@ func TestPermissionIndexCorrectsTheDataset(t *testing.T) {
 	}
 	raw, _ := json.Marshal(map[string]any{"api": map[string]any{"x": map[string]any{"methods": api}}})
 	os.WriteFile(filepath.Join(at, "map.json"), raw, 0o644)
-	os.WriteFile(filepath.Join(at, "permissions.json"), []byte(`{"networkservices.agentGateways.create":{},"storage.things.peek":{},"storage.buckets.get":{}}`), 0o644)
+	// The dataset's list of permissions has its own spelling too: a dash for Google's slash.
+	os.WriteFile(filepath.Join(at, "permissions.json"), []byte(`{"networkservices.agentGateways.create":{},"storage.things.peek":{},"storage.buckets.get":{},
+		"iam.googleapis.com-workloadIdentityPools.update":{},"CALLBACK":{}}`), 0o644)
+	methods["iam.projects.locations.workloadIdentityPools.patch"] = nil // nothing documented: the naming rule is asked
 	idx, err := loadPermIndex(dir, "ref")
 	if err != nil {
 		t.Fatal(err)
@@ -338,6 +341,9 @@ func TestPermissionIndexCorrectsTheDataset(t *testing.T) {
 		"networkservices.projects.locations.agentGateways.create": {[]string{"networkservices.agentGateways.create"}, permConvention},
 		// Beside a real name the placeholder is dropped.
 		"dataplex.projects.locations.dataScans.get": {[]string{"dataplex.datascans.get"}, permDocumented},
+		// The naming rule finds the name with the address in the dataset's list, which writes it
+		// with a dash.
+		"iam.projects.locations.workloadIdentityPools.patch": {[]string{"iam.googleapis.com/workloadIdentityPools.update"}, permConvention},
 		// Documented as needing nothing: no name is made up, although the naming rule has one.
 		"storage.things.peek": {nil, permNone},
 		"storage.buckets.get": {[]string{"storage.buckets.get"}, permDocumented},
@@ -346,6 +352,28 @@ func TestPermissionIndexCorrectsTheDataset(t *testing.T) {
 		if !reflect.DeepEqual(got, want.perms) || source != want.source {
 			t.Errorf("%s: %v (%s), want %v (%s)", id, got, source, want.perms, want.source)
 		}
+	}
+}
+
+// A list of Google's role pages that the earlier reader compiled holds ids where names with a
+// slash should be. It is not used: with it, no name with an address would ever be found.
+func TestACompiledListOfIDsIsNotUsed(t *testing.T) {
+	if !compiledFromIDs(&googleRoles{Permissions: []string{"storage.buckets.get", "cloudonefs.isiloncloud.com_clusters.create"}}) {
+		t.Error("a list with an id for a name is used")
+	}
+	if compiledFromIDs(&googleRoles{Permissions: []string{"storage.buckets.get", "iam.googleapis.com/workloadIdentityPools.create", "networkservices.route_views.get"}}) {
+		t.Error("a list of names is not used")
+	}
+	// From the cache: a list of names is read, a list of ids is not. The list of ids makes the
+	// loader go to Google, which this test does not: it only shows that the file was refused.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "google-roles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good, _ := json.Marshal(googleRoles{Fetched: "2026-12-30", Permissions: []string{"iam.googleapis.com/workloadIdentityPools.create"}, Roles: map[string][]string{}})
+	os.WriteFile(filepath.Join(dir, "google-roles", "2026-12-30.json"), good, 0o644)
+	if gr, err := loadGoogleRoles(dir, "2026-12-30"); err != nil || len(gr.Permissions) != 1 {
+		t.Errorf("a compiled list of names: %v", err)
 	}
 }
 

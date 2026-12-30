@@ -62,6 +62,10 @@ func TestTheTableIsWrittenWhole(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != "a new whole table\n" {
 		t.Errorf("after a whole write the table is %q", got)
 	}
+	// The table is a file of the source tree: whoever builds from it has to be able to read it.
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("the table's file mode: %v, %v", info.Mode().Perm(), err)
+	}
 	if left, _ := os.ReadDir(dir); len(left) != 1 {
 		t.Errorf("%d files are left in the folder", len(left))
 	}

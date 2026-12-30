@@ -632,6 +632,10 @@ Cloud reads it as intended is not verified.
   that target is refused, and one the table does not have. The policy is read all the same, so that its other targets go on
   working. The table is as old as the build of the service: a permission Google has since
   opened to custom roles stays refused until the service carries a newer table.
+* A grantor takes an order only when it knows every name in it as a permission. A grantor built
+  before upds knew the names with an address refuses an order that holds one, and it does so
+  after people approved. Where a target has a grantor, bring the grantor up to date before the
+  approval service.
 * Google writes the permissions of a few services, and of some partners, with an address before
   a slash, such as `iam.googleapis.com/workloadIdentityPools.create`. The rules that are written
   for the common shape hold for them: creating a workload identity pool is a risky change under

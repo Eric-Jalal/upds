@@ -101,7 +101,11 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		return nil, fmt.Errorf("gcp/permissions.json: %w", err)
 	}
 	for p := range perms {
-		idx.valid[p] = true
+		// The dataset writes a dash where Google has a slash, here as in the other file. In
+		// the dataset's spelling the naming rule would never find a name with an address.
+		if name, ok := documentedName(p); ok {
+			idx.valid[name] = true
+		}
 	}
 	return idx, nil
 }

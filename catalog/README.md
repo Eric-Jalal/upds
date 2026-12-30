@@ -129,7 +129,8 @@ identity pool and setting its attestation rules, the pool's IAM bindings, the po
 and the OAuth clients of workforce identity. Six of those types have no gap left. The coverage
 file was brought in step, and its counts agree with a count over the catalog.
 
-The catalog was corrected line by line, not generated anew: 17 of its lines changed. 34 names that
+The catalog was corrected line by line, not generated anew: 17 of its lines changed. Each of them
+says so in its provenance: corrected by hand, against which table, and on which day. 34 names that
 the generator made by its naming rule are still not in Google's table and are listed in
 `gcp-unlisted.txt`. The approval service shows such a name to the approver, with what follows if
 it is no permission, and says it in the run's own output and in the announcement.

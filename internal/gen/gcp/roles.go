@@ -30,12 +30,26 @@ var (
 	codeEntry      = regexp.MustCompile(`<code translate="no" dir="ltr">([^<]*(?:<wbr>[^<]*)*)</code>`)
 )
 
-// loadGoogleRoles reads the compiled list from the cache, or scrapes the index pages once.
+// compiledFromIDs reports whether a compiled list was made by the earlier reader, which took the
+// id of a heading for the permission's name. Where a name has a slash, the id has an underscore
+// in its place (iam.googleapis.com_workloadIdentityPools.create), which is no name. Such a list
+// is not used: the pages are read again.
+func compiledFromIDs(gr *googleRoles) bool {
+	for _, p := range gr.Permissions {
+		if strings.Contains(p, ".com_") {
+			return true
+		}
+	}
+	return false
+}
+
+// loadGoogleRoles reads the compiled list from the cache, or scrapes the index pages once. A
+// list that the earlier reader compiled is scraped anew.
 func loadGoogleRoles(cacheDir, date string) (*googleRoles, error) {
 	compiled := filepath.Join(cacheDir, "google-roles", date+".json")
 	if b, err := os.ReadFile(compiled); err == nil {
 		var gr googleRoles
-		if err := json.Unmarshal(b, &gr); err == nil {
+		if err := json.Unmarshal(b, &gr); err == nil && !compiledFromIDs(&gr) {
 			return &gr, nil
 		}
 	}

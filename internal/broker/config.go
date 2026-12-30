@@ -679,9 +679,13 @@ func (t *Target) ExtraNotes() []string {
 	if t.Platform != "gcp" {
 		return nil
 	}
-	project, _ := grant.SplitProjectLevel(t.Extra)
+	project, above := grant.SplitProjectLevel(t.Extra)
 	no, unlisted := grant.GCPOutsideCustomRoles(project)
 	var notes []string
+	if len(above) > 0 {
+		notes = append(notes, fmt.Sprintf("extra: %s applies above the project, at an organization, a folder or a billing account. No grant of target %s holds it",
+			strings.Join(above, ", "), t.Name))
+	}
 	if len(no) > 0 {
 		notes = append(notes, fmt.Sprintf("extra: %s cannot be held by a custom role (Google's table, read %s). Every request of target %s is refused for it",
 			strings.Join(no, ", "), grant.GCPSupportRead(), t.Name))

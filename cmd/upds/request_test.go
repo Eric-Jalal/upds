@@ -422,3 +422,33 @@ func TestRequestSaysWhatGooglesListDoesNotHave(t *testing.T) {
 		t.Errorf("a request with listed permissions only:\n%s", out.String())
 	}
 }
+
+// A plan that needs something above the project: the run's own output names it when the request
+// is made, before anyone decides and whatever is decided.
+func TestRequestSaysWhatLiesAboveTheProject(t *testing.T) {
+	l := newLoop(t, false)
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "plan.json")
+	var changes []map[string]any
+	for _, kind := range []string{"google_billing_budget", "google_pubsub_topic"} {
+		changes = append(changes, map[string]any{"address": kind + ".x", "mode": "managed", "type": kind, "name": "x",
+			"provider_name": "registry.terraform.io/hashicorp/google",
+			"change":        map[string]any{"actions": []string{"create"}, "before": nil, "after": map[string]any{}}})
+	}
+	raw, _ := json.Marshal(map[string]any{"format_version": "1.2", "terraform_version": "1.9.8", "resource_changes": changes})
+	os.WriteFile(plan, raw, 0o600)
+	planFile := filepath.Join(dir, "tf.plan")
+	os.WriteFile(planFile, []byte("a saved plan"), 0o600)
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRequest([]string{plan, "--broker", l.ts.URL, "--target", "prod", "--plan-file", planFile, "--wait", "2m", "--wait-iam", "0",
+			"-o", filepath.Join(dir, "r.json")}, &out)
+	}()
+	l.decide("deny", done)
+	<-done
+	if !strings.Contains(out.String(), "apply above the project and are left out of the grant: ") || !strings.Contains(out.String(), "billing.budgets.create") ||
+		strings.Contains(out.String(), "left out of the grant: pubsub") {
+		t.Errorf("the run's output:\n%s", out.String())
+	}
+}

@@ -183,11 +183,12 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 	// working for its other targets when the service is given a newer table. It is said, by
 	// upds-broker check and when the service starts, and that target's requests are refused.
 	for extra, want := range map[string]string{
-		"gkehub.fleet.get":                      "extra: gkehub.fleet.get cannot be held by a custom role (Google's table, read " + grant.GCPSupportRead() + "). Every request of target prod is refused for it",
-		"storage.objects.get":                   "",
-		"storage.buckets.fly":                   "extra: storage.buckets.fly is not in Google's list of permissions (read " + grant.GCPSupportRead() + "). If it is no permission, Google refuses every grant of target prod",
-		"orgpolicy.policy.set":                  "", // above the project: left out of a grant anyway
-		"iam.googleapis.com/workforcePools.get": "",
+		"gkehub.fleet.get":    "extra: gkehub.fleet.get cannot be held by a custom role (Google's table, read " + grant.GCPSupportRead() + "). Every request of target prod is refused for it",
+		"storage.objects.get": "",
+		"storage.buckets.fly": "extra: storage.buckets.fly is not in Google's list of permissions (read " + grant.GCPSupportRead() + "). If it is no permission, Google refuses every grant of target prod",
+		// Above the project: no grant of the target will ever hold it, and that is said.
+		"orgpolicy.policy.set":                  "extra: orgpolicy.policy.set applies above the project, at an organization, a folder or a billing account. No grant of target prod holds it",
+		"iam.googleapis.com/workforcePools.get": "extra: iam.googleapis.com/workforcePools.get applies above the project",
 	} {
 		cfg, err := ParseConfig([]byte(strings.ReplaceAll(strings.Replace(testConfig, "    extra: [storage.objects.get]", "    extra: ["+extra+", storage.buckets.get]", 1), "ISSUER", "https://issuer.example")))
 		if err != nil {
@@ -195,7 +196,7 @@ func TestWhatACustomRoleCannotHoldIsSaidAtOnce(t *testing.T) {
 			continue
 		}
 		notes := cfg.Policy.Target("prod").ExtraNotes()
-		if (want == "" && len(notes) != 0) || (want != "" && (len(notes) != 1 || notes[0] != want)) {
+		if (want == "" && len(notes) != 0) || (want != "" && (len(notes) != 1 || !strings.HasPrefix(notes[0], want))) {
 			t.Errorf("the notes on the extra permission %s: %v", extra, notes)
 		}
 	}
