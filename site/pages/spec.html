@@ -40,7 +40,7 @@ it.</p>
   <p>A document that is only half understood must not be acted on. So every document of UPDS is read
   strictly, and the specification says what that means, because readers differ where nobody says. A
   reader refuses a member the format does not have, a member under another spelling, a member that
-  stands twice, and null where a value belongs.</p>
+  stands twice, null where a value belongs, and objects and lists nested deeper than 100 levels.</p>
   <aside class="note"><b>Found while writing it down</b>The reference implementation read an empty
   <code>when:</code> in a manifest as no condition, which turned a conditional call into an
   unconditional one without a word. It refuses that now, with the line number.</aside>
@@ -98,8 +98,8 @@ outcome the rules ask for.</p>
   <dt>Tested by breaking it</dt>
   <dd>{{n "spec_faults"}} deliberate faults were put into the reference implementation, one at a time.
   The cases notice {{n "spec_faults_by_cases"}} of them. The other {{n "spec_faults_by_tests"}} are
-  noticed only by tests of the reference itself: they are about an approval service's rules, or
-  change nothing a case can see.</dd>
+  noticed only by tests of the reference itself: they are about an approval service's rules, about
+  where a provider is installed, or they change nothing a case can see.</dd>
 </dl>
 
 <h2>What no case reaches</h2>

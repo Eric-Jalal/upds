@@ -30,16 +30,16 @@
     "source": "upds permissions examples/gcp-app/plan-create.json, after v1.0.0: five by the tool's own rules, and two that their manifests list as sensitive, which release v1.0.0 did not count"
   },
   "spec_faults": {
-    "value": 89,
-    "source": "upds pull request 30, the fault round of 30 December 2026: each fault was put into the reference implementation alone, the conformance cases were run, and then the reference's own tests"
+    "value": 113,
+    "source": "upds pull request 30, the two fault rounds of 30 December 2026: each fault was put into the reference implementation alone, the conformance cases were run, and then the reference's own tests"
   },
   "spec_faults_by_cases": {
-    "value": 82,
-    "source": "upds pull request 30, the fault round of 30 December 2026: each fault was put into the reference implementation alone, the conformance cases were run, and then the reference's own tests"
+    "value": 92,
+    "source": "upds pull request 30, the two fault rounds of 30 December 2026: each fault was put into the reference implementation alone, the conformance cases were run, and then the reference's own tests"
   },
   "spec_faults_by_tests": {
-    "value": 7,
-    "source": "upds pull request 30, the fault round of 30 December 2026: each fault was put into the reference implementation alone, the conformance cases were run, and then the reference's own tests"
+    "value": 21,
+    "source": "upds pull request 30, the two fault rounds of 30 December 2026: each fault was put into the reference implementation alone, the conformance cases were run, and then the reference's own tests"
   },
   "example_needed_in_owner": {
     "value": 50,
