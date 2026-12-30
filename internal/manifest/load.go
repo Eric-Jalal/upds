@@ -172,8 +172,8 @@ func misfit(n *yaml.Node, t reflect.Type) (*yaml.Node, string) {
 	case n.Kind == yaml.MappingNode && t.Kind() == reflect.Map:
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, value := n.Content[i], n.Content[i+1]
-			if why := notText(key); key.Kind == yaml.ScalarNode && why != "" {
-				return key, "the name " + why
+			if why := notName(key); key.Kind == yaml.ScalarNode && why != "" {
+				return key, why
 			}
 			if at, why := misfit(value, t.Elem()); at != nil {
 				return at, why

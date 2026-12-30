@@ -33,7 +33,7 @@ that is refused aloud.
 | it uses an anchor (`&a`), an alias (`*a`), a merge key (`<<`) or a tag (`!!str`) | write the manifest out in full |
 | a truth value is written `yes`, `on` or in quotes (`destructive: yes`) | write `true` or `false` |
 | a word without quotes is one that readers of YAML do not all read alike: `no`, `on`, `2026-12-30`, `010`, `0x1f`, `1_000`, `1e3`, `1:30` (see below) | put it in quotes if it is a text: `"no"`, `last_reviewed: "2026-12-30"`. Write a number as a whole number in base ten or with digits on both sides of a point: `8`, `31`, `1000`, `0.5` |
-| it begins with a byte order mark or a `%YAML` line, or it is not UTF-8 | save it as UTF-8 with no mark, and remove the line |
+| it begins with a byte order mark or a `%YAML` line, it is not UTF-8, or it holds one of Unicode's own line breaks (U+0085, U+2028, U+2029) | save it as UTF-8 with no mark, remove the line, and end lines with a line feed |
 
 All manifests that come with upds pass. Run the newer `upds validate <dir>` on yours first.
 
@@ -80,8 +80,22 @@ What is derived differently:
   same manifest written in JSON was read rightly. If you have such a condition, what is asked
   for changes with this version.
 
-Nothing changes for a manifest in JSON, and nothing for the manifests that come with upds.
-`upds manifest <type> --format yaml` writes YAML that the reader takes.
+Nothing of this is about a manifest in JSON, and the manifests that come with upds read as
+before. `upds explain <type> --format yaml` writes YAML that the reader takes.
+
+### A text is whole characters
+
+In YAML and in JSON, in a manifest, a bundle, an order, a receipt and a poll:
+
+| A text is refused when | Before |
+|---|---|
+| it holds bytes that are not UTF-8 | in JSON, a replacement character was put there without a word |
+| in JSON, an escape names half a character: `\ud800` with no partner after it | the same |
+| in YAML, it begins with a byte order mark | it was taken |
+| in YAML, it holds U+0085, U+2028 or U+2029 as such | the YAML library ended a line there, also inside a comment |
+
+A provider's bundle whose manifest holds such an escape loaded under v1.0.0 and is refused
+now. Pack it again from manifests that hold whole characters.
 
 ### A provider's bundle is packed again if it has a call with no known permissions
 

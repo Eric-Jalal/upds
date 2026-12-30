@@ -79,6 +79,11 @@ truth values. A reader MUST refuse a text in which:
   merge key brings in, and some do not know it at all. A few lines of aliases can stand for a
   document too large to read. A directive that names an older YAML makes some readers change
   how they read every word after it,
+* one of three line breaks of Unicode's own stands, anywhere: U+0085, U+2028 or U+2029. YAML 1.1
+  ends a line there and YAML 1.2 does not. After a `#` the rest of the line is a comment, so
+  what follows such a character is content to one reader and a comment to the other, and a
+  permission can stand there that only one of them sees. Inside double quotes the character is
+  written as an escape,
 * a word without quotes is one that readers of YAML do not all read alike (see below),
 * a number is too large for 64-bit floating point,
 * bytes stand that are not UTF-8, or in JSON an escape names half a character: a surrogate with
@@ -105,20 +110,20 @@ something else than a text, or may, and that are not in the first three rows:
 | Refused without quotes | Some reader takes it for |
 |---|---|
 | `y`, `Y`, `yes`, `Yes`, `YES`, `n`, `N`, `no`, `No`, `NO`, `on`, `On`, `ON`, `off`, `Off`, `OFF` | a truth value |
-| a word that begins with a digit or a point, after a sign or without one, and holds nothing but digits, the letters `a` to `f`, `x` and `o`, and the marks `_ , . : + -`. So: `010`, `+1`, `0x1f`, `0o17`, `0b101`, `1_000`, `1,000`, `.5`, `1.`, `1e3`, `1.5e3`, `1:30`, `8.12.0`, `10.0.0.1` | a number: in base eight or ten, sixteen, two or sixty, with a point or an exponent that others do not know. By the letter of YAML 1.1, every run of digits and points is one |
+| a word that begins with a digit or a point, after a sign or without one, and holds nothing but digits, the letters `a` to `f`, `x` and `o`, in either case, and the marks `_ , . : + -`. So: `010`, `+1`, `0x1f`, `0o17`, `0b101`, `1_000`, `1,000`, `.5`, `1.`, `1e3`, `1.5e3`, `.e+5`, `1:30`, `8.12.0`, `10.0.0.1` | a number: in base eight or ten, sixteen, two or sixty, with a point or an exponent that others do not know. By the letter of YAML 1.1, a point and any run of digits and points after it is one |
 | `.inf`, `.Inf`, `.INF`, with a sign or without, and `.nan`, `.NaN`, `.NAN` | infinity, and not-a-number |
 | a day, written as four digits, a dash, one or two digits, a dash, one or two digits, alone or with a `T`, a `t` or a blank and anything after it: `2026-12-30`, `2001-12-14T21:59:43Z`, `2026-12-30 1:2:3` | a date, with or without a time |
 | `<<` and `=` | a merge key, and a mark of YAML's own |
 
-The second row is wide on purpose. It asks for quotes around a version such as `8.12.0` and
-an address such as `10.0.0.1`, which most readers take for texts, so that nobody has to know
-which reader takes which run of digits for which number.
+The second row is wide on purpose. It asks for quotes around a version such as `8.12.0`, an
+address such as `10.0.0.1` and a word such as `.deb`, which most readers take for texts, so
+that nobody has to know which reader takes which run of digits for which number.
 
 As patterns, of which the first says what a number is and the other three what is refused:
 
 ```
 number          ^-?(0|[1-9][0-9]*)(\.[0-9]+([eE][-+][0-9]+)?)?$
-refused number  ^([-+]?(\.*[0-9][0-9a-fA-FxXoO_,.:+-]*|\.+)|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$
+refused number  ^([-+]?[0-9.][0-9a-fA-FxXoO_,.:+-]*|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$
 refused word    ^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$
 refused date    ^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt \t].*)?$
 ```

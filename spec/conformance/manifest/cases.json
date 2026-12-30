@@ -719,6 +719,41 @@
    "rule": "M-1",
    "why": "a day with a time is a date to older YAML when its numbers have two digits, and to one library also when they have one",
    "schema": false
+  },
+  {
+   "file": "invalid/line-separator-after-a-comment.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "U+2028 after a comment. Older YAML ends the line there and reads the permission that follows. Newer YAML reads it as part of the comment",
+   "schema": false
+  },
+  {
+   "file": "invalid/next-line-mark.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "U+0085 after a comment. To older YAML a member follows it, to newer YAML the comment goes on",
+   "schema": false
+  },
+  {
+   "file": "invalid/paragraph-separator.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "U+2029 inside a text in quotes. Older YAML makes a blank of it, newer YAML keeps it. As an escape it is the same to both",
+   "schema": false
+  },
+  {
+   "file": "invalid/point-and-exponent.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": ".e+5 is a number by the letter of YAML 1.1, whose pattern asks for no digit before or after the point",
+   "schema": false
+  },
+  {
+   "file": "invalid/name-that-is-null.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a name is a text. ~ is null",
+   "schema": false
   }
  ]
 }

@@ -84,10 +84,10 @@ reads alike:
 
 | Written without quotes | Is |
 |---|---|
-| `null`, `~`, or nothing | null |
+| `null`, `Null`, `NULL`, `~`, or nothing | null |
 | `true`, `false` (also `True`, `TRUE`, `False`, `FALSE`) | a truth value |
 | a whole number in base ten, or a number with digits on both sides of a point: `7`, `-12`, `3.5`, `1.0e+3` | a number |
-| `no`, `yes`, `on`, `off`, `y`, `n`, a day (`2026-12-30`), and whatever begins like a number and is none of the row above: `010`, `0x1f`, `1_000`, `1e3`, `+1`, `.5`, `1:30`, `8.12.0`, `.inf` | refused. In quotes it is a text |
+| `no`, `yes`, `on`, `off`, `y`, `n`, a day (`2026-12-30`), and whatever begins with a digit or a point and is none of the row above: `010`, `0x1f`, `1_000`, `1e3`, `+1`, `.5`, `1:30`, `8.12.0`, `.inf` | refused. In quotes it is a text |
 | anything else | a text |
 
 Whatever stands in quotes is a text. When in doubt, use quotes. The whole rule, with the

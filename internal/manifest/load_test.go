@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseJSONLForDecodesOnlyWantedLines(t *testing.T) {
@@ -400,6 +401,8 @@ func TestTheWalkFollowsTheType(t *testing.T) {
 		"a number for a tool's name":               {plainManifest + "aliases: {1: [example_thing]}\n", "the name 1 is a number"},
 		"a truth value for a tool's name":          {plainManifest + "aliases: {true: [example_thing]}\n", "the name true is a truth value"},
 		"a number for an action's name":            {strings.Replace(plainManifest, "  read:\n", "  7:\n", 1), "the name 7 is a number"},
+		"a tool with no name":                      {plainManifest + "aliases: {~: [example_thing]}\n", "a name is written as ~ or null, or left empty. A name is a text"},
+		"a name that is null inside a value":       {conditional("{attr: a, op: eq, value: {null: 1}}"), "a name is written as ~ or null, or left empty. A name is a text"},
 	} {
 		if tc.text == plainManifest {
 			t.Fatalf("%s: the manifest did not change", name)
@@ -502,11 +505,9 @@ func TestWhatStandsBeforeAManifest(t *testing.T) {
 		"a directive after a comment":  {"# a manifest\n\n%TAG !e! tag:example.com,2000:\n---\n" + plainManifest, "a directive stands before the manifest"},
 		"a byte that is no UTF-8":      {strings.Replace(plainManifest, "example/example", "example/\xff", 1), "not UTF-8"},
 		"a directive with a line feed": {"%YAML 1.2\r\n---\r\n" + plainManifest, "(%YAML 1.2)"},
-		// A line ends where the YAML library ends one: at a carriage return alone, and at the
-		// line breaks of Unicode. A comment that ends so hides no directive after it.
+		// A line ends at a carriage return alone too. A comment that ends so hides no
+		// directive after it.
 		"after a comment that ends in a carriage return":  {"# c\r%YAML 1.1\r---\r" + strings.ReplaceAll(plainManifest, "\n", "\r"), "(%YAML 1.1)"},
-		"after a comment that ends in a next-line mark":   {"# c\u0085%YAML 1.1\n---\n" + plainManifest, "(%YAML 1.1)"},
-		"after a comment that ends in a line separator":   {"# c\u2028%TAG ! tag:yaml.org,2002:\n---\n" + plainManifest, "a directive stands before the manifest"},
 		"a directive that ends in a carriage return only": {"%YAML 1.1\r---\n" + plainManifest, "(%YAML 1.1)."},
 	} {
 		if _, err := ParseYAML([]byte(tc.text), name); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -524,6 +525,63 @@ func TestWhatStandsBeforeAManifest(t *testing.T) {
 	}
 }
 
+// Older YAML, and the YAML library, end a line at three characters of Unicode's own. Newer YAML
+// does not. After a # the rest of the line is a comment, so what follows such a character is
+// content to one reader and comment to the other: a permission can stand there that only one of
+// them sees. The characters are refused wherever they stand.
+func TestALineBreakOfUnicodesOwnIsRefused(t *testing.T) {
+	for name, mark := range map[string]string{"the next-line mark": "\u0085", "the line separator": "\u2028", "the paragraph separator": "\u2029"} {
+		for where, text := range map[string]string{
+			"after a comment, before a permission": strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions:\n          - demo.things.get # x"+mark+"          - demo.things.setIamPolicy\n", 1),
+			"after a comment, before a member":     strings.Replace(plainManifest, "platform: gcp\n", "platform: gcp # x"+mark+"gaps: [a]\n", 1),
+			"inside a text without quotes":         strings.Replace(plainManifest, "call: demo.things.get", "call: demo.things.get\n        purpose: a"+mark+"b", 1),
+			"inside a text in quotes":              strings.Replace(plainManifest, "call: demo.things.get", "call: demo.things.get\n        purpose: \"a"+mark+"b\"", 1),
+			"before a directive":                   "# c" + mark + "%YAML 1.1\n---\n" + plainManifest,
+			"at the very end":                      plainManifest + mark,
+		} {
+			if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), "a line break of Unicode's own") {
+				t.Errorf("%s %s: %v", name, where, err)
+			}
+		}
+	}
+	// The line the refusal names is the line of the file.
+	_, err := ParseYAML([]byte(plainManifest+"gaps: [a] # x\u2028\n"), "line")
+	if want := strings.Count(plainManifest, "\n") + 1; err == nil || !strings.Contains(err.Error(), "line "+strconv.Itoa(want)+":") || !strings.Contains(err.Error(), "U+2028") {
+		t.Errorf("the line of the character: %v, want line %d", err, want)
+	}
+	// Written as an escape inside double quotes it is a character of a text like any other.
+	m, err := ParseYAML([]byte(strings.Replace(plainManifest, "call: demo.things.get", "call: demo.things.get\n        purpose: \"a\\u2028b\\Nc\"", 1)), "escapes")
+	if err != nil || m.Operations("read")[0].Purpose != "a\u2028b\u0085c" {
+		t.Errorf("the characters written as escapes: %v", err)
+	}
+}
+
+// A manifest written on one long line has as many values on that line as it has items. Finding
+// where each begins must not start from the line's beginning each time: that takes the square
+// of the line's length, and a file of a few hundred kilobytes would hold a reader for minutes.
+func TestAManifestOnOneLongLineIsReadInTimeThatGrowsWithItsLength(t *testing.T) {
+	for name, item := range map[string]string{"of ASCII": "a", "with other characters": "\u00e9"} {
+		text := plainManifest + "gaps: [" + strings.Repeat(item+", ", 150000) + item + "]\n"
+		began := time.Now()
+		m, err := ParseYAML([]byte(text), name)
+		if err != nil || len(m.Gaps) != 150001 {
+			t.Fatalf("a long line %s: %v", name, err)
+		}
+		// Far more than it takes: about a tenth of a second. Counting from the line's beginning
+		// for each item took more than a minute.
+		if took := time.Since(began); took > 20*time.Second {
+			t.Errorf("a line of %d bytes %s took %s", len(text), name, took)
+		}
+	}
+	// And the place that is found is the right one, on a line with characters of several bytes.
+	if _, err := ParseYAML([]byte(plainManifest+"gaps: [\u00e9\u00e9, \u4e2d\u6587, ! tagged]\n"), "a tag after characters of several bytes"); err == nil || !strings.Contains(err.Error(), "a tag stands here") {
+		t.Errorf("a tag that is one mark, after characters of several bytes: %v", err)
+	}
+	if _, err := ParseYAML([]byte(plainManifest+"gaps: [\u00e9\u00e9, \u4e2d\u6587, \"! no tag\"]\n"), "a text in quotes after characters of several bytes"); err != nil {
+		t.Errorf("a text in quotes that begins with the mark: %v", err)
+	}
+}
+
 // What a word without quotes is. The core schema of YAML 1.2 decides it, and a word that some
 // reader of YAML takes for something else is disputed: it is refused without quotes.
 func TestWhatAWordWithoutQuotesIs(t *testing.T) {
@@ -535,6 +593,7 @@ func TestWhatAWordWithoutQuotesIs(t *testing.T) {
 			// what looks like a number and is none that every reader knows
 			"010", "-010", "00", "08", "+1", "+0", "0o17", "0o18", "0x1f", "0x1F", "0X1F", "-0x1f", "0b101", "0b12", "-0b1", "1_000", "1,000", "1_0.5", "1:30", "-1:30", "12:30:45", "1:30.5", "12:60", "1:2a",
 			".5", "-.5", "+.5", "..5", "1.", "-1.", "1.e3", "1.5e3", "1e3", "1E3", "1e+3", "1e-3", "-1e3", "1e", ".", "+.", "..", "...", ".inf", "-.inf", "+.INF", ".Inf", ".nan", ".NaN", ".NAN",
+			".e3", ".e+5", "-.E-1", ".foo", ".deb",
 			"8.12.0", "1.2.3", "10.0.0.1", "1-2", "2026-12", "12-30-2026", "4x4", "3f", "0xdeadbeef", "2026-12-30x",
 			// what older YAML takes for truth values
 			"y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF",
@@ -545,7 +604,7 @@ func TestWhatAWordWithoutQuotesIs(t *testing.T) {
 			"<<", "=",
 		},
 		wordText: {
-			"tRUE", "nULL", "yEs", "oN", "nope", "yesterday", "online", "none", "None", "nil", "NaN", "nan", "inf", "Infinity", ".infinity", ".nano", ".e3", ".foo", ".env",
+			"tRUE", "nULL", "yEs", "oN", "nope", "yesterday", "online", "none", "None", "nil", "NaN", "nan", "inf", "Infinity", ".infinity", ".nano", ".env", ".git", ".x-y",
 			"v1", "v8.12.0", "1.2.3-beta", "0xfg", "e3", "--1", "-", "+", "-x", "1 000", "１２", "a:b", "s3:CreateBucket", "1080p", "2xlarge", "eu-west-1a", "feed", "x86",
 			">= 6.0.0", "~>", "<", "==", "a=b", "<<<",
 		},

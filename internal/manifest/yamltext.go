@@ -36,6 +36,14 @@ func plainText(data []byte) error {
 	if !utf8.Valid(data) {
 		return errors.New("the text is not UTF-8")
 	}
+	// YAML 1.1 ends a line at these three characters, and the YAML library does. YAML 1.2 does
+	// not. After a # the rest of the line is a comment: where the line ends for one reader
+	// only, what follows is content to that reader and comment to the other.
+	for _, r := range "\u0085\u2028\u2029" {
+		if i := bytes.IndexRune(data, r); i >= 0 {
+			return fmt.Errorf("line %d: the text holds a line break of Unicode's own (U+%04X). Older YAML ends a line there and newer YAML does not, so what is a comment to one reader is content to another. Inside double quotes, write it as an escape", 1+bytes.Count(data[:i], []byte("\n")), r)
+		}
+	}
 	// A directive stands before the document, at the beginning of a line. Only blank lines and
 	// comments can come before it. A line ends where the YAML library ends one, which is not
 	// at a line feed alone.
@@ -45,7 +53,7 @@ func plainText(data []byte) error {
 		if i+1 < len(starts) {
 			end = starts[i+1]
 		}
-		line := bytes.TrimRight(data[start:end], "\r\n\u0085\u2028\u2029")
+		line := bytes.TrimRight(data[start:end], "\r\n")
 		switch rest := bytes.TrimLeft(line, " \t"); {
 		case len(rest) == 0 || rest[0] == '#':
 			continue
@@ -61,7 +69,7 @@ func plainText(data []byte) error {
 // alias, a tag, a merge key, or a name that is a list or a mapping. A manifest is written out in
 // full. It returns where that is and what to say, or nothing.
 func beyondJSON(data []byte, doc *yaml.Node) (*yaml.Node, string) {
-	lines := lineStarts(data)
+	text := placesOf(data)
 	var walk func(n *yaml.Node) (*yaml.Node, string)
 	walk = func(n *yaml.Node) (*yaml.Node, string) {
 		switch {
@@ -69,7 +77,7 @@ func beyondJSON(data []byte, doc *yaml.Node) (*yaml.Node, string) {
 			return n, "an alias stands here (*" + n.Value + "). A manifest is written out in full: it has no anchors and no aliases"
 		case n.Anchor != "":
 			return n, "an anchor stands here (&" + n.Anchor + "). A manifest is written out in full: it has no anchors and no aliases"
-		case n.Kind != yaml.DocumentNode && (n.Style&yaml.TaggedStyle != 0 || firstByte(data, lines, n) == '!'):
+		case n.Kind != yaml.DocumentNode && (n.Style&yaml.TaggedStyle != 0 || text.first(n) == '!'):
 			return n, "a tag stands here. A manifest has no tags: what a value is follows from how it is written"
 		}
 		if n.Kind == yaml.MappingNode {
@@ -92,43 +100,80 @@ func beyondJSON(data []byte, doc *yaml.Node) (*yaml.Node, string) {
 	return walk(doc)
 }
 
-// lineStarts returns where each line of a text begins, counted as the YAML library counts
-// lines: a line ends with a line feed, a carriage return, both together, or one of the three
-// line breaks of Unicode.
+// lineStarts returns where each line of a text begins: a line ends with a line feed, a
+// carriage return, or both together. The three line breaks of Unicode's own that the YAML
+// library also knows are refused before any line is counted.
 func lineStarts(data []byte) []int {
 	starts := []int{0}
-	for i := 0; i < len(data); {
-		r, size := utf8.DecodeRune(data[i:])
-		i += size
-		switch r {
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
 		case '\r':
-			if i < len(data) && data[i] == '\n' {
+			if i+1 < len(data) && data[i+1] == '\n' {
 				i++
 			}
-			starts = append(starts, i)
-		case '\n', '\u0085', ' ', ' ':
-			starts = append(starts, i)
+			starts = append(starts, i+1)
+		case '\n':
+			starts = append(starts, i+1)
 		}
 	}
 	return starts
 }
 
-// firstByte returns the byte a node begins with in the text, or 0 where the node has no place of
-// its own. The library gives a node's line and its column in characters. A tag that is written
-// as a single ! leaves no other trace in what the library hands over.
-func firstByte(data []byte, lines []int, n *yaml.Node) byte {
-	if n.Line < 1 || n.Line > len(lines) || n.Column < 1 {
+// places finds the byte a node begins with in the text. The library gives a node's line and its
+// column in characters. A tag that is written as a single ! leaves no other trace in what the
+// library hands over, so the text itself is looked at.
+//
+// Each line is looked through once, however many nodes stand on it: a manifest written on one
+// long line has as many nodes as it has items, and counting from the line's beginning for each
+// would take the square of its length.
+type places struct {
+	data   []byte
+	starts []int
+	// For a line that holds more than ASCII: where each of its characters begins. A line of
+	// ASCII alone has an entry that is nil, and its columns are its bytes.
+	characters map[int][]int32
+}
+
+func placesOf(data []byte) *places {
+	return &places{data: data, starts: lineStarts(data), characters: map[int][]int32{}}
+}
+
+// first returns the byte the node begins with, or 0 where the node has no place of its own.
+func (p *places) first(n *yaml.Node) byte {
+	if n.Line < 1 || n.Line > len(p.starts) || n.Column < 1 {
 		return 0
 	}
-	at := lines[n.Line-1]
-	for column := 1; column < n.Column && at < len(data); column++ {
-		_, size := utf8.DecodeRune(data[at:])
-		at += size
+	end := len(p.data)
+	if n.Line < len(p.starts) {
+		end = p.starts[n.Line]
 	}
-	if at >= len(data) {
+	line := p.data[p.starts[n.Line-1]:end]
+	begins, seen := p.characters[n.Line]
+	if !seen {
+		for i := 0; i < len(line); i++ {
+			if line[i] >= utf8.RuneSelf {
+				begins = make([]int32, 0, len(line))
+				for at := 0; at < len(line); {
+					begins = append(begins, int32(at))
+					_, size := utf8.DecodeRune(line[at:])
+					at += size
+				}
+				break
+			}
+		}
+		p.characters[n.Line] = begins
+	}
+	at := n.Column - 1
+	if begins != nil {
+		if at >= len(begins) {
+			return 0
+		}
+		at = int(begins[at])
+	}
+	if at >= len(line) {
 		return 0
 	}
-	return data[at]
+	return line[at]
 }
 
 // plain reports whether a scalar is written without quotes and not as a block of text.
@@ -160,11 +205,11 @@ var (
 	// eight (0o17) and sixteen, numbers with a point or an exponent, infinity and not-a-number.
 	// YAML 1.1 also has a sign, base two, base eight with a leading zero, base sixty (1:30),
 	// underscores between digits, and by the letter of its pattern any run of digits and
-	// points (8.12.0). One library takes commas between digits as well. So the net is wide and
-	// simple: a word that begins with a digit or a point, after a sign or without one, and
-	// holds nothing but digits, the letters of base sixteen, x and o, and the marks of
-	// numbers. A word of points alone is in it too.
-	someNumber = regexp.MustCompile(`^([-+]?(\.*[0-9][0-9a-fA-FxXoO_,.:+-]*|\.+)|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$`)
+	// points after a point (8.12.0), also with nothing but an exponent after it (.e+5). One
+	// library takes commas between digits as well. So the net is wide and simple: a word that
+	// begins with a digit or a point, after a sign or without one, and holds nothing but
+	// digits, the letters of base sixteen, x and o, and the marks of numbers.
+	someNumber = regexp.MustCompile(`^([-+]?[0-9.][0-9a-fA-FxXoO_,.:+-]*|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$`)
 	// The words YAML 1.1 takes for truth values, beside true and false.
 	olderTruth = regexp.MustCompile(`^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$`)
 	// A day, alone or with a time after it. YAML 1.1 wants two digits for minutes and seconds,
@@ -233,6 +278,17 @@ func notText(n *yaml.Node) string {
 	return ""
 }
 
+// notName says why a scalar is no name, or nothing where it is one. A name is a text.
+func notName(n *yaml.Node) string {
+	if w, _ := wordOf(n.Value); plain(n) && w == wordNull {
+		return "a name is written as ~ or null, or left empty. A name is a text"
+	}
+	if why := notText(n); why != "" {
+		return "the name " + why
+	}
+	return ""
+}
+
 // disputed is the refusal of a word that readers of YAML do not all read alike.
 func disputed(s, as string) string {
 	return s + " without quotes is not read alike by all readers of YAML: some take it for " + as + ". Write it in quotes if it is a text"
@@ -281,8 +337,8 @@ func dataOf(n *yaml.Node) (any, error) {
 			if key.Kind != yaml.ScalarNode {
 				return nil, fault("a name here is a list or a mapping. A name is one text")
 			}
-			if why := notText(key); why != "" {
-				return nil, fmt.Errorf("line %d: the name %s", key.Line, why)
+			if why := notName(key); why != "" {
+				return nil, fmt.Errorf("line %d: %s", key.Line, why)
 			}
 			if _, twice := out[key.Value]; twice {
 				return nil, fmt.Errorf("line %d: the name %s stands twice in one mapping", key.Line, key.Value)
