@@ -32,7 +32,7 @@ part alone.</p>
 </table>
 </div>
 <p>A provider that ships its own manifests is a producer. It needs no code of this project: the bundle
-inside a provider binary is four fields of bytes, one table in document 1, and any language can write
+inside a provider binary is a few fields of bytes, one table in document 1, and any language can write
 it.</p>
 
 <h2>Read strictly, because it is about permissions</h2>
@@ -40,8 +40,8 @@ it.</p>
   <p>A document that is only half understood must not be acted on. So every document of UPDS is read
   strictly, and the specification says what that means, because readers differ where nobody says. A
   reader refuses a member the format does not have, a member under another spelling, a member that
-  stands twice, null where a value belongs, objects and lists nested deeper than 100 levels, and a
-  text that is not whole characters.</p>
+  stands twice, null where a value belongs, objects and lists nested deeper than
+  {{n "spec_max_depth"}} levels, and a text that is not whole characters.</p>
   <aside class="note"><b>Found while writing it down</b>The reference implementation read an empty
   <code>when:</code> in a manifest as no condition, which turned a conditional call into an
   unconditional one without a word. It refuses that now, with the line number.</aside>
@@ -89,8 +89,8 @@ library then still reads a valid manifest as every other reader does. The librar
   rest of the line is a comment. So a permission that is written after such a character is read by
   one reader, and is the end of a comment to another.</p>
   <aside class="note"><b>Found in review</b>The reference implementation read two permissions from
-  such a line. A manifest that holds one of the three characters is refused now, and three cases
-  hold every implementation to that.</aside>
+  such a line. A manifest that holds one of these characters is refused now, and a case for each
+  holds every implementation to that.</aside>
 </div>
 
 <h2>The digest people approve is a plain text</h2>

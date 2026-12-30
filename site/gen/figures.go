@@ -99,6 +99,9 @@ func newFigures(repo, dataDir string) (f *figures, err error) {
 		return nil, fmt.Errorf("the specification: %w", err)
 	}
 	f.spec.facts(f.facts)
+	if err := faultsAddUp(f.facts); err != nil {
+		return nil, err
+	}
 	if f.checkup, err = loadCheckup(repo); err != nil {
 		return nil, err
 	}

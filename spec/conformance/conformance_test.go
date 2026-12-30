@@ -1107,4 +1107,41 @@ func TestRulesAndVectors(t *testing.T) {
 			t.Errorf("%s has no vector, and the guide to the vectors does not say so", rule)
 		}
 	}
+	// The guide's table of rules without a vector is that list and nothing else: the site
+	// counts the table's rows and prints the count.
+	_, table, found := strings.Cut(string(guide), "## Rules no vector reaches")
+	table, _, _ = strings.Cut(table, "\n## ")
+	if !found {
+		t.Fatal("the guide to the vectors has no section on the rules no vector reaches")
+	}
+	listed := map[string]bool{}
+	for _, line := range strings.Split(table, "\n") {
+		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| Rule") {
+			continue
+		}
+		cell, _, _ := strings.Cut(strings.TrimPrefix(line, "| "), " |")
+		for _, m := range regexp.MustCompile(`\b([MRO])-(\d+)(?: to [MRO]-(\d+))?`).FindAllStringSubmatch(cell, -1) {
+			var from, to int
+			fmt.Sscan(m[2], &from)
+			to = from
+			if m[3] != "" {
+				fmt.Sscan(m[3], &to)
+			}
+			for n := from; n <= to; n++ {
+				rule := fmt.Sprintf("%s-%d", m[1], n)
+				if listed[rule] {
+					t.Errorf("the guide's table lists %s twice", rule)
+				}
+				listed[rule] = true
+				if _, excused := withoutVectors[rule]; !excused {
+					t.Errorf("the guide's table lists %s as a rule without a vector, and it has one or has no reason here", rule)
+				}
+			}
+		}
+	}
+	for rule := range withoutVectors {
+		if !listed[rule] {
+			t.Errorf("%s has no vector, and the guide's table does not list it", rule)
+		}
+	}
 }

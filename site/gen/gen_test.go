@@ -267,7 +267,7 @@ func TestTheSpecificationPageCountsTheRepository(t *testing.T) {
 	}
 	for _, want := range []string{
 		s.Request.Digest, "upds-request/v1", "PERMISSION MANIFEST", "GRANT ORDER", "THREE READERS",
-		fmt.Sprintf("in %d numbered rules", rules), fmt.Sprintf("<dd>%d</dd>", cases),
+		fmt.Sprintf("in %s numbered rules", number(float64(rules))), fmt.Sprintf("<dd>%s</dd>", number(float64(cases))),
 		fmt.Sprintf("rules M-1 to M-%d", s.Rules["M"]), fmt.Sprintf("rules O-1 to O-%d", s.Rules["O"]),
 	} {
 		if !strings.Contains(string(page), want) {
@@ -277,5 +277,36 @@ func TestTheSpecificationPageCountsTheRepository(t *testing.T) {
 	front, _ := os.ReadFile(filepath.Join(out, "index.html"))
 	if !strings.Contains(string(front), `href="/spec"`) {
 		t.Error("the front page does not lead to the specification")
+	}
+}
+
+// What the Specification page prints is checked where the site is built: rules that are not
+// numbered in a row, a rule defined twice, and fault numbers that do not add up end the build.
+func TestTheSpecificationPageIsCheckedWhenTheSiteIsBuilt(t *testing.T) {
+	docs := func(manifest string) string {
+		repo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(repo, "spec"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range map[string]string{"1-permission-manifest.md": manifest, "2-permission-request.md": "**R-1.** a rule\n", "3-grant-order.md": "**O-1.** a rule\n"} {
+			if err := os.WriteFile(filepath.Join(repo, "spec", name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return repo
+	}
+	if _, err := loadSpec(docs("**M-1.** one\n**M-3.** three\n")); err == nil || !strings.Contains(err.Error(), "M-2 is missing") {
+		t.Errorf("rules M-1 and M-3 with no M-2: %v", err)
+	}
+	if _, err := loadSpec(docs("**M-1.** one\n**M-2.** two\n**M-1.** one again\n")); err == nil || !strings.Contains(err.Error(), "M-1 is defined twice") {
+		t.Errorf("the rule M-1 twice: %v", err)
+	}
+	facts := map[string]fact{"spec_faults": {Value: 10}, "spec_faults_by_cases": {Value: 6}, "spec_faults_by_tests": {Value: 3}, "spec_faults_unseen": {Value: 1}}
+	if err := faultsAddUp(facts); err != nil {
+		t.Errorf("ten faults that are six, three and one: %v", err)
+	}
+	facts["spec_faults_by_cases"] = fact{Value: 7}
+	if err := faultsAddUp(facts); err == nil {
+		t.Error("ten faults that are seven, three and one were taken")
 	}
 }

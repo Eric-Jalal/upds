@@ -1,13 +1,18 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/Eric-Jalal/upds/internal/strict"
 )
 
 // spec is the specification and its conformance vectors, counted as they stand in the
@@ -24,12 +29,13 @@ type spec struct {
 }
 
 var (
-	specRule  = regexp.MustCompile(`\*\*([MRO])-\d+\.\*\*`)
+	specRule  = regexp.MustCompile(`\*\*([MRO])-(\d+)\.\*\*`)
 	specRange = regexp.MustCompile(`\b([MRO])-(\d+)(?: to [MRO]-(\d+))?`)
 )
 
 func loadSpec(repo string) (*spec, error) {
 	s := &spec{Rules: map[string]int{}, Cases: map[string]int{}}
+	numbered := map[string]map[int]bool{} // by letter: the numbers of the rules that are defined
 	dir := filepath.Join(repo, "spec")
 	for _, doc := range []string{"1-permission-manifest.md", "2-permission-request.md", "3-grant-order.md"} {
 		b, err := os.ReadFile(filepath.Join(dir, doc))
@@ -37,8 +43,25 @@ func loadSpec(repo string) (*spec, error) {
 			return nil, err
 		}
 		for _, m := range specRule.FindAllStringSubmatch(string(b), -1) {
-			s.Rules[m[1]]++
+			n, _ := strconv.Atoi(m[2])
+			if numbered[m[1]] == nil {
+				numbered[m[1]] = map[int]bool{}
+			}
+			if numbered[m[1]][n] {
+				return nil, fmt.Errorf("the rule %s-%d is defined twice", m[1], n)
+			}
+			numbered[m[1]][n] = true
 		}
+	}
+	// A document's rules are numbered from 1 with no number left out. The page says "rules M-1
+	// to M-21", and that has to be what a reader finds.
+	for letter, numbers := range numbered {
+		for n := 1; n <= len(numbers); n++ {
+			if !numbers[n] {
+				return nil, fmt.Errorf("the rules %s-1 to %s-%d: %s-%d is missing, so the rules are not numbered in a row", letter, letter, len(numbers), letter, n)
+			}
+		}
+		s.Rules[letter] = len(numbers)
 	}
 	count := func(set, file, list string) error {
 		var doc map[string]json.RawMessage
@@ -99,19 +122,35 @@ func loadSpec(repo string) (*spec, error) {
 	if !found {
 		return nil, fmt.Errorf("the guide to the vectors has no list of rules without one")
 	}
+	// The table of that section and no later one. Each rule is counted once, and each is a
+	// rule that a document defines.
+	table, _, _ = strings.Cut(table, "\n## ")
+	without := map[string]bool{}
 	for _, line := range strings.Split(table, "\n") {
 		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| Rule") {
 			continue
 		}
 		cell, _, _ := strings.Cut(strings.TrimPrefix(line, "| "), " |")
 		for _, m := range specRange.FindAllStringSubmatch(cell, -1) {
-			var from, to int
-			fmt.Sscan(m[2], &from)
-			if to = from; m[3] != "" {
-				fmt.Sscan(m[3], &to)
+			from, _ := strconv.Atoi(m[2])
+			to := from
+			if m[3] != "" {
+				to, _ = strconv.Atoi(m[3])
 			}
-			s.NoVector += to - from + 1
+			for n := from; n <= to; n++ {
+				rule := fmt.Sprintf("%s-%d", m[1], n)
+				if !numbered[m[1]][n] {
+					return nil, fmt.Errorf("the guide to the vectors lists %s as a rule without a vector, and no document defines it", rule)
+				}
+				if without[rule] {
+					return nil, fmt.Errorf("the guide to the vectors lists %s twice as a rule without a vector", rule)
+				}
+				without[rule] = true
+			}
 		}
+	}
+	if s.NoVector = len(without); s.NoVector == 0 {
+		return nil, fmt.Errorf("the guide to the vectors lists no rule without a vector")
 	}
 
 	// One request with its digest text: the first of the vectors.
@@ -129,6 +168,11 @@ func loadSpec(repo string) (*spec, error) {
 		return nil, fmt.Errorf("no request vectors")
 	}
 	first := requests.Requests[0]
+	// The page prints the text and says that the digest is its SHA-256. That is checked here,
+	// where the site is built, and not only where it is tested.
+	if sum := sha256.Sum256([]byte(first.Text)); hex.EncodeToString(sum[:]) != first.Digest || !strings.HasPrefix(first.Text, "upds-request/v1\n") {
+		return nil, fmt.Errorf("the request vector %q: its digest is not the SHA-256 of its text", first.Name)
+	}
 	s.Request.Name, s.Request.Text, s.Request.Digest = first.Name, first.Text, first.Digest
 	return s, nil
 }
@@ -153,6 +197,18 @@ func (s *spec) facts(into map[string]fact) {
 	set("spec_cases", total, cases)
 	set("spec_cases_text_only", s.TextOnly, cases)
 	set("spec_rules_no_vector", s.NoVector, "spec/conformance/README.md: the table of rules no vector reaches, counted when the site is built")
+	set("spec_max_depth", strict.MaxDepth, "internal/strict: how deep a reader of the reference follows objects and lists, which is the limit the three documents name")
+}
+
+// faultsAddUp holds the four numbers of the fault rounds to each other. They are typed in, as a
+// run of every round takes the better part of an hour, and the page states them as a sum.
+func faultsAddUp(facts map[string]fact) error {
+	v := func(key string) float64 { return facts[key].Value }
+	if v("spec_faults") != v("spec_faults_by_cases")+v("spec_faults_by_tests")+v("spec_faults_unseen") {
+		return fmt.Errorf("the fault rounds: %v faults are not %v noticed by the cases, %v by the reference's own tests and %v by none",
+			v("spec_faults"), v("spec_faults_by_cases"), v("spec_faults_by_tests"), v("spec_faults_unseen"))
+	}
+	return nil
 }
 
 // The three documents between the four parties. Each document is a bar from its writer to its
