@@ -1,0 +1,34 @@
+{
+ "about": "What a condition compares with. A permission that ends in .yes belongs in the request, one that ends in .no does not. In quotes, the words no and on, a date, a number with underscores and a number in base two are texts (w01, w02, w07 to w09), and the truth value false does not equal the word no (w03). A number is one number however it is written, 1.0e+3 and 1000.0 as 1000, and it never equals a text (w10 to w17). A number inside a list or a mapping is a number like any other, so a list from a manifest equals the same list from a plan (w18 to w21). The words for null are null without quotes and texts within them (w22, w23). Numbers are compared as 64-bit floating point numbers, so two whole numbers past the 53rd power of two that differ by one are the same number (w24). What stands under all, any and not is read the same way (w25 to w27). A reader that takes what its YAML library hands it, a whole number of one kind inside a list and of another from the plan, derives other permissions from this manifest.",
+ "rules": [
+  "M-1",
+  "M-13"
+ ],
+ "permissions": {
+  "gcp": [
+   "demo.w01.yes",
+   "demo.w02.yes",
+   "demo.w04.yes",
+   "demo.w06.yes",
+   "demo.w07.yes",
+   "demo.w08.yes",
+   "demo.w09.yes",
+   "demo.w10.yes",
+   "demo.w11.yes",
+   "demo.w14.yes",
+   "demo.w15.yes",
+   "demo.w16.yes",
+   "demo.w18.yes",
+   "demo.w20.yes",
+   "demo.w21.yes",
+   "demo.w22.yes",
+   "demo.w24.yes",
+   "demo.w25.yes",
+   "demo.w27.yes"
+  ]
+ },
+ "undecided": {},
+ "without_manifest": [],
+ "with_gaps": [],
+ "destroyed": []
+}

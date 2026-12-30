@@ -1,5 +1,5 @@
 {
- "about": "Permission manifests a reader has to take, and manifests it has to refuse, each for one rule of document 1. The JSON Schema (schema/upds-1.1.schema.json) gives the same verdict on every one of them, but for the cases marked \"schema\": false. Those are about the text and not about the value: a member that stands twice, and a second document.",
+ "about": "Permission manifests a reader has to take, and manifests it has to refuse, each for one rule of document 1. The JSON Schema (schema/upds-1.1.schema.json) gives the same verdict on every one of them, when the manifest is read as document 1 says, but for the cases marked \"schema\": false. Those are about the text and not about the value: a member that stands twice, a second document, what YAML has and JSON has not, and a text that is not whole characters.",
  "cases": [
   {
    "file": "valid/every-member.yaml",
@@ -44,6 +44,26 @@
   {
    "file": "valid/version-1.0.yaml",
    "valid": true
+  },
+  {
+   "file": "valid/marks-of-one-document.yaml",
+   "valid": true,
+   "why": "a line of --- before the manifest and a line of ... after it are the marks of the one document, and a comment is no part of it"
+  },
+  {
+   "file": "valid/escapes.json",
+   "valid": true,
+   "why": "a pair of escapes that names one character is whole, in capitals too, and a backslash that is itself escaped begins no escape"
+  },
+  {
+   "file": "valid/numbers-and-truth-values.yaml",
+   "valid": true,
+   "why": "a truth value is true or false in one of three spellings. A number is a whole number in base ten, or has digits on both sides of a point and a sign in its exponent. In quotes, 010, 0x1f and .inf are texts"
+  },
+  {
+   "file": "valid/words-in-quotes.yaml",
+   "valid": true,
+   "why": "in quotes, every word is a text with exactly its letters: no, on, 2026-12-30, 1_000, 0b101, 010, 1e3. Without quotes, v8.12.0, v1, nope and s3:CreateBucket are texts to every reader of YAML"
   },
   {
    "file": "invalid/unknown-member.yaml",
@@ -393,6 +413,312 @@
    "valid": false,
    "rule": "M-1",
    "why": "when is null. Read as absent, it would make the call unconditional"
+  },
+  {
+   "file": "invalid/anchor-and-alias.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "an anchor and an alias. A manifest is written out in full",
+   "schema": false
+  },
+  {
+   "file": "invalid/merge-key.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a merge key. Readers differ on what it brings in, and some read << as a name",
+   "schema": false
+  },
+  {
+   "file": "invalid/tag.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a tag. What a value is follows from how it is written, and from nothing beside it",
+   "schema": false
+  },
+  {
+   "file": "invalid/tag-of-its-own.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a tag of the author's own. One reader passes it over and another refuses it",
+   "schema": false
+  },
+  {
+   "file": "invalid/tag-that-is-one-mark.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a tag that is ! alone. It tells a reader of YAML to take what follows for a text whatever it looks like, and not every reader does",
+   "schema": false
+  },
+  {
+   "file": "invalid/directive.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a directive. A manifest has none, also not one that names the right version",
+   "schema": false
+  },
+  {
+   "file": "invalid/byte-order-mark.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "the text begins with a byte order mark",
+   "schema": false
+  },
+  {
+   "file": "invalid/text-that-is-not-utf-8.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a byte that is no UTF-8: the letter e with an accent as Latin-1 writes it",
+   "schema": false
+  },
+  {
+   "file": "invalid/half-a-character.json",
+   "valid": false,
+   "rule": "M-1",
+   "why": "an escape that names half a character: \\ud83d with no partner. One reader puts a replacement character there and another keeps the half",
+   "schema": false
+  },
+  {
+   "file": "invalid/name-that-is-a-number.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a name is a text. 1 without quotes is a number",
+   "schema": false
+  },
+  {
+   "file": "invalid/name-that-is-a-list.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a name is one text, not a list",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-with-a-leading-zero.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "010 is eight to one reader of YAML and ten to another. A number is written as JSON writes it",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-in-base-sixteen.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "0x1f is a number in a form JSON does not have",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-that-is-no-amount.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": ".inf is no amount, and JSON cannot write it",
+   "schema": false
+  },
+  {
+   "file": "invalid/truth-value-in-quotes.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "in quotes, true is a text. cross_service takes true or false"
+  },
+  {
+   "file": "invalid/anchor.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "an anchor, also when nothing refers to it",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-with-a-plus-sign.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "+1 is a number in a form JSON does not have",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-in-base-eight.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "0o17 is fifteen to YAML 1.2 and a text to older YAML",
+   "schema": false
+  },
+  {
+   "file": "invalid/not-a-number.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": ".nan equals nothing, not even itself, and JSON cannot write it",
+   "schema": false
+  },
+  {
+   "file": "invalid/name-that-is-a-number-in-a-value.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a name is a text, also inside what a condition compares with",
+   "schema": false
+  },
+  {
+   "file": "invalid/null-in-capitals.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "NULL without quotes is null, as null and Null and ~ are: the member has no value"
+  },
+  {
+   "file": "invalid/half-a-character-in-capitals.json",
+   "valid": false,
+   "rule": "M-1",
+   "why": "an escape that names the second half of a character with no first half before it: \\uDE00, written in capitals",
+   "schema": false
+  },
+  {
+   "file": "invalid/directive-for-older-yaml.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a directive that names YAML 1.1. A reader that follows it reads every word after it as older YAML does",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-too-large.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "1.0e+999 is more than 64-bit floating point holds",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-with-an-exponent-and-no-point.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "1e3 is a thousand to YAML 1.2 and a text to older YAML. Write 1000, or 1.0e+3",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-with-underscores.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "1_000 is a thousand to older YAML and a text to YAML 1.2",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-in-base-two.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "0b101 is five to older YAML and a text to YAML 1.2",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-in-base-sixty.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "1:30 is 90 to one reader of older YAML, 5400 to another, and a text to YAML 1.2",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-with-a-comma.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "1,000 is a thousand to one YAML library and a text to the others",
+   "schema": false
+  },
+  {
+   "file": "invalid/word-for-no.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "no is a truth value to older YAML and a text to YAML 1.2. As what a condition compares with, the two would derive different permissions",
+   "schema": false
+  },
+  {
+   "file": "invalid/word-for-on-as-a-name.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a name is read like any word, and on is a truth value to older YAML",
+   "schema": false
+  },
+  {
+   "file": "invalid/day-without-quotes.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "2026-12-30 is a date to older YAML and a text to YAML 1.2. A day is written in quotes",
+   "schema": false
+  },
+  {
+   "file": "invalid/truth-value-in-words.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "yes is a truth value to older YAML only. destructive takes true or false",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-with-an-exponent-and-no-sign.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "1.5e3 is 1500 to YAML 1.2 and a text to older YAML, which wants a sign in the exponent. Write 1500, or 1.5e+3",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-that-ends-in-a-point.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "1. is a number to YAML and none to JSON. Write 1, or 1.0",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-that-begins-with-a-point.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": ".5 is a number to YAML and none to JSON. Write 0.5",
+   "schema": false
+  },
+  {
+   "file": "invalid/word-for-yes-in-one-letter.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "y is a truth value to older YAML, like n, yes and no",
+   "schema": false
+  },
+  {
+   "file": "invalid/merge-key-as-a-text.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "<< without quotes is a merge key to older YAML, wherever it stands",
+   "schema": false
+  },
+  {
+   "file": "invalid/equals-sign-as-a-text.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "= without quotes is a mark of older YAML's own, and one common reader fails on it",
+   "schema": false
+  },
+  {
+   "file": "invalid/version-of-digits-and-points.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "8.12.0 is a text to most readers, and a number by the letter of YAML 1.1, where any run of digits and points after a point is one. Write it in quotes",
+   "schema": false
+  },
+  {
+   "file": "invalid/points-alone.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a word of points alone is a number by the letter of YAML 1.1, and no reader can make one of it",
+   "schema": false
+  },
+  {
+   "file": "invalid/number-with-a-sign-inside.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "1e+3 is a thousand to YAML 1.2 and a text to older YAML, which wants a point. Write 1000, or 1.0e+3",
+   "schema": false
+  },
+  {
+   "file": "invalid/directive-after-a-carriage-return.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a line ends at a carriage return alone too. The comment hides no directive after it",
+   "schema": false
+  },
+  {
+   "file": "invalid/day-with-a-time.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a day with a time is a date to older YAML when its numbers have two digits, and to one library also when they have one",
+   "schema": false
   }
  ]
 }

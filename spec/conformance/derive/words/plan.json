@@ -1,0 +1,47 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.9.8",
+ "resource_changes": [
+  {
+   "address": "example_word.w",
+   "mode": "managed",
+   "type": "example_word",
+   "name": "w",
+   "provider_name": "registry.terraform.io/example/example",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "w",
+     "mode": "no",
+     "switch": "on",
+     "flag": false,
+     "word": "false",
+     "day": "2026-12-30",
+     "count": "1_000",
+     "base": "0b101",
+     "size": 1000,
+     "ratio": 0.01,
+     "zero": 0,
+     "code": "010",
+     "ports": [
+      80,
+      443
+     ],
+     "limits": {
+      "cpu": 2,
+      "tags": [
+       "a",
+       3
+      ]
+     },
+     "nothing": "null",
+     "big": 9007199254740993
+    },
+    "after_unknown": {}
+   }
+  }
+ ]
+}

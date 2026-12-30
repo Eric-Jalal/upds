@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Every vector happens around this moment.
@@ -72,7 +73,10 @@ type orderCase struct {
 	Accept bool   `json:"accept"`
 	// Many marks an order of thousands of permissions. Its text is left out here, it is in
 	// the envelope.
-	Many     bool     `json:"many,omitempty"`
+	Many bool `json:"many,omitempty"`
+	// NotText marks an order whose payload is not UTF-8. Such a text cannot stand in a JSON
+	// file. It is in the envelope.
+	NotText  bool     `json:"not_text,omitempty"`
 	Payload  string   `json:"payload_text,omitempty"`
 	Envelope envelope `json:"envelope"`
 }
@@ -91,6 +95,9 @@ func orderCases() (any, error) {
 		c := orderCase{Name: name, Rule: rule, Why: why, Now: now, Accept: accept, Payload: payload, Envelope: e}
 		if len(payload) > 4000 {
 			c.Many, c.Payload = true, ""
+		}
+		if !utf8.ValidString(payload) {
+			c.NotText, c.Payload = true, ""
 		}
 		cases = append(cases, c)
 	}
@@ -159,6 +166,8 @@ func orderCases() (any, error) {
 	no("O-4", "a name in two spellings inside run", "One object holds one name once, in whatever spelling.", base.set("run", `{"repository":"acme/infra","Repository":"someone/else"}`))
 	no("O-4", "null for a member", "null is not a value any member takes. One reader takes it for absent, another refuses it.", base.set("plan_sha256", "null"))
 	no("O-4", "nested deeper than 100 levels", "A reader follows 100 levels of objects and lists and no more, so that a text of nothing but opening brackets cannot harm it.", base.set("run", `{"depth":`+strings.Repeat("[", 100)+strings.Repeat("]", 100)+`}`))
+	no("O-4", "half a character in a text", "The escape \\ud800 names a surrogate with no partner. One reader puts a replacement character there and another keeps the half, and the two have read two orders.", base.set("approvals", `[{"approver":"alex\ud800","method":"passkey","at":"`+at(-time.Minute)+`"}]`))
+	no("O-4", "a text that is not UTF-8", "A byte that is no character, in a member that is free text. A reader that puts something else in its place has read another order than the one that was signed.", base.set("run", "{\"repository\":\"acme/infra\xe9\",\"run_id\":\"9001\"}"))
 	no("O-4", "an unknown member inside an approval", "Strict reading holds at every level.", base.set("approvals", `[{"approver":"alex","method":"passkey","at":"`+at(-time.Minute)+`","on_behalf_of":"sam"}]`))
 	put(false, "O-4", "something after the order", "The payload is one JSON object.", now, text+` {"permissions":["iam:CreateUser"]}`, sign(orderType, text+` {"permissions":["iam:CreateUser"]}`, service))
 	put(false, "O-4", "an order inside a list", "The payload is one JSON object.", now, "["+text+"]", sign(orderType, "["+text+"]", service))
@@ -218,7 +227,7 @@ func orderCases() (any, error) {
 	no("O-5", "no issuer", "An order names the approval service.", base.without("issuer"))
 
 	return map[string]any{
-		"about":   "Orders in their envelopes, each with what a grantor does with it at the moment 'now': accept is true when the order passes every check of document 3, 3.3, that looks at the order alone (O-6 to O-10). The grantor is the one described under 'grantor'. A case marked 'many' carries thousands of permissions: by document 3 a grantor may carry it out, and a platform may still be unable to hold so much. Whether an order was carried out before (O-11), and the grantor's own checks (O-12, O-13), are in scenarios.json.",
+		"about":   "Orders in their envelopes, each with what a grantor does with it at the moment 'now': accept is true when the order passes every check of document 3, 3.3, that looks at the order alone (O-6 to O-10). The grantor is the one described under 'grantor'. A case marked 'many' carries thousands of permissions: by document 3 a grantor may carry it out, and a platform may still be unable to hold so much. Its text is left out here, and so is the text of a case marked 'not_text', whose payload is not UTF-8: both are in the envelope. Whether an order was carried out before (O-11), and the grantor's own checks (O-12, O-13), are in scenarios.json.",
 		"grantor": grantorOfVectors(),
 		"cases":   cases,
 	}, nil

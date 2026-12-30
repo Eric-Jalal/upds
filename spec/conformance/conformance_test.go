@@ -27,8 +27,6 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/Eric-Jalal/upds/internal/broker"
 	"github.com/Eric-Jalal/upds/internal/ceiling"
 	"github.com/Eric-Jalal/upds/internal/derive"
@@ -199,17 +197,22 @@ func TestManifests(t *testing.T) {
 		if c.Schema != nil && !*c.Schema {
 			continue // about the text, not about the value: the schema cannot say it
 		}
+		// A schema judges a value. Which value a text in YAML is, is what document 1 says, and
+		// not what a YAML library makes of it: to the library, a date without quotes is a time.
 		text, _ := os.ReadFile(path)
 		var value any
 		if strings.HasSuffix(path, ".json") {
 			err = json.Unmarshal(text, &value)
 		} else {
-			err = yaml.Unmarshal(text, &value)
+			value, err = manifest.YAMLData(text)
 		}
-		problems := []string{"it cannot be read"}
-		if err == nil {
-			problems = sch.problems(value)
+		if err != nil {
+			// The schema was not asked. A case whose text cannot be read as a value says so
+			// itself, with "schema": false, and does not pass as one the schema refuses.
+			t.Errorf("%s cannot be read as a value (%v), so the schema cannot judge it: mark it \"schema\": false", c.File, err)
+			continue
 		}
+		problems := sch.problems(value)
 		for _, p := range problems {
 			if strings.Contains(p, "this evaluator does not know") {
 				t.Fatalf("the schema uses something the test's evaluator does not check: %s", p)
@@ -235,6 +238,38 @@ func TestManifests(t *testing.T) {
 	}
 	if valid < 8 || invalid < 40 {
 		t.Errorf("%d manifests to take and %d to refuse: some are gone", valid, invalid)
+	}
+}
+
+// Document 1 prints the patterns by which a word without quotes is a number or is refused. They
+// are the reference's own, so that the text and the code cannot drift apart.
+func TestThePatternsOfDocument1AreTheReferences(t *testing.T) {
+	raw, err := os.ReadFile("../1-permission-manifest.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, found := strings.Cut(string(raw), "As patterns, of which the first says what a number is")
+	block, _, closed := strings.Cut(after, "\n```\n\n")
+	_, block, opened := strings.Cut(block, "```\n")
+	if !found || !closed || !opened {
+		t.Fatal("document 1 has no block of patterns")
+	}
+	printed := map[string]string{}
+	for _, line := range strings.Split(block, "\n") {
+		name, pattern, ok := strings.Cut(line, "  ")
+		if !ok {
+			t.Fatalf("a line of the patterns is no name and pattern: %q", line)
+		}
+		printed[name] = strings.TrimSpace(pattern)
+	}
+	want := manifest.Patterns()
+	if len(printed) != len(want) {
+		t.Errorf("document 1 prints %d patterns, the reference has %d", len(printed), len(want))
+	}
+	for name, pattern := range want {
+		if printed[name] != pattern {
+			t.Errorf("the pattern %q:\n document 1: %s\n reference:  %s", name, printed[name], pattern)
+		}
 	}
 }
 
@@ -566,6 +601,7 @@ type envelopeCase struct {
 	Now      string          `json:"now"`
 	Accept   bool            `json:"accept"`
 	Many     bool            `json:"many"`
+	NotText  bool            `json:"not_text"`
 	Payload  string          `json:"payload_text"`
 	Envelope json.RawMessage `json:"envelope"`
 }
@@ -619,7 +655,7 @@ func TestOrders(t *testing.T) {
 	trusted := keys(t, g.Trusted)
 	accepted, refused := 0, 0
 	for _, c := range cases {
-		if !c.Many && payloadOf(t, c.Envelope) != c.Payload {
+		if !c.Many && !c.NotText && payloadOf(t, c.Envelope) != c.Payload {
 			t.Errorf("%s: payload_text is not the envelope's payload", c.Name)
 		}
 		e, err := order.ParseEnvelope(c.Envelope)

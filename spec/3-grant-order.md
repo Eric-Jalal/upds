@@ -68,6 +68,9 @@ refuse a payload that has:
 * null where a value belongs. Null is not a value any member takes,
 * objects and lists nested deeper than 100 levels, where the payload itself is the first. A
   reader must not be harmed by a text of nothing but opening brackets,
+* bytes that are not UTF-8, or an escape that names half a character: a surrogate with no
+  partner, as `\ud800` alone. One reader puts a replacement character there and another keeps
+  the half, and the two have read two texts,
 * anything after the object.
 
 Two readers of the same signed bytes must not read two different documents. The envelope

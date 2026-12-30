@@ -1,0 +1,102 @@
+upds: "1.1"
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+resource: gcp/demo/word
+aliases:
+  terraform: [example_word]
+actions:
+  create:
+    operations:
+      # In quotes, a word that older YAML reads as a truth value is a text.
+      - call: demo.w01
+        permissions: [demo.w01.yes]
+        when: {attr: mode, op: eq, value: "no"}
+      - call: demo.w02
+        permissions: [demo.w02.yes]
+        when: {attr: switch, op: in, value: ["off", "on"]}
+      # The truth value false is not the text no, and not the text false.
+      - call: demo.w03
+        permissions: [demo.w03.no]
+        when: {attr: flag, op: eq, value: "no"}
+      - call: demo.w04
+        permissions: [demo.w04.yes]
+        when: {attr: flag, op: eq, value: false}
+      - call: demo.w05
+        permissions: [demo.w05.no]
+        when: {attr: word, op: eq, value: False}
+      - call: demo.w06
+        permissions: [demo.w06.yes]
+        when: {attr: word, op: eq, value: "false"}
+      # In quotes, a date is a text. So are a number with underscores and one in base two.
+      - call: demo.w07
+        permissions: [demo.w07.yes]
+        when: {attr: day, op: eq, value: "2026-12-30"}
+      - call: demo.w08
+        permissions: [demo.w08.yes]
+        when: {attr: count, op: eq, value: "1_000"}
+      - call: demo.w09
+        permissions: [demo.w09.yes]
+        when: {attr: base, op: eq, value: '0b101'}
+      # A number is one number however it is written, and it is never a text.
+      - call: demo.w10
+        permissions: [demo.w10.yes]
+        when: {attr: size, op: eq, value: 1.0e+3}
+      - call: demo.w11
+        permissions: [demo.w11.yes]
+        when: {attr: size, op: eq, value: 1000.0}
+      - call: demo.w12
+        permissions: [demo.w12.no]
+        when: {attr: size, op: eq, value: "1000"}
+      - call: demo.w13
+        permissions: [demo.w13.no]
+        when: {attr: count, op: eq, value: 1000}
+      - call: demo.w14
+        permissions: [demo.w14.yes]
+        when: {attr: ratio, op: eq, value: 1.0E-2}
+      - call: demo.w15
+        permissions: [demo.w15.yes]
+        when: {attr: zero, op: eq, value: -0}
+      # In quotes, what looks like a number in another base is a text.
+      - call: demo.w16
+        permissions: [demo.w16.yes]
+        when: {attr: code, op: eq, value: "010"}
+      - call: demo.w17
+        permissions: [demo.w17.no]
+        when: {attr: code, op: eq, value: 10}
+      # A number inside a list or a mapping is a number as JSON holds it.
+      - call: demo.w18
+        permissions: [demo.w18.yes]
+        when: {attr: ports, op: eq, value: [80, 443]}
+      - call: demo.w19
+        permissions: [demo.w19.no]
+        when: {attr: ports, op: eq, value: [443, 80]}
+      - call: demo.w20
+        permissions: [demo.w20.yes]
+        when: {attr: limits, op: eq, value: {cpu: 2, tags: [a, 3]}}
+      - call: demo.w21
+        permissions: [demo.w21.yes]
+        when: {attr: ports, op: in, value: [[22], [80, 443]]}
+      # The words for null are texts when they stand in quotes.
+      - call: demo.w22
+        permissions: [demo.w22.yes]
+        when: {attr: nothing, op: in, value: ["null", "~"]}
+      - call: demo.w23
+        permissions: [demo.w23.no]
+        when: {attr: nothing, op: in, value: [null, ~]}
+      # Numbers are compared as 64-bit floating point numbers.
+      - call: demo.w24
+        permissions: [demo.w24.yes]
+        when: {attr: big, op: eq, value: 9007199254740992}
+      # What stands under all, any and not is read the same way.
+      - call: demo.w25
+        permissions: [demo.w25.yes]
+        when: {all: [{attr: ports, op: eq, value: [80, 443]}, {attr: day, op: eq, value: "2026-12-30"}]}
+      - call: demo.w26
+        permissions: [demo.w26.no]
+        when: {not: {attr: ports, op: eq, value: [80, 443]}}
+      - call: demo.w27
+        permissions: [demo.w27.yes]
+        when: {any: [{attr: ports, op: eq, value: [443]}, {attr: limits, op: eq, value: {cpu: 2, tags: [a, 3]}}]}
+provenance:
+  method: documentation
