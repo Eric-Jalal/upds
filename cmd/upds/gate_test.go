@@ -517,6 +517,9 @@ func TestGateFetchedPlanIsHeldAgainstTheApprovedOne(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/requests/req1/plan":
 			w.Header().Set("X-Plan-SHA256", hex.EncodeToString(approved[:])) // what the service says
 			w.Write([]byte("another plan"))                                  // what it sends
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/requests/req1":
+			// A tool that went on would find its grant made, and run the command.
+			json.NewEncoder(w).Encode(map[string]any{"status": "granted", "platform": "kubernetes", "granted": []string{"x"}, "expires": "2027-01-12T10:35:00Z"})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/requests/req1/done":
 			ended++
 			json.NewEncoder(w).Encode(map[string]any{"status": "revoked"})

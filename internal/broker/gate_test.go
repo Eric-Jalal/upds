@@ -81,8 +81,10 @@ type gateGitHub struct {
 	reviews []gateReview
 	down    error
 	refused int
-	// during is called while an answer (not a status report) is on its way to GitHub.
-	during func()
+	// during is called while an answer (not a status report) is on its way to GitHub, and
+	// duringNote while a status report is.
+	during     func()
+	duringNote func()
 }
 
 func (g *gateGitHub) CallbackRun(callback, repo string) (int64, error) {
@@ -92,8 +94,11 @@ func (g *gateGitHub) CallbackRun(callback, repo string) (int64, error) {
 func (g *gateGitHub) ReviewDeployment(_ context.Context, repo string, run int64, env, state, comment string) error {
 	g.mu.Lock()
 	during := g.during
+	if state == "" {
+		during = g.duringNote
+	}
 	g.mu.Unlock()
-	if during != nil && state != "" {
+	if during != nil {
 		during()
 	}
 	g.mu.Lock()
@@ -109,6 +114,12 @@ func (g *gateGitHub) ReviewDeployment(_ context.Context, repo string, run int64,
 func (g *gateGitHub) set(down error, during func()) {
 	g.mu.Lock()
 	g.down, g.during = down, during
+	g.mu.Unlock()
+}
+
+func (g *gateGitHub) setNote(during func()) {
+	g.mu.Lock()
+	g.duringNote = during
 	g.mu.Unlock()
 }
 
@@ -617,6 +628,22 @@ func TestGateAskedAgainForAUsedRequest(t *testing.T) {
 		})
 	}
 
+	// A job took the request over before GitHub ever asked: the environment had no rule yet.
+	// When the rule is there and the job is run again alone, the request is as used as any.
+	t.Run("the request was taken before GitHub ever asked", func(t *testing.T) {
+		f := newGateFixture(t)
+		r, _ := f.ask("1")
+		f.approve(r)
+		f.claim("1", r)
+		f.later(time.Minute)
+		if got := f.asked(1001); got != GateWaiting {
+			t.Fatalf("asked about a run whose request a job took before: %q", got)
+		}
+		if note := f.gh.last(t); f.gh.answers() != "note" || !strings.Contains(note.Comment, "was used by a job of an earlier attempt") {
+			t.Fatalf("GitHub was told %q, last %+v", f.gh.answers(), note)
+		}
+	})
+
 	// The same holds for a request that ended before GitHub asked at all.
 	t.Run("the request was denied before GitHub asked", func(t *testing.T) {
 		f := newGateFixture(t)
@@ -731,6 +758,41 @@ func TestGateRunStartedAgain(t *testing.T) {
 		}
 		if mine, _, err := f.svc.Claim(ctx, f.applyJob("2", nil), ClaimInput{Target: "prod", PlanSHA256: second.PlanSHA256}); err != nil || mine.ID != second.ID {
 			t.Fatalf("the claim of the second attempt's job: %v", err)
+		}
+	})
+	// Two jobs of one attempt ask at the same moment: each finds no request of the run when
+	// it looks. One becomes the run's request. The other is taken back and nobody is asked
+	// to approve it.
+	t.Run("two jobs of the attempt ask at the same moment", func(t *testing.T) {
+		f := newGateFixture(t)
+		store := f.flaky()
+		var first *Request
+		store.watching(func(key string) {
+			if strings.HasPrefix(key, "requests/") {
+				store.watching(nil)
+				first, _ = f.ask("1")
+			}
+		})
+		_, _, err := f.svc.Create(ctx, f.planJob("1", nil), gateInput(t))
+		if status(err) != 409 || !strings.Contains(err.Error(), "already has a request") {
+			t.Fatalf("the job that came second: %v", err)
+		}
+		var link runLink
+		if _, err := getJSON(ctx, f.svc.Store, gateRunKey("prod", 777), &link); err != nil || first == nil || link.Request != first.ID {
+			t.Fatalf("the run's link: %+v %v", link, err)
+		}
+		if cur := f.get(first); cur.Status != StatusPending {
+			t.Fatalf("the request that came first: %s", cur.Status)
+		}
+		keys, _ := f.svc.Store.List(ctx, "requests/")
+		for _, key := range keys {
+			id := strings.TrimSuffix(strings.TrimPrefix(key, "requests/"), ".json")
+			if cur, _ := f.svc.Get(ctx, id); id != first.ID && cur.Status != StatusWithdrawn {
+				t.Fatalf("the request that came second is %s", cur.Status)
+			}
+		}
+		if len(keys) != 2 || len(f.notes) != 1 {
+			t.Fatalf("%d requests, and the approvers were told %d times", len(keys), len(f.notes))
 		}
 	})
 	t.Run("a second request in the same attempt", func(t *testing.T) {
@@ -1128,6 +1190,68 @@ func TestGateEventIsWrittenDownWhileAnAnswerIsOnItsWay(t *testing.T) {
 	}
 	if got := f.gh.answers(); got != "note approved" {
 		t.Fatalf("GitHub was told %q", got)
+	}
+}
+
+// What comes back from GitHub for one asking is not written onto the next: a status report or
+// a failed answer that was on its way when GitHub asked anew.
+func TestGateWhatComesBackForAnEarlierAsking(t *testing.T) {
+	ctx := context.Background()
+	// asksAnew is GitHub asking again while something is on its way to it. The new asking is
+	// written down at once. It is not settled then: the caller that is on its way holds the gate.
+	asksAnew := func(f *gateFixture) func() {
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				f.later(time.Minute)
+				short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+				defer cancel()
+				if got, err := f.svc.GateAsked(short, gateQuestion(1002)); err != nil || got != GateWaiting {
+					f.t.Errorf("GitHub asking anew: %q %v", got, err)
+				}
+			})
+		}
+	}
+	t.Run("a status report", func(t *testing.T) {
+		f := newGateFixture(t)
+		f.ask("1")
+		f.gh.setNote(asksAnew(f))
+		f.asked(1001)
+		f.gh.setNote(nil)
+		if g := f.gate(); g.Deployment != 1002 || g.Noted != "" || g.NoteTries != 0 {
+			t.Fatalf("the new asking after the earlier one's report came back: %+v", g)
+		}
+		// The new asking gets a report of its own.
+		f.sweep()
+		if g := f.gate(); f.gh.answers() != "note note" || g.Noted == "" {
+			t.Fatalf("GitHub was told %q, the gate: %+v", f.gh.answers(), g)
+		}
+	})
+	t.Run("an answer GitHub did not take", func(t *testing.T) {
+		f := newGateFixture(t)
+		r, _ := f.ask("1")
+		f.asked(1001)
+		f.gh.set(errors.New("github: 502"), asksAnew(f))
+		f.approve(r)
+		if g := f.gate(); g.Deployment != 1002 || g.Tries != 0 || !g.Failing.IsZero() || g.Error != "" || g.Answer != "" {
+			t.Fatalf("the new asking after the earlier one's answer failed: %+v", g)
+		}
+	})
+}
+
+// An event is written down even when GitHub has stopped listening by the time it is read: the
+// question was asked, and it will not be asked again.
+func TestGateEventWhoseCallerIsGone(t *testing.T) {
+	f := newGateFixture(t)
+	store := f.flaky()
+	store.obeys = true
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := f.svc.GateAsked(gone, gateQuestion(1001)); err != nil || got != GateWaiting {
+		t.Fatalf("an event whose caller is gone: %q %v", got, err)
+	}
+	if g := f.gate(); g.Deployment != 1001 || !f.open() {
+		t.Fatalf("the gate: %+v, open %v", g, f.open())
 	}
 }
 
