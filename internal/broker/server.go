@@ -377,6 +377,12 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	if r.RepeatOf != "" {
 		doc["repeat_of"] = r.RepeatOf
 	}
+	if len(r.Unlisted) > 0 {
+		doc["unlisted"] = r.Unlisted
+	}
+	if len(r.AboveProject) > 0 {
+		doc["above_project"] = r.AboveProject
+	}
 	if r.PR > 0 {
 		doc["pr"] = r.PR
 	}
@@ -778,6 +784,8 @@ type pageView struct {
 	// Standing is how long an approval of this request stands for later ones (the target's
 	// repeat_within), where it would. Empty where it would not.
 	Standing string
+	// Listed is the day Google's table of permissions was read, for the request's unlisted names.
+	Listed string
 	// Reported is what the runner said about the run, in a fixed order.
 	Reported []reportedDetail
 }
@@ -860,7 +868,7 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 			req.event(s.Svc.now(), why)
 		}
 	}
-	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req)}
+	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req), Listed: req.UnlistedRead}
 	if perr == nil && v.Pending {
 		// The approver is told before deciding that a yes stands for later requests too, and
 		// for how long at most: what the request wrote down when it was made. Every approver

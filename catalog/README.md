@@ -96,6 +96,49 @@ The current catalogs were generated on 2026-12-16 from terraform-provider-google
 iam-dataset `ef8d42f31316`, and from iam-policy-autopilot `32f2c034f856` (terraform-provider-aws
 v6.66.0). The awscc catalog was converted on 2026-12-29 from terraform-provider-awscc v1.112.0.
 
+## Held against Google's own list
+
+A grant on Google Cloud is a custom role, and Google refuses a role that names something that is
+no permission. So every permission the Google catalog names is held against Google's table of
+permissions (`internal/grant/gcp-custom-role-support.txt`, made by `upds-gen gcp-custom-roles`
+from the page "Custom roles permission support levels") by a test:
+
+* each name has the shape of a permission;
+* each name is in Google's table, except the ones in [`gcp-unlisted.txt`](gcp-unlisted.txt). That
+  list can only get shorter: a new name that is not in the table fails the test, and so does a
+  listed name that is no longer missing.
+
+On 2026-12-29 that check found 25 names that were no permissions, and they were corrected in
+`gcp.jsonl` by the rules the generator has since then:
+
+| What the dataset wrote | What Google's name is |
+|---|---|
+| `iam.googleapis.com-workloadIdentityPools.create` (a dash) | `iam.googleapis.com/workloadIdentityPools.create`: Google writes the permissions of workload identity pools and workforce pools with the service's address and a slash |
+| `looker.googleapis.com/looker.instances.get` | `looker.instances.get` |
+| `CALLBACK`, `No permissions required.` | not names at all, left out |
+| `iam.permissions.none` | a placeholder that stands where no permission is written down for a method, and not in Google's table. The naming rule is asked instead: the agent gateway's methods get `networkservices.agentGateways.create` and the like, which the table has |
+| workload identity pool providers given `workforcePoolProviders.update`, and workforce pool providers given `workloadIdentityPoolProviders.update` | each kind of pool its own: the dataset has the two patch methods the wrong way round |
+
+A method the reference marks as needing no permission is written with no permissions, and is no
+gap. On the three workforce pool IAM types and the agent gateway, the mark for a permission of
+another service went away with the names that had caused it.
+
+Where the plain name is no permission, the naming rule now tries the name with the service's
+address. That gave 41 operations of seven IAM types their permission: updating a workload
+identity pool and setting its attestation rules, the pool's IAM bindings, the pool's namespaces
+and the OAuth clients of workforce identity. Six of those types have no gap left. The coverage
+file was brought in step, and its counts agree with a count over the catalog.
+
+The catalog was corrected line by line, not generated anew: 17 of its lines changed. Each of them
+says so in its provenance: corrected by hand, against which table, and on which day. 34 names that
+the generator made by its naming rule are still not in Google's table and are listed in
+`gcp-unlisted.txt`. The approval service shows such a name to the approver, with what follows if
+it is no permission, and says it in the run's own output and in the announcement.
+
+Three more tests hold the catalog to what was learned: each manifest names the permissions the
+risk rules call risky as sensitive, a method on one kind of pool is given no permission of the
+other kind, and every name in Google's table is one the grant code takes.
+
 ## Conditions
 
 Where the provider source guards a request with a check on the configuration, the generator

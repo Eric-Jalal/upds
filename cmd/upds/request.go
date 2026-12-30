@@ -365,6 +365,16 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 		dropped := toStrings(list)
 		fmt.Fprintf(stdout, "upds: not shown to the approver, because the value has not the shape the approval service takes: %s\n", strings.Join(dropped, ", "))
 	}
+	if list, _ := created["unlisted"].([]any); len(list) > 0 {
+		// Said in the run's own output: if the grant is refused later, this is the likely cause.
+		fmt.Fprintf(stdout, "upds: %d permission(s) are not in Google's list of permissions: %s. If one of them is no permission, Google refuses the whole grant after the approval\n",
+			len(list), strings.Join(toStrings(list), ", "))
+	}
+	if list, _ := created["above_project"].([]any); len(list) > 0 {
+		// Said before anyone decides, and whatever is decided: the grant will not hold these.
+		fmt.Fprintf(stdout, "upds: %d permission(s) apply above the project and are left out of the grant: %s. The change gets them from somewhere else, or fails\n",
+			len(list), strings.Join(toStrings(list), ", "))
+	}
 	link := str(created["approve_url"])
 	perms, _ := created["permissions"].([]any)
 	fmt.Fprintf(stdout, "upds: asked %s for %d %s permissions (%v risky) on target %s, granted to %s\n",

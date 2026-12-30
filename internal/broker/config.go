@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Eric-Jalal/upds/internal/github"
+	"github.com/Eric-Jalal/upds/internal/grant"
 )
 
 // Duration is a time.Duration written as "30m" in YAML.
@@ -673,6 +674,34 @@ func (p *Policy) Approver(name string) *ApproverConfig {
 		}
 	}
 	return nil
+}
+
+// ExtraNotes says what is wrong with the permissions every grant of a Google Cloud target
+// carries, by Google's table of what a custom role can hold. A permission the table marks as
+// not supported makes every request of the target fail, and one the table does not have may
+// make every grant fail. Neither stops the policy from being read: a policy in force must go on
+// working for its other targets when the service is given a newer table. They are said by
+// upds-broker check and when the service starts.
+func (t *Target) ExtraNotes() []string {
+	if t.Platform != "gcp" {
+		return nil
+	}
+	project, above := grant.SplitProjectLevel(t.Extra)
+	no, unlisted := grant.GCPOutsideCustomRoles(project)
+	var notes []string
+	if len(above) > 0 {
+		notes = append(notes, fmt.Sprintf("extra: %s applies above the project, at an organization, a folder or a billing account. No grant of target %s holds it",
+			strings.Join(above, ", "), t.Name))
+	}
+	if len(no) > 0 {
+		notes = append(notes, fmt.Sprintf("extra: %s cannot be held by a custom role (Google's table, read %s). Every request of target %s is refused for it",
+			strings.Join(no, ", "), grant.GCPSupportRead(), t.Name))
+	}
+	if len(unlisted) > 0 {
+		notes = append(notes, fmt.Sprintf("extra: %s is not in Google's list of permissions (read %s). If it is no permission, Google refuses every grant of target %s",
+			strings.Join(unlisted, ", "), grant.GCPSupportRead(), t.Name))
+	}
+	return notes
 }
 
 // Digest covers what decides a request of this target: where and to whom grants go, who may

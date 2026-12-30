@@ -466,6 +466,29 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 	if out := t.Ceiling.Outside(t.Platform, r.Permissions); len(out) > 0 {
 		return refuse(422, "%d permission(s) are outside the ceiling of target %s and can never be granted to it: %s", len(out), t.Name, ceiling.Explain(out, 5))
 	}
+	if t.Platform == "gcp" {
+		// A grant on Google Cloud is a custom role. What Google's own table says a custom role
+		// cannot hold can never be granted, and Google refuses a role that names it. That is
+		// said now, when the request arrives, and not after people approved. What applies
+		// above the project is left out of the grant anyway and is not looked at here.
+		project, above := grant.SplitProjectLevel(r.Permissions)
+		r.AboveProject = above
+		if len(project) == 0 && len(r.Permissions) > 0 {
+			// Everything this change needs applies above the project. A grant in the project
+			// would hold nothing, and the grant code refuses to make one. Said now.
+			return refuse(422, "every permission this change needs applies above the project (organization, folder or billing account): nothing of it can be granted in project %s", t.GCP.Project)
+		}
+		notSupported, unlisted := grant.GCPOutsideCustomRoles(project)
+		if len(notSupported) > 0 {
+			return refuse(422, "%d permission(s) cannot be held by a custom role, so this change cannot be granted on Google Cloud: %s (Google's table, read %s)",
+				len(notSupported), listSome(notSupported, 5), grant.GCPSupportRead())
+		}
+		// A name the table does not have may be a new permission, or no permission at all.
+		// It is shown to the approver, with what follows if it is none.
+		if r.Unlisted = unlisted; len(unlisted) > 0 {
+			r.UnlistedRead = grant.GCPSupportRead()
+		}
+	}
 	switch {
 	case len(r.Permissions) == 0:
 		return refuse(422, "the plan needs no %s permissions: nothing to grant", t.Platform)
@@ -1070,6 +1093,9 @@ func (s *Service) announce(r *Request) string {
 	}
 	if len(r.Destructive) > 0 {
 		fmt.Fprintf(&b, ", destroys %d resource(s)", len(r.Destructive))
+	}
+	if len(r.Unlisted) > 0 {
+		fmt.Fprintf(&b, ", %d not in Google's list of permissions", len(r.Unlisted))
 	}
 	if a := r.Actor(); a != "" {
 		fmt.Fprintf(&b, ", started by %s", a)

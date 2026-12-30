@@ -319,6 +319,11 @@ func serve(args []string) error {
 		for _, slip := range svc.CeilingSlips(p) {
 			log.Warn("a ceiling pattern matches nothing", "event", "ceiling.unmatched", "warning", slip)
 		}
+		for _, t := range p.Targets {
+			for _, note := range t.ExtraNotes() {
+				log.Warn("an extra permission of a target", "event", "policy.extra", "target", t.Name, "warning", note)
+			}
+		}
 	}
 	warnGitHubApp(ctx, cfg, svc, log)
 	go func() {
@@ -575,6 +580,12 @@ func describe(p *broker.Policy) {
 		fmt.Printf("approver teams (GitHub): %s\n", strings.Join(p.Teams, ", "))
 	}
 	for _, t := range p.Targets {
+		if t.Platform == "gcp" {
+			fmt.Printf("Google's table of what a custom role can hold: %d permissions, read %s\n", grant.GCPListed(), grant.GCPSupportRead())
+			break
+		}
+	}
+	for _, t := range p.Targets {
 		grantee := ""
 		if t.GCP != nil {
 			grantee = t.GCP.Member + " via projects/" + t.GCP.Project + "/roles/" + t.GCP.RoleID
@@ -589,6 +600,9 @@ func describe(p *broker.Policy) {
 			t.Approvals, t.ApprovalsRisky, time.Duration(t.TTL), time.Duration(t.MaxTTL))
 		if t.RepeatWithin > 0 {
 			fmt.Printf("  no person is asked for what people approved within the last %s (repeat_within), unless it is risky or destroys\n", time.Duration(t.RepeatWithin))
+		}
+		for _, note := range t.ExtraNotes() {
+			fmt.Println("  warning: " + note)
 		}
 	}
 	if a := p.Admins; a != nil {

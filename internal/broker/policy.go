@@ -399,6 +399,13 @@ func (s *Service) Propose(ctx context.Context, token string, in ProposeInput) (*
 		// Shown to the admins beside the changes. It is a warning about the text, not a loosening.
 		notes = append(notes, PolicyNote{Text: slip})
 	}
+	for _, t := range next.Targets {
+		// An extra permission that no custom role can hold would make every request of the
+		// target fail once the policy is in force. The admins read that before they decide.
+		for _, note := range t.ExtraNotes() {
+			notes = append(notes, PolicyNote{Text: "target " + t.Name + ": " + note})
+		}
+	}
 	r := &Request{
 		ID: newToken(16), Kind: KindPolicy, Status: StatusPending, Created: now,
 		Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), Run: run, Needed: cur.Admins.Approvals,
@@ -592,6 +599,15 @@ func (s *Service) recordApplied(ctx context.Context, id string, rec *PolicyRecor
 		return nil, err
 	}
 	s.Log.Info("policy applied", "event", "policy.applied", "request", id, "version", rec.Version, "by", rec.By)
+	if applied, err := ParsePolicy([]byte(rec.YAML)); err == nil {
+		// What the admins were shown as a note when they decided is said again where the
+		// operator reads: a target whose every request will fail is worth a line in the log.
+		for _, t := range applied.Targets {
+			for _, note := range t.ExtraNotes() {
+				s.Log.Warn("an extra permission of a target", "event", "policy.extra", "target", t.Name, "warning", note)
+			}
+		}
+	}
 	if announce && s.Notify != nil {
 		s.Notify(ctx, out, fmt.Sprintf("upds: policy version %d is in force, approved by %s.", rec.Version, strings.Join(rec.By, ", ")))
 	}

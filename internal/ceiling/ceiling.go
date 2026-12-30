@@ -12,7 +12,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Eric-Jalal/upds/internal/grant"
 	"github.com/Eric-Jalal/upds/internal/kube"
+	"github.com/Eric-Jalal/upds/internal/risk"
 )
 
 // Ceiling is the most that may ever be granted in one place. People set it. It is used twice:
@@ -150,13 +152,15 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 		sort.Strings(out)
 		return out
 	}
-	for _, list := range [][]string{c.Allow, c.Deny} {
+	for i, list := range [][]string{c.Allow, c.Deny} {
 	patterns:
 		for _, p := range list {
 			pattern := c.fold(platform, p)
 			for _, k := range known {
-				if ok, _ := path.Match(pattern, c.fold(platform, k)); ok {
-					continue patterns
+				for _, name := range otherNames(platform, c.fold(platform, k), pattern, i == 1) {
+					if ok, _ := path.Match(pattern, name); ok {
+						continue patterns
+					}
 				}
 			}
 			out = append(out, p)
@@ -164,6 +168,74 @@ func (c *Ceiling) Unmatched(platform string, known []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// otherNames returns the names a permission is held against a pattern under: its own, and on
+// Google Cloud a few more.
+//
+// Google writes the permissions of a few services, and of some partners, with an address before
+// a slash: iam.googleapis.com/workloadIdentityPools.create,
+// cloudvolumesgcp-api.netapp.com/volumes.delete. In a pattern * does not reach across a slash,
+// so "*.delete" or "iam.*" would not speak of them, and a deny pattern that does not speak of a
+// permission lets it through.
+//
+// A deny pattern speaks of a permission under every spelling of it:
+//
+//   - a name with an address, with a dot in place of the slash;
+//   - a name with a Google address, as the plain name of the service the address is named after
+//     (iam.googleapis.com/x.y: iam.x.y), and as the plain name of the service Google's list
+//     says the address belongs to (bigqueryreservation.googleapis.com/reservations.create:
+//     bigquery.reservations.create), and each of those plain names again under the address
+//     named after its service (bigquery.googleapis.com/reservations.create);
+//   - a plain name, against a pattern written with an address, under the spellings with an
+//     address that Google's list has for that very permission, and, where the pattern names
+//     one address outright, under the address named after its service, listed or not. A
+//     pattern whose address has a wildcard (*.googleapis.com/*) does not get the last: it
+//     would deny everything.
+//
+// An allow pattern is read narrowly. Written with an address, it allows the names written with
+// that address and no others. Written for a service, it allows the plain names of the service
+// and the names under the address named after it, and no name under another address: not one
+// that Google's list pairs with the service, and not one that merely begins with the service's
+// name (compute.evil.example/x.y is nothing of compute). Only a pattern that begins with a
+// wildcard, such as * or *.get, speaks of names with any address.
+func otherNames(platform, perm, pattern string, deny bool) []string {
+	if platform != "gcp" {
+		return []string{perm}
+	}
+	names := []string{perm}
+	if strings.Contains(perm, "/") {
+		var plain []string
+		if common := risk.GCPCommonName(perm); common != perm {
+			plain = append(plain, common)
+		}
+		if deny {
+			plain = append(plain, grant.GCPOtherNames(perm)...)
+		}
+		names = append(names, plain...)
+		if deny || strings.HasPrefix(pattern, "*") {
+			names = append(names, strings.ReplaceAll(perm, "/", "."))
+		}
+		if deny {
+			for _, name := range plain {
+				if service, rest, ok := strings.Cut(name, "."); ok && service != "" && rest != "" {
+					names = append(names, service+".googleapis.com/"+rest)
+				}
+			}
+		}
+		return names
+	}
+	address, _, withAddress := strings.Cut(pattern, "/")
+	if !deny || !withAddress {
+		return names
+	}
+	names = append(names, grant.GCPOtherNames(perm)...)
+	if !strings.ContainsAny(address, "*?[") {
+		if service, rest, ok := strings.Cut(perm, "."); ok && service != "" && rest != "" {
+			names = append(names, service+".googleapis.com/"+rest)
+		}
+	}
+	return names
 }
 
 // fold makes names comparable: AWS ignores case in the names of actions.
@@ -187,10 +259,13 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 	if platform == "kubernetes" {
 		return c.outsideKubernetes(perms)
 	}
-	matches := func(patterns []string, perm string) bool {
+	matches := func(patterns []string, perm string, deny bool) bool {
 		for _, p := range patterns {
-			if ok, _ := path.Match(c.fold(platform, p), perm); ok {
-				return true
+			pattern := c.fold(platform, p)
+			for _, name := range otherNames(platform, perm, pattern, deny) {
+				if ok, _ := path.Match(pattern, name); ok {
+					return true
+				}
 			}
 		}
 		return false
@@ -198,7 +273,7 @@ func (c *Ceiling) Outside(platform string, perms []string) []string {
 	var out []string
 	for _, perm := range perms {
 		f := c.fold(platform, perm)
-		if strings.ContainsAny(perm, "*?[") || (len(c.Allow) > 0 && !matches(c.Allow, f)) || matches(c.Deny, f) {
+		if strings.ContainsAny(perm, "*?[") || (len(c.Allow) > 0 && !matches(c.Allow, f, false)) || matches(c.Deny, f, true) {
 			out = append(out, perm)
 		}
 	}
