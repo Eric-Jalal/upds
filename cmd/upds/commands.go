@@ -125,8 +125,8 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 var providerEntries = 200000
 
 // providerBinaries lists the files named terraform-provider-* under dir, in the order a walk
-// gives them: by name, directory by directory. The order matters where two versions of one
-// provider are installed, because their declarations are merged in this order.
+// gives them: by name, directory by directory. Where two versions of one provider are
+// installed, their declarations are merged in this order.
 //
 // Terraform and OpenTofu link a provider from a plugin cache or a mirror into the working
 // directory where they can, in place of copying it. The link they make is the provider's
@@ -134,23 +134,26 @@ var providerEntries = 200000
 //
 //	<dir>/<host>/<namespace>/<name>/<version>/<os>_<arch>  ->  the same place in the cache
 //
-// People who keep a mirror link the directories above it too. So a link to a directory is
-// followed where one of these five directories stands, counted from dir, and nowhere else: not
-// inside a provider's package, and not in a directory tree that is no plugin directory. dir
-// itself may be a link. A link to a single file named terraform-provider-* is followed wherever
-// it stands. The path that is returned is the one under dir, the place the tool installed the
-// provider at, and not where a link leads.
+// When they search a plugin directory themselves, they follow a link in two places: the
+// directory itself, and a platform directory. The walk does the same. A link to a directory is
+// followed where a provider's platform directory stands, counted from dir, and dir itself may
+// be a link. No other link to a directory is followed: not one above a platform directory, not
+// one inside a provider's package, and none in a directory tree that is no plugin directory. A
+// link to a single file named terraform-provider-* is followed wherever it stands. The path
+// that is returned is the one under dir, the place the tool installed the provider at, and not
+// where a link leads.
 //
-// Each link that is followed stands one place further down than the one before, so the walk
-// goes through five links at most and cannot go in a circle. What dir itself holds is walked
-// whole, however large it is. What lies behind links is counted, and past providerEntries the
-// walk ends with an error: half a walk would give a result that depends on where it stopped.
+// So the walk goes through one link below dir at most and cannot go in a circle. What dir
+// itself holds is walked whole, however large it is. What lies behind links is counted, and
+// past providerEntries the walk ends with an error: half a walk would give a result that
+// depends on where it stopped.
 //
-// At a place where a provider is installed, nothing is passed over without a word: a link that
-// leads nowhere there is told to note, and so is a platform directory that is a link and does
-// not stand at its place because dir is not the plugin directory. A directory that cannot be
-// read is an error, wherever it lies: passing it over would leave a provider's declarations
-// out.
+// note is told of what is passed over at a place where a provider is, or seems to be,
+// installed: a platform directory or a provider binary that is a link to nowhere, a link to a
+// directory above a platform directory, and a link that looks like a platform directory and
+// does not stand at a provider's place. A directory that cannot be read is an error, wherever
+// it lies, and so is a platform directory behind a link that may not be looked at: passing
+// either over would leave a provider's declarations out.
 func providerBinaries(dir string, note func(string)) ([]string, error) {
 	named, err := os.Lstat(dir)
 	if err != nil {
@@ -159,7 +162,7 @@ func providerBinaries(dir string, note func(string)) ([]string, error) {
 	if st, err := os.Stat(dir); err != nil {
 		return nil, err
 	} else if !st.IsDir() {
-		return nil, errors.New("it is not a directory")
+		return nil, errors.New("it is not a directory. Name the plugin directory (such as .terraform/providers), or a directory the provider binary lies right in")
 	}
 	var out []string
 	behindLinks := 0
@@ -190,30 +193,35 @@ func providerBinaries(dir string, note func(string)) ([]string, error) {
 					out = append(out, full)
 				}
 			default:
-				// A link, of whatever kind the system has. It matters where one of the five
-				// directories of a provider's place stands, where it looks like a platform
-				// directory that is not at its place, and where its name is a provider binary's.
-				place := plugindir.Fits(here)
-				stray := !place && len(here) >= 2 && plugindir.Version(here[len(here)-2]) && plugindir.Platform(here[len(here)-1])
+				// A link, of whatever kind the system has. Where it stands decides what it is.
+				n := len(here)
+				place := plugindir.Fits(here)              // one of the five directories of a provider's place
+				platform := place && n == plugindir.Places // the last of them: the one the tools link
+				inPackage := n > plugindir.Places && plugindir.Fits(here[:plugindir.Places])
+				// A version and a platform by their names, and not at a provider's place: dir is
+				// not the plugin directory, or the host is no name with a dot in it.
+				stray := !place && !inPackage && n >= 2 && plugindir.Version(here[n-2]) && plugindir.Platform(here[n-1])
 				if !binary && !place && !stray {
 					continue
 				}
 				info, err := os.Stat(full) // through the link, to what it leads to
 				switch {
 				case leadsNowhere(err):
-					if binary || place {
+					if binary || platform {
 						note(full + " is a link that leads nowhere, so what is installed there cannot be read. It is passed over")
 					}
 				case err != nil:
-					if binary || place {
+					if binary || platform {
 						return err
 					}
-				case info.IsDir() && place:
+				case info.IsDir() && platform:
 					if err := walk(full, here, full); err != nil {
 						return err
 					}
+				case info.IsDir() && place:
+					note(full + " is a link to a directory and is not followed. Terraform and OpenTofu do not follow it either: in a plugin directory, only the directory itself and a provider's platform directory may be links")
 				case info.IsDir() && stray:
-					note(full + " looks like a provider's platform directory, and it does not stand at its place below " + dir + ". It is not followed. Name the plugin directory itself with --providers (such as .terraform/providers)")
+					note(full + " looks like a provider's platform directory, and it does not stand at a provider's place below " + dir + ": host, namespace, name, version, platform, where the host is a name with a dot in it. It is not followed. If " + dir + " is not the plugin directory, name the plugin directory itself with --providers (such as .terraform/providers)")
 				case info.Mode().IsRegular() && binary:
 					out = append(out, full)
 				}
@@ -235,7 +243,9 @@ func providerBinaries(dir string, note func(string)) ([]string, error) {
 // points: the target is gone, a directory on the way to it is a file now, or the link leads to
 // itself.
 func leadsNowhere(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
+	// What Windows says of a link that leads to itself (ERROR_CANT_RESOLVE_FILENAME).
+	const cannotResolve = syscall.Errno(1921)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) || errors.Is(err, cannotResolve)
 }
 
 // derive reads the plan and derives the report.

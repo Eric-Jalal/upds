@@ -197,12 +197,14 @@ declaration does not list. This is how the generated catalogs are checked, too.
   over the catalogs upds generates from provider source, and a directory passed with
   `--manifests` refines both. Where Terraform or OpenTofu linked a provider from a plugin cache
   or a mirror in place of copying it, upds follows the link. Both tools make that link at the
-  provider's platform directory (`<host>/<namespace>/<name>/<version>/<os>_<arch>`), and
-  people who keep a mirror link the directories above it. upds follows a link to a directory at
-  these five places and nowhere else, and a link to a single provider binary wherever it
-  stands. The provider is still the one the place of the link names, not the place the link
-  leads to. A link at one of these places that leads nowhere gets a line on standard error. Links
-  that lead to far more than a plugin directory holds end the command with an error.
+  provider's platform directory (`<host>/<namespace>/<name>/<version>/<os>_<arch>`). When they
+  search a plugin directory themselves, they follow a link in two places, the directory itself
+  and a platform directory, and upds does the same. It also follows a link to a single provider
+  binary. The provider is still the one the place of the link names, not the place the link
+  leads to. upds writes a line on standard error for a platform directory or a provider binary
+  that is a link to nowhere, and for a link to a directory above a platform directory, which
+  it does not follow. Links that lead to far more than a plugin directory holds end the command
+  with an error.
 * A declaration speaks for its own provider's resources and for no other's. upds matches the
   `provider.source` of the declaration with the provider address the plan gives each resource.
   `registry.terraform.io` and `registry.opentofu.org` name the same providers, and case does not
