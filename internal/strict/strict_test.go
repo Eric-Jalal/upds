@@ -116,3 +116,41 @@ func TestJSONStopsAtADepth(t *testing.T) {
 		}
 	}
 }
+
+// A text that is not UTF-8, and an escape that names half a character, read as different texts
+// in different readers: Go puts a replacement character there, another reader keeps the half,
+// a third refuses. Both are refused. A whole pair of escapes is one character and is taken.
+func TestJSONRefusesATextThatIsNotWholeCharacters(t *testing.T) {
+	for name, in := range map[string]string{
+		"a byte that is no UTF-8 in a value":     "{\"id\":\"a\xff\"}",
+		"a byte that is no UTF-8 in a name":      "{\"id\":\"a\",\"labels\":{\"x\xc3\":\"y\"}}",
+		"the first half of a pair alone":         `{"id":"a\ud800"}`,
+		"the second half alone":                  `{"id":"a\udc00"}`,
+		"the first half and then a letter":       `{"id":"\ud83dx"}`,
+		"the first half and then another escape": `{"id":"\ud83d\u0041"}`,
+		"two first halves":                       `{"id":"\ud83d\ud83d"}`,
+		"the halves the wrong way round":         `{"id":"\ude00\ud83d"}`,
+		"half a character in a name":             `{"id":"a","labels":{"\uDBFF":"y"}}`,
+		"half a character inside a free value":   `{"id":"a","free":["\ud800"]}`,
+		"half a character at the very end":       `{"id":"\ud83d`,
+	} {
+		var d doc
+		if err := JSON([]byte(in), &d); err == nil || !(strings.Contains(err.Error(), "UTF-8") || strings.Contains(err.Error(), "half a character")) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, tc := range map[string]struct{ in, want string }{
+		"a pair of escapes":                     {`{"id":"\ud83d\ude00"}`, "\U0001F600"},
+		"a pair in capitals":                    {`{"id":"\uD83D\uDE00"}`, "\U0001F600"},
+		"a character written out":               {"{\"id\":\"\U0001F600\"}", "\U0001F600"},
+		"a backslash and then the letters":      {`{"id":"\\ud800"}`, `\ud800`},
+		"two backslashes and then a pair":       {`{"id":"\\\\\ud83d\ude00"}`, `\\` + "\U0001F600"},
+		"an escape that is no half":             {`{"id":"\u00e9\u0041"}`, "\u00e9A"},
+		"a quote that is escaped, then letters": {`{"id":"\"ud800"}`, `"ud800`},
+	} {
+		var d doc
+		if err := JSON([]byte(tc.in), &d); err != nil || d.ID != tc.want {
+			t.Errorf("%s: %q, %v, want %q", name, d.ID, err, tc.want)
+		}
+	}
+}

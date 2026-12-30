@@ -2,9 +2,10 @@
 //
 // The documents of UPDS are about permissions. One that is only half understood must not be
 // acted on, and two readers of the same bytes must not read two different documents. Go's own
-// decoder is lenient in three ways that matter here: it matches a member's name without regard
-// to case, it lets the last of two members with one name win, and it stops reading after the
-// first value. JSON refuses all three.
+// decoder is lenient in ways that matter here: it matches a member's name without regard to
+// case, it lets the last of two members with one name win, it stops reading after the first
+// value, and it puts a replacement character where a text holds bytes that are no character.
+// JSON refuses all of them.
 package strict
 
 import (
@@ -16,6 +17,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // ErrNull is the refusal of null where the type says what stands there.
@@ -33,6 +35,8 @@ const MaxDepth = 100
 //   - null where the Go type says what stands there: Go reads it as if the member were absent,
 //     and a reader in another language refuses it or reads a zero,
 //   - anything after the value,
+//   - a text that is not UTF-8, and an escape that names half a character: readers differ on
+//     what such a text holds,
 //   - a value nested deeper than MaxDepth. The documents read this way are a few levels deep,
 //     and a text of a million opening brackets is an attack on whoever walks it.
 //
@@ -40,6 +44,9 @@ const MaxDepth = 100
 // are data and are free. A type that decodes itself (a time, for one) is left to itself. The
 // types read this way have no embedded structs.
 func JSON(b []byte, into any) error {
+	if err := wholeCharacters(b); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 	var unknown error
@@ -55,6 +62,71 @@ func JSON(b []byte, into any) error {
 	dec = json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	return dec.Decode(into)
+}
+
+// wholeCharacters refuses a text that readers do not all read as the same characters: bytes
+// that are not UTF-8, and an escape that names half a character, a surrogate with no partner
+// (as \ud800 alone). Go's decoder puts U+FFFD in place of either without a word. A reader in
+// another language keeps the half, or refuses. A text that is signed must not read as two
+// different texts.
+func wholeCharacters(b []byte) error {
+	if !utf8.Valid(b) {
+		return errors.New("the text is not UTF-8")
+	}
+	half := errors.New("an escape names half a character: a surrogate with no partner")
+	hex := func(at int) (rune, bool) {
+		if at+4 > len(b) {
+			return 0, false
+		}
+		var r rune
+		for _, c := range b[at : at+4] {
+			switch {
+			case c >= '0' && c <= '9':
+				r = r<<4 | rune(c-'0')
+			case c >= 'a' && c <= 'f':
+				r = r<<4 | rune(c-'a'+10)
+			case c >= 'A' && c <= 'F':
+				r = r<<4 | rune(c-'A'+10)
+			default:
+				return 0, false
+			}
+		}
+		return r, true
+	}
+	inText := false
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case !inText:
+			inText = c == '"'
+		case c == '"':
+			inText = false
+		case c == '\\':
+			i++ // what is escaped
+			if i >= len(b) || b[i] != 'u' {
+				continue
+			}
+			first, ok := hex(i + 1)
+			if !ok {
+				continue // no escape at all: the decoder refuses it
+			}
+			switch {
+			case first >= 0xD800 && first <= 0xDBFF:
+				second, ok := rune(0), false
+				if i+6 < len(b) && b[i+5] == '\\' && b[i+6] == 'u' {
+					second, ok = hex(i + 7)
+				}
+				if !ok || second < 0xDC00 || second > 0xDFFF {
+					return half
+				}
+				i += 10
+			case first >= 0xDC00 && first <= 0xDFFF:
+				return half
+			default:
+				i += 4
+			}
+		}
+	}
+	return nil
 }
 
 // names walks the tokens of one JSON value beside the Go type it is read into. In every object
