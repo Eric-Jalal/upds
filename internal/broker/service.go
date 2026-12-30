@@ -615,8 +615,13 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 			return nil, err
 		}
 	}
+	if d.At.IsZero() {
+		// When a decision was taken is told by the service's own clock. The time an approval
+		// stands counts from it, and a denial ends what was decided before it.
+		d.At = s.now()
+	}
 	t := (*Target)(nil)
-	grantNow := false
+	grantNow, tookBack := false, false
 	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {
 		grantNow = false
 		t = p.Target(r.Target)
@@ -664,6 +669,7 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 						"target", t.Name, "approver", d.Approver, "error", err.Error())
 					return refuse(503, "the denial could not be recorded, try again")
 				}
+				tookBack = true
 			}
 			r.Denial = &d
 			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
@@ -700,6 +706,18 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		}
 		return nil
 	})
+	if tookBack && (err != nil || r.Status != StatusDenied) {
+		// The take-back comes first, so that a denial that is recorded has taken hold. This
+		// one was not recorded after all: another decision on the request came in at the same
+		// moment, or the request could not be written. A person did try to deny, and what stood
+		// for the pipeline has ended. No request shows it, so it is said here.
+		why := "the request was decided otherwise at the same moment"
+		if err != nil {
+			why = err.Error()
+		}
+		s.Log.Warn("a denial was not recorded, and what stood for the pipeline has ended all the same", "event", "denial.lost", "request", id,
+			"approver", d.Approver, "reason", why)
+	}
 	if err != nil {
 		return nil, err
 	}

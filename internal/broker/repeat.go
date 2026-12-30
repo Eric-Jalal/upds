@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"sort"
 	"strconv"
@@ -68,8 +69,8 @@ type kept struct {
 
 // keptDenial is the last time a person denied a request of a pipeline.
 type keptDenial struct {
-	Who map[string]string `json:"who"` // the pipeline, by its token's claims alone
-	At  time.Time         `json:"at"`
+	Who string    `json:"who"` // the pipeline, by its token's claims alone (pipeline.Proven)
+	At  time.Time `json:"at"`
 }
 
 // keptSet is one set of permissions people approved, with the latest approvals of it.
@@ -83,8 +84,9 @@ type keptSet struct {
 type keptApproval struct {
 	Request string    `json:"request"`
 	At      time.Time `json:"at"` // when the grant was made
-	// Decided is when the first of its approvers decided. A person who denies a request of the
-	// pipeline after that ends the approval, also when its grant is made later.
+	// Decided is when the first of its approvers decided. The time an approval stands counts
+	// from then, as its page said. A person who denies a request of the pipeline after that
+	// ends the approval, also when its grant is made later.
 	Decided time.Time `json:"decided"`
 	// Starter is who started the run, in the claims that say so. A target that asks for an
 	// approver other than the starter does not count an approver who started the run they
@@ -93,10 +95,16 @@ type keptApproval struct {
 	// Target is the target's digest when the request was made. A target that changed since is
 	// another target.
 	Target string `json:"target"`
-	// Who says which pipeline asked, in the claims that do not change from run to run.
-	Who       map[string]string `json:"who"`
-	TTL       int64             `json:"ttl"`       // seconds the grant was approved for
-	Approvers []string          `json:"approvers"` // people, never the policy
+	// Who says which pipeline asked, and Proven the same by its token's claims alone: two
+	// digests (see pipeline).
+	Who       string   `json:"who"`
+	Proven    string   `json:"proven"`
+	TTL       int64    `json:"ttl"`       // seconds the grant was approved for
+	Approvers []string `json:"approvers"` // people, never the policy
+	// Enrolled says, for each approver, which enrolment under that name approved: a digest of
+	// the enrolment's own random handle. A name that is given to another person later, with a
+	// new enrolment, is not the one who approved.
+	Enrolled map[string]string `json:"enrolled,omitempty"`
 	// Within is how long the approval stands, in seconds: what the request's page told the
 	// approvers, which is the target's repeat_within when the request was made, or the target's
 	// repeat_within when the grant was made if that was shorter. An approval does not come to
@@ -106,21 +114,18 @@ type keptApproval struct {
 
 func keptKey(target string) string { return "approved/" + target + ".json" }
 
-// Claims that say which pipeline a run belongs to, wherever the issuer has them. A repeat has
-// to come from the same pipeline as the request people approved, also where the target itself
-// lets several repositories or branches ask.
-var pipelineClaims = []string{"iss", "sub", "repository", "repository_id", "ref", "head_ref", "base_ref", "environment", "workflow_ref",
-	"job_workflow_ref", "event_name", "project_path", "project_id", "ref_path", "namespace_path", "pipeline_source"}
-
 // Claims that number a run: they differ for every run of a pipeline, and say nothing else. A
 // target may restrict run_id so that a grant can go to one run, and that run is then still a
-// run of the same pipeline.
+// run of the same pipeline. The commit and the machine a run happened to get are among them.
 var countClaims = map[string]bool{"run_id": true, "run_number": true, "run_attempt": true, "sha": true, "jti": true, "iat": true, "exp": true,
-	"nbf": true, "pipeline_id": true, "job_id": true, "workflow_sha": true, "job_workflow_sha": true}
+	"nbf": true, "pipeline_id": true, "job_id": true, "workflow_sha": true, "job_workflow_sha": true, "check_run_id": true, "ci_config_sha": true,
+	"runner_id": true, "build_number": true, "build_commit": true, "agent_id": true}
 
-// Claims that say which person started a run. Who starts a run of a pipeline does not make it
-// another pipeline, unless the grant itself goes to that person (see pipelineOf).
-var personClaims = map[string]bool{"actor": true, "actor_id": true, "user_login": true, "user_id": true, "user_email": true, "build_creator": true}
+// Claims that say which person started a run, and what that person is. Who starts a run of a
+// pipeline does not make it another pipeline, unless the grant itself goes to that person (see
+// pipelineItems).
+var personClaims = map[string]bool{"actor": true, "actor_id": true, "user_login": true, "user_id": true, "user_email": true, "build_creator": true,
+	"user_access_level": true, "user_identities": true, "groups_direct": true}
 
 // Details a runner reports that say which pipeline a run belongs to. They are the runner's word
 // and prove nothing. They only narrow: a repeat for another branch than the one people approved
@@ -129,17 +134,37 @@ var personClaims = map[string]bool{"actor": true, "actor_id": true, "user_login"
 // which one a run is for, and what people approved for one does not stand for another.
 var pipelineReported = []string{"repository", "pull_request", "branch", "project", "workspace"}
 
+// pipeline says which pipeline a request comes from, as two digests: of everything that is
+// compared, and of the part of it that the token proves.
+type pipeline struct {
+	All    string
+	Proven string
+}
+
 // pipelineOf says which pipeline a request comes from.
-func pipelineOf(t *Target, r *Request) map[string]string {
+func pipelineOf(t *Target, r *Request) pipeline {
+	items := pipelineItems(t, r)
+	return pipeline{All: digest(pipelineKey(items)), Proven: digest(pipelineKey(proven(items)))}
+}
+
+// pipelineItems lists what says which pipeline a request comes from.
+//
+// It is every claim of the run's token, except the ones that number a run and the ones that say
+// who started it. A list of what to leave out, and not of what to take: issuers name the branch
+// and the workflow in claims of their own, and a claim this code has never heard of has to
+// narrow what counts as the same pipeline, never widen it. Where an issuer puts something that
+// differs from run to run into a claim that is not left out here, every run is a pipeline of
+// its own to the rule, and a person is asked every time.
+func pipelineItems(t *Target, r *Request) map[string]string {
 	who := map[string]string{}
-	for _, claim := range pipelineClaims {
-		if v := r.Run[claim]; v != "" {
+	for claim, v := range r.Run {
+		if !countClaims[claim] && !personClaims[claim] {
 			who[claim] = v
 		}
 	}
 	for claim := range t.Claims {
-		if !countClaims[claim] && !personClaims[claim] {
-			who[claim] = r.Run[claim]
+		if _, ok := who[claim]; !ok && !countClaims[claim] && !personClaims[claim] {
+			who[claim] = ""
 		}
 	}
 	// Who the grant goes to. A target may build the grantee from the run's claims. Built from
@@ -154,6 +179,12 @@ func pipelineOf(t *Target, r *Request) map[string]string {
 	for _, detail := range pipelineReported {
 		if v := r.Reported[detail]; v != "" {
 			who["reported:"+detail] = v
+		}
+		if slices.Contains(r.ReportedDropped, detail) {
+			// The runner said something here that the service did not take, for its shape.
+			// What it was is not known, so the run is like no other: it is no repeat, and
+			// its own approval stands for no other run.
+			who["reported:"+detail] = "not taken, in request " + r.ID
 		}
 	}
 	// A target that works by pull request comments: the token of a comment's run names no pull
@@ -204,21 +235,21 @@ func pipelineKey(who map[string]string) string {
 // The time of the denial is written down too. An approval of the pipeline that was decided
 // before it, and whose grant is still being made, is not kept when that grant is made.
 func (s *Service) forgetPipeline(ctx context.Context, t *Target, r *Request) error {
-	who, now := proven(pipelineOf(t, r)), s.now()
+	who, now := pipelineOf(t, r).Proven, s.now()
 	return s.changeKept(ctx, t.Name, func(k *kept) {
 		for i := range k.Sets {
-			k.Sets[i].Approvals = slices.DeleteFunc(k.Sets[i].Approvals, func(a keptApproval) bool { return maps.Equal(proven(a.Who), who) })
+			k.Sets[i].Approvals = slices.DeleteFunc(k.Sets[i].Approvals, func(a keptApproval) bool { return a.Proven == who })
 		}
-		k.Denials = slices.DeleteFunc(k.Denials, func(d keptDenial) bool { return maps.Equal(d.Who, who) })
+		k.Denials = slices.DeleteFunc(k.Denials, func(d keptDenial) bool { return d.Who == who })
 		k.Denials = append(k.Denials, keptDenial{Who: who, At: now})
 	})
 }
 
-// deniedSince reports whether a person denied a request of a pipeline after an approval of it
-// was decided. An approval with no time of decision counts as decided before everything.
-func deniedSince(k *kept, who map[string]string, decided time.Time) bool {
-	pipeline := proven(who)
-	return slices.ContainsFunc(k.Denials, func(d keptDenial) bool { return maps.Equal(d.Who, pipeline) && decided.Before(d.At) })
+// deniedSince reports whether a person denied a request of a pipeline, told by its token's
+// claims alone, after an approval of it was decided. An approval with no time of decision
+// counts as decided before everything.
+func deniedSince(k *kept, proven string, decided time.Time) bool {
+	return slices.ContainsFunc(k.Denials, func(d keptDenial) bool { return d.Who == proven && decided.Before(d.At) })
 }
 
 // starterOf is who started a run, in the claims that say so, with the issuer they are from.
@@ -233,6 +264,25 @@ func starterOf(r *Request) map[string]string {
 		starter["iss"] = r.Run["iss"]
 	}
 	return starter
+}
+
+// enrolment says which enrolment an approver's name stands for now: a digest of the random
+// handle the enrolment got when it was made. It is "" for a name with no enrolment. When the
+// record cannot be read, it is a value that equals nothing, so that an approval is never laid
+// at the door of an enrolment that could not be told.
+func (s *Service) enrolment(ctx context.Context, name string) string {
+	a, err := loadApprover(ctx, s.Store, name)
+	if err != nil {
+		return "unread " + newToken(8)
+	}
+	return enrolmentOf(a)
+}
+
+func enrolmentOf(a *Approver) string {
+	if a == nil || len(a.Handle) == 0 {
+		return ""
+	}
+	return digest("upds-enrolment\x00" + string(a.Handle))[:32]
 }
 
 // decidedAt is when the first person approved a request.
@@ -293,11 +343,14 @@ func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 	}
 	perms := append([]string{}, r.Permissions...)
 	sort.Strings(perms)
-	// The time counts from now, when the grant was made: the moment the approval took effect.
-	a := keptApproval{Request: r.ID, At: s.now(), Decided: decidedAt(r), Starter: starterOf(r), Target: r.TargetDigest, Who: pipelineOf(t, r),
-		TTL: r.TTL, Approvers: names, Within: within}
+	who := pipelineOf(t, r)
+	a := keptApproval{Request: r.ID, At: s.now(), Decided: decidedAt(r), Starter: starterOf(r), Target: r.TargetDigest, Who: who.All, Proven: who.Proven,
+		TTL: r.TTL, Approvers: names, Enrolled: map[string]string{}, Within: within}
+	for _, name := range names {
+		a.Enrolled[name] = s.enrolment(ctx, name)
+	}
 	err := s.changeKept(ctx, t.Name, func(k *kept) {
-		if deniedSince(k, a.Who, a.Decided) {
+		if deniedSince(k, a.Proven, a.Decided) {
 			// A person denied a request of this pipeline while this grant was being made.
 			// The approval was decided before that, and the denial ended it.
 			return
@@ -358,6 +411,9 @@ func (s *Service) changeKept(ctx context.Context, target string, change func(*ke
 		} else if !errors.Is(err, ErrConflict) {
 			return err
 		}
+		// Several writers on one target's record: approvals, denials and the cleanup, on
+		// several instances. They spread out by a random pause that grows, as update does.
+		time.Sleep(time.Duration(rand.Int64N(int64(attempt+1)*int64(15*time.Millisecond))) + time.Millisecond)
 	}
 	return ErrConflict
 }
@@ -373,7 +429,7 @@ func (s *Service) trim(k *kept) {
 		sort.SliceStable(set.Approvals, func(i, j int) bool { return set.Approvals[i].At.After(set.Approvals[j].At) })
 		perPipeline := map[string]int{}
 		set.Approvals = slices.DeleteFunc(set.Approvals, func(a keptApproval) bool {
-			key := a.Target + "\x00" + pipelineKey(a.Who)
+			key := a.Target + "\x00" + a.Who
 			perPipeline[key]++
 			return perPipeline[key] > maxKeptPerPipeline
 		})
@@ -441,11 +497,13 @@ func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request
 			continue
 		}
 		for _, a := range set.Approvals {
+			// The time counts from when the first approver decided, as the page said: "from
+			// this approval". The grant was made later, and a second approver decided later.
 			window := min(within, time.Duration(a.Within)*time.Second)
-			if window <= 0 || now.Sub(a.At) > window || a.At.After(now) || a.Target != r.TargetDigest || a.Request == r.ID {
+			if window <= 0 || a.Decided.IsZero() || now.Sub(a.Decided) > window || a.Decided.After(now) || a.Target != r.TargetDigest || a.Request == r.ID {
 				continue
 			}
-			if !maps.Equal(a.Who, who) || r.TTL > a.TTL || deniedSince(&k, a.Who, a.Decided) {
+			if a.Who != who.All || r.TTL > a.TTL || deniedSince(&k, a.Proven, a.Decided) {
 				continue
 			}
 			candidates = append(candidates, a)
@@ -469,7 +527,7 @@ func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request
 	}
 	for _, a := range candidates {
 		if counted := s.stillApproved(p, t, r, &a, lookUp); len(counted) > 0 {
-			return &repeat{Request: a.Request, At: a.At, Approvers: counted}
+			return &repeat{Request: a.Request, At: a.Decided, Approvers: counted}
 		}
 	}
 	return nil
@@ -497,6 +555,11 @@ func (s *Service) stillApproved(p *Policy, t *Target, r *Request, a *keptApprova
 	for _, name := range a.Approvers {
 		who, err := lookUp(name)
 		if err != nil || !p.MayDecide(t, who) {
+			continue
+		}
+		if who == nil || who.Enrolment != a.Enrolled[name] {
+			// The name is held by another enrolment today than the one that approved: it
+			// was reset, or given to someone else. The one who approved is not this person.
 			continue
 		}
 		if t.DistinctApprover {

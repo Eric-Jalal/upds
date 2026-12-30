@@ -86,23 +86,26 @@ days. With it, an apply is granted without a person when all of this holds:
   plain part of it, because its page does not tell the approvers that it would;
 * every permission it asks for was in **one** earlier request of the same target, not gathered
   from several;
-* it comes from the same pipeline as that request: the same issuer and subject, the same
-  repository, branch, environment and workflow where the token names them, started the same way
-  (a push, by hand, on a schedule), and the same of every claim the target restricts. What
-  differs from run to run (the run's id, the commit, who started it) is not part of that. A
-  target that lets several repositories or branches ask does not let one of them rest on an
-  approval given to another. On a target that takes requests from pull request comments
+* it comes from the same pipeline as that request: every claim of its token is the same, except
+  the ones that number a run (the run's id, the commit, the machine it ran on) and the ones that
+  say who started it. That is the issuer and the subject, the repository, branch, environment
+  and workflow where the token names them, how the run was started (a push, by hand, on a
+  schedule), and also any claim that upds has never heard of: an unknown claim narrows what
+  counts as the same pipeline, and never widens it. A target that lets several repositories or
+  branches ask does not let one of them rest on an approval given to another. On a target that takes requests from pull request comments
   (`require_lock`), the run of every comment has the same token, so the pull request that
   holds the target's lock is part of it: what people approved for one pull request does not
   stand for another. A runner with one token for all its pull requests, such as an Atlantis
   server, reports which pull request a run is for, and that is compared as well. A runner that
-  does neither is one pipeline to this rule, whatever its pull requests;
+  does neither is one pipeline to this rule, whatever its pull requests. A run whose reported
+  branch, repository or pull request was not taken for its shape is like no other run;
 * its grant goes to the same identity. A grantee that the target builds from the run's id is
   that one run, of the same pipeline every time. A grantee built from anything else, such as
   who started the run, has to be the same one that people approved for;
 * its grant lasts no longer than the one people approved;
 * people approved that request and its grant was made, within the time the target sets, and
-  within the time the approval's own page said. A request writes down, when it is made, how
+  within the time the approval's own page said. The time counts from when the first of them
+  decided. A request writes down, when it is made, how
   long an approval of it stands at most, and its page says that number to every approver,
   whatever the policy says at that moment. A rule that is turned on or made longer while a
   request waits changes nothing for that request: nobody was told. A rule that is made shorter
@@ -112,8 +115,11 @@ days. With it, an apply is granted without a person when all of this holds:
   denial is recorded only once that has taken hold, and it goes by the pipeline's token alone,
   whatever the runner reports about the run and whichever pull request it was for. An approval
   that was decided before a denial does not come to stand afterwards either, when its grant
-  was still being made;
-* as many of those people as the target asks for today are still approvers of the target. On a
+  was still being made. A denial that loses to an approval given at the very same moment is
+  not recorded on the request, and ends what stood all the same: the log says so;
+* as many of those people as the target asks for today are still approvers of the target, each
+  under the same enrolment as then: a name that was reset or given to someone else since is not
+  the person who approved. On a
   target with `distinct_approver`, whoever started this run does not count among them, and
   neither does whoever started the run they approved then, also if the target did not ask for
   that yet. A run whose starter cannot be told is never a repeat, and no repeat rests on one;
@@ -136,13 +142,16 @@ Off is off. On a target without the rule, making a request looks nothing up for 
 approval keeps nothing. Only a denial still does something there: it ends what may stand from a
 time when the rule was on, and writes down when it was.
 
-The rule needs a subject that stays the same from one commit to the next. Where an issuer puts
-the commit into the subject of its tokens, every run is another pipeline to this rule, and a
-person is asked every time.
+The rule needs a token that stays the same from one commit to the next, apart from the claims
+that number a run. Where an issuer puts the commit into the subject of its tokens, or something
+else that differs from run to run into a claim upds does not know as a run's number, every run
+is another pipeline to this rule, and a person is asked every time. The rule then helps
+nothing, and lets nothing through.
 
 What the broker keeps for the rule is one small document per target: the sets of permissions
 people approved, at most 200 of them, of each the latest two approvals per pipeline, at most
-64, and the time of the last denial of each pipeline, at most 200. Nothing older than thirty
+64, and the time of the last denial of each pipeline, at most 200. A pipeline is kept as a
+digest, and an approver as a name with a digest of their enrolment. Nothing older than thirty
 days stays, and nothing of a target that has left the policy. A document that cannot be read
 is replaced by an empty one: nothing of it stands. Looking for a repeat reads that document
 once and each approver it names once, however many applies a target has had.
