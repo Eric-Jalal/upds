@@ -85,7 +85,7 @@ var eventPause = time.Second
 
 // gateInline is how long a caller that changed a request waits for GitHub to be told: a person
 // who approves, a run that asks or is done. What is not told by then is told by the sweep.
-const gateInline = 5 * time.Second
+var gateInline = 5 * time.Second
 
 // Gate is GitHub's question about one workflow run at one environment, and what was answered.
 type Gate struct {

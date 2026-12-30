@@ -182,6 +182,10 @@ type flakyStore struct {
 	after func(key string)
 	// beforeDelete is called right before a key is deleted.
 	beforeDelete func(key string)
+	// failGet says whether reading a key fails, and hangList whether listing a prefix never
+	// answers: it then waits until its context is over.
+	failGet  func(key string) bool
+	hangList func(prefix string) bool
 	// obeys makes a write fail when its context is over, as a store on a network does.
 	obeys bool
 	// lists counts how often the keys under each prefix were listed, and failList says
@@ -207,6 +211,30 @@ func (s *flakyStore) Put(ctx context.Context, key string, value []byte, ifVersio
 	return ver, err
 }
 
+func (s *flakyStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	s.mu.Lock()
+	fail := s.failGet
+	s.mu.Unlock()
+	if fail != nil && fail(key) {
+		return nil, "", errors.New("the store is away")
+	}
+	return s.Store.Get(ctx, key)
+}
+
+// failingGet makes the reading of some keys fail.
+func (s *flakyStore) failingGet(fail func(key string) bool) {
+	s.mu.Lock()
+	s.failGet = fail
+	s.mu.Unlock()
+}
+
+// hangingList makes the listing of some prefixes wait until the caller's time is over.
+func (s *flakyStore) hangingList(hang func(prefix string) bool) {
+	s.mu.Lock()
+	s.hangList = hang
+	s.mu.Unlock()
+}
+
 func (s *flakyStore) Delete(ctx context.Context, key string) error {
 	s.mu.Lock()
 	before := s.beforeDelete
@@ -230,8 +258,12 @@ func (s *flakyStore) List(ctx context.Context, prefix string) ([]string, error) 
 		s.lists = map[string]int{}
 	}
 	s.lists[prefix]++
-	fail := s.failList
+	fail, hang := s.failList, s.hangList
 	s.mu.Unlock()
+	if hang != nil && hang(prefix) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if fail != nil && fail(prefix) {
 		return nil, errors.New("the store is away")
 	}
@@ -2599,16 +2631,30 @@ func TestSweepFromOutsideWaitsForTheSweepUnderWay(t *testing.T) {
 	}
 	// A caller whose time runs out does not wait for good. For a call from outside that is no
 	// failure: the sweep under way goes on. The service's own sweep says that it had no turn.
-	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-	if did, err := f.svc.SweepIfDue(short, 30*time.Second); err != nil || did {
-		t.Fatalf("a call from outside whose time ran out: swept %v, %v", did, err)
+	short := func(call func(ctx context.Context) result) result {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		back := make(chan result, 1)
+		go func() { back <- call(ctx) }()
+		select {
+		case got := <-back:
+			return got
+		case <-time.After(10 * time.Second):
+			close(release)
+			t.Fatal("a caller whose time ran out still waits for its turn")
+			return result{}
+		}
 	}
-	cancel()
-	short, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
-	if err := f.svc.Sweep(short); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("a sweep that got no turn in its time: %v", err)
+	if got := short(func(ctx context.Context) result {
+		did, err := f.svc.SweepIfDue(ctx, 30*time.Second)
+		return result{did, err}
+	}); got.err != nil || got.did {
+		t.Fatalf("a call from outside whose time ran out: swept %v, %v", got.did, got.err)
 	}
-	cancel()
+	if got := short(func(ctx context.Context) result { return result{false, f.svc.Sweep(ctx)} }); !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("a sweep that got no turn in its time: %v", got.err)
+	}
 	close(release)
 	if err := <-own; err != nil {
 		t.Fatal(err)
@@ -2874,6 +2920,28 @@ func TestGateLogSaysAnErrorOnlyForTheServicesOwn(t *testing.T) {
 	if !strings.Contains(log.String(), "event=gate.failed") || !strings.Contains(log.String(), "level=WARN") || strings.Contains(log.String(), "level=ERROR") {
 		t.Fatalf("an answer GitHub did not take, in the log:\n%s", log.String())
 	}
+	// No time left, because another gate of the same slot is being answered: the sweep makes
+	// up for that as well.
+	f = newGateFixture(t)
+	f.svc.Log = slog.New(slog.NewTextHandler(&log, nil))
+	inline := gateInline
+	gateInline = 50 * time.Millisecond
+	defer func() { gateInline = inline }()
+	r, _ = f.ask("1")
+	f.asked(1001)
+	slot := f.svc.gateSlot("prod", "777")
+	slot <- struct{}{}
+	log.Reset()
+	f.approve(r)
+	<-slot
+	if !strings.Contains(log.String(), "event=gate.failed") || !strings.Contains(log.String(), "level=WARN") || strings.Contains(log.String(), "level=ERROR") {
+		t.Fatalf("an answer there was no time for, in the log:\n%s", log.String())
+	}
+	f.sweep()
+	if got := f.gh.last(t); got.State != GateApproved {
+		t.Fatalf("the sweep did not make up for it: %+v", got)
+	}
+
 	// The same with the service's own store away.
 	f = newGateFixture(t)
 	store = f.flaky()
@@ -2885,5 +2953,90 @@ func TestGateLogSaysAnErrorOnlyForTheServicesOwn(t *testing.T) {
 	f.approve(r)
 	if !strings.Contains(log.String(), "event=gate.failed") || !strings.Contains(log.String(), "level=ERROR") {
 		t.Fatalf("an answer that could not be written down, in the log:\n%s", log.String())
+	}
+}
+
+// A sweep ends in a time and gives its turn up. One whose store never answered would hold every
+// later sweep up.
+func TestSweepEndsInTime(t *testing.T) {
+	f := newGateFixture(t)
+	store := f.flaky()
+	limit := sweepLimit
+	sweepLimit = 50 * time.Millisecond
+	defer func() { sweepLimit = limit }()
+	store.hangingList(func(prefix string) bool { return prefix == "open/" })
+	done := make(chan error, 1)
+	go func() { done <- f.svc.Sweep(context.Background()) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a sweep whose store never answers: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a sweep whose store never answers does not end")
+	}
+	store.hangingList(nil)
+	f.sweep()
+}
+
+// A gate whose answer was given up is asked about again at the moment its mark is taken away: a
+// person had GitHub send the event once more. It is the same asking, with no answer again, and
+// it keeps its mark.
+func TestGateGivenUpAndAskedAgainKeepsItsMark(t *testing.T) {
+	f := newGateFixture(t)
+	store := f.flaky()
+	ctx := context.Background()
+	// The grant lasts two hours, so that it outlasts the hour its approval is tried for.
+	r, poll, err := f.askOnly("1", func(in *CreateInput) { in.TTL = "2h" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.keep(r, poll)
+	f.approve(r)
+	f.gh.set(errors.New("github: 502"), nil)
+	if got := f.asked(1001); got != GateWaiting {
+		t.Fatalf("GitHub asks and takes no answer: %q", got)
+	}
+	raced := false
+	store.deleting(func(key string) {
+		if key == gateOpenKey("prod", "777") && !raced {
+			raced = true
+			if _, _, err := f.svc.writeAsking(ctx, gateQuestion(1001), 777, 1); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	f.later(gateApprovalPatience + time.Minute)
+	f.sweep()
+	if g := f.gate(); !raced || g.Answer != "" || !f.open() {
+		t.Fatalf("raced %v, the gate's answer is %q, and it has its mark: %v", raced, g.Answer, f.open())
+	}
+	f.gh.set(nil, nil)
+	f.sweep()
+	if got := f.gh.answers(); got != "approved" || f.open() {
+		t.Fatalf("after GitHub came back it was told %q, open %v", got, f.open())
+	}
+}
+
+// The gate cannot be read once its mark is gone: the mark is put back, and the next sweep looks
+// at the gate again.
+func TestGateThatCannotBeReadKeepsItsMark(t *testing.T) {
+	f := newGateFixture(t)
+	store := f.flaky()
+	r, _ := f.ask("1")
+	f.approve(r)
+	store.deleting(func(key string) {
+		if key == gateOpenKey("prod", "777") {
+			store.failingGet(func(key string) bool { return key == gateKey("prod", "777") })
+		}
+	})
+	if got := f.asked(1001); got != GateApproved || !f.open() {
+		t.Fatalf("the gate could not be read after its answer: %q, and it has its mark: %v", got, f.open())
+	}
+	store.deleting(nil)
+	store.failingGet(nil)
+	f.sweep()
+	if got := f.gh.answers(); got != "approved" || f.open() {
+		t.Fatalf("after the sweep GitHub was told %q, open %v", got, f.open())
 	}
 }

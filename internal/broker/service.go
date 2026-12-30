@@ -1126,7 +1126,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 
 // sweepLimit is the longest one sweep takes. A sweep holds the turn, and a call that never
 // came back would hold it for good: what a sweep did not get to is done by the next.
-const sweepLimit = 10 * time.Minute
+var sweepLimit = 10 * time.Minute
 
 // sweepTurn waits for the sweep that is under way, if one is, and takes the next turn. It
 // gives up when the caller's time is over.
