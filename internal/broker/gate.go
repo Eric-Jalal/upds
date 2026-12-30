@@ -276,14 +276,13 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 	}
 	key := gateKey(t.Name, run)
 	s.gateMu.Lock()
-	again, open := false, true
+	again := false
 	_, err = update(ctx, s.Store, key, func(g *Gate) error {
 		// The same asking, delivered again: what is written stays, and so does its answer.
 		again = (asked.Deployment != 0 && asked.Deployment == g.Deployment) || (asked.Delivery != "" && asked.Delivery == g.Delivery)
 		if !again {
 			*g = asked
 		}
-		open = g.Answer == ""
 		return nil
 	})
 	if errors.Is(err, ErrNotFound) {
@@ -292,9 +291,10 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 			err = nil // the same event, taken twice at one moment: one of the two wrote it
 		}
 	}
-	if err == nil && open {
-		// Kept as open for the sweep, also when the event comes again: the mark may be
-		// missing if the service stopped between the two writes the first time.
+	if err == nil {
+		// Marked as open for the sweep, also when the event comes again: the mark may be
+		// missing if the service stopped between the two writes the first time. The mark of a
+		// gate that has its answer is taken away again a few lines on, where it is settled.
 		_, err = s.Store.Put(ctx, gateOpenKey(t.Name, run), []byte("{}"), "")
 		if errors.Is(err, ErrConflict) {
 			err = nil // open already

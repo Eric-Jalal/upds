@@ -198,12 +198,15 @@ targets:
 The job that plans then asks with `upds request --phase plan --target prod-plan`, and with
 `upds request plan.json --plan-file tf.plan --gate --target prod`.
 
-How the trust is written is the cloud's matter: on Google Cloud the binding that lets a federated
-identity act as the service account names the subject of the environment's jobs and not the
-whole repository, and on AWS the role's trust policy has a condition on the token's subject. Take
-the form of the subject from GitHub's page or from a token of your own repository, not from an
-example: the page says that repositories created after 15 July 2026 get another default form of
-the subject, one that carries the ids of the owner and of the repository.
+How the trust is written is the cloud's matter. On AWS the role's trust policy has a condition
+on the token's subject, and the [AWS target example](../deploy/aws-target) writes it when
+`github_environment` is set. On Google Cloud the binding that lets a federated identity act as
+the service account names the subject of the environment's jobs and not the whole repository.
+
+Check the form of the subject against a token of your own repository. The example writes the
+form GitHub's page gives for older repositories, and the page says that repositories created
+after 15 July 2026 get another default form, one that carries the ids of the owner and of the
+repository.
 
 ## What GitHub is told
 

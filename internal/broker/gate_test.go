@@ -562,6 +562,12 @@ func TestGateJobRunAgainAlone(t *testing.T) {
 		if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateApproved || f.gh.answers() != "note approved" {
 			t.Fatalf("the same delivery again: %q %v, told %q", got, err, f.gh.answers())
 		}
+		// And the same deployment under another delivery is the same question too.
+		ev = gateQuestion(1001)
+		ev.Delivery = "sent-once-more"
+		if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateApproved || f.gh.answers() != "note approved" {
+			t.Fatalf("the same deployment under another delivery: %q %v, told %q", got, err, f.gh.answers())
+		}
 	})
 }
 
@@ -826,6 +832,46 @@ func TestGateReadsNothingOffAnotherRequest(t *testing.T) {
 	}
 	if no := f.gh.last(t); !strings.Contains(no.Comment, "taken by a job of an earlier attempt") {
 		t.Fatalf("the rejection: %q", no.Comment)
+	}
+}
+
+// takesAnyCallback is a client that reads a run out of whatever it is given.
+type takesAnyCallback struct {
+	*gateGitHub
+	asked int
+}
+
+func (c *takesAnyCallback) CallbackRun(string, string) (int64, error) {
+	c.asked++
+	return 777, nil
+}
+
+// What an event names is looked at by the service itself, before its client for GitHub is asked
+// anything: the service does not lean on the client to turn a bad name away.
+func TestGateEventNamesAreCheckedFirst(t *testing.T) {
+	f := newGateFixture(t)
+	client := &takesAnyCallback{gateGitHub: f.gh}
+	f.svc.Deployments = client
+	for name, change := range map[string]func(*GateEvent){
+		"a repository with a path":    func(ev *GateEvent) { ev.Repository = "acme/infra/../other" },
+		"a repository with one name":  func(ev *GateEvent) { ev.Repository = "infra" },
+		"a repository with a pattern": func(ev *GateEvent) { ev.Repository = "acme/*" },
+		"no repository":               func(ev *GateEvent) { ev.Repository = "" },
+		"no environment":              func(ev *GateEvent) { ev.Environment = "" },
+		"an environment of 300 bytes": func(ev *GateEvent) { ev.Environment = strings.Repeat("e", 300) },
+	} {
+		ev := gateQuestion(1001)
+		change(&ev)
+		if got, err := f.svc.GateAsked(context.Background(), ev); status(err) != 400 {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+	if client.asked != 0 || f.gh.answers() != "" {
+		t.Fatalf("the client was asked %d times and GitHub told %q for events with bad names", client.asked, f.gh.answers())
+	}
+	// The same client with a good event is asked, once.
+	if got, err := f.svc.GateAsked(context.Background(), gateQuestion(1001)); err != nil || got != GateWaiting || client.asked != 1 {
+		t.Fatalf("a good event: %q %v, the client was asked %d times", got, err, client.asked)
 	}
 }
 
