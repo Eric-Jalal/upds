@@ -810,6 +810,18 @@ func TestGateWhenARunIsStartedAgain(t *testing.T) {
 			t.Fatalf("the claim of the later attempt's job: %v", err)
 		}
 	})
+	// The same, and the earlier attempt's request is denied while the later attempt's job
+	// waits: the job is told at once. A request that ends under a job's eyes is that job's.
+	t.Run("the earlier attempt's request ends while the later attempt's job waits", func(t *testing.T) {
+		f := newGateFixture(t)
+		r, _ := f.ask("1")
+		f.askedIn(2, 1001)
+		f.later(time.Minute)
+		f.deny(r)
+		if no := f.gh.last(t); f.gh.answers() != "note rejected" || !strings.Contains(no.Comment, "was denied") {
+			t.Fatalf("GitHub was told %q, last %+v", f.gh.answers(), no)
+		}
+	})
 	// The request ended before GitHub asked, and the asking is of a later attempt: the job
 	// that plans may be on its way to ask again.
 	t.Run("the earlier attempt's request was denied", func(t *testing.T) {
@@ -866,6 +878,28 @@ func TestGateWhenARunIsStartedAgain(t *testing.T) {
 		// and the first takes it then.
 		f = newGateFixture(t)
 		r, _ = f.ask("1")
+		f.asked(1001)
+		f.approve(r)
+		f.later(time.Minute)
+		f.gh.set(errors.New("github: 502"), nil)
+		if got := f.asked(1002); got != GateWaiting {
+			t.Fatalf("a second job while GitHub takes no answer: %q", got)
+		}
+		f.later(time.Minute)
+		f.claim("1", r)
+		f.gh.set(nil, nil)
+		f.sweep()
+		if no := f.gh.last(t); f.gh.answers() != "note approved rejected" || !strings.Contains(no.Comment, "taken by another job of the run") {
+			t.Fatalf("GitHub was told %q, last %+v", f.gh.answers(), no)
+		}
+	})
+	// And the same when GitHub does not say which attempt the jobs are of: a job that
+	// another asking let go, and that took the request after this asking came, is of the
+	// same attempt as this asking's job, for a run is not started again while it runs.
+	t.Run("a second job, and GitHub does not say which attempt", func(t *testing.T) {
+		f := newGateFixture(t)
+		f.gh.noAttempt = errors.New("github: 502")
+		r, _ := f.ask("1")
 		f.asked(1001)
 		f.approve(r)
 		f.later(time.Minute)

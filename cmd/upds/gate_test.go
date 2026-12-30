@@ -379,6 +379,9 @@ func TestGateFlags(t *testing.T) {
 // An approval service from before gates makes a request that waits for its own job. With --gate
 // that would be a request nobody waits for: it is taken back, and the step fails.
 func TestGateWithAServiceThatKnowsNoGates(t *testing.T) {
+	// Not as a job of GitHub Actions, where the tool also prints a line that hides its token
+	// in the log: the test is run by one.
+	t.Setenv("GITHUB_ACTIONS", "")
 	b := newTestBroker(t, "pending")
 	dir := t.TempDir()
 	token, planFile := filepath.Join(dir, "token"), filepath.Join(dir, "tf.plan")
@@ -507,6 +510,9 @@ func TestGateClaimThenDone(t *testing.T) {
 // The job that applies holds the plan it gets against the digest that was approved, whatever
 // the service sends: a plan with another digest is not written and nothing runs.
 func TestGateFetchedPlanIsHeldAgainstTheApprovedOne(t *testing.T) {
+	// Not as a job of GitHub Actions, where the tool also prints a line that hides its token
+	// in the log: the test is run by one.
+	t.Setenv("GITHUB_ACTIONS", "")
 	approved := sha256.Sum256([]byte("the approved plan"))
 	ended := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -604,6 +610,9 @@ func TestGateFetchedPlanIsCheckedAgainBeforeTheCommand(t *testing.T) {
 // heard. The tool asks again with the digest of the same token, which it made up itself, so the
 // request is its own either way. What the service refuses is its answer, and is not asked again.
 func TestGateClaimIsAskedAgainWhenNoAnswerComes(t *testing.T) {
+	// Not as a job of GitHub Actions, where the tool also prints a line that hides its token
+	// in the log: the test is run by one.
+	t.Setenv("GITHUB_ACTIONS", "")
 	old := claimPause
 	claimPause = 10 * time.Millisecond
 	defer func() { claimPause = old }()
@@ -690,6 +699,9 @@ func TestGateClaimIsAskedAgainWhenNoAnswerComes(t *testing.T) {
 
 // A service that cannot be reached at all is asked three times, and then the step fails.
 func TestGateClaimGivesUp(t *testing.T) {
+	// Not as a job of GitHub Actions, where the tool also prints a line that hides its token
+	// in the log: the test is run by one.
+	t.Setenv("GITHUB_ACTIONS", "")
 	old := claimPause
 	claimPause = 10 * time.Millisecond
 	defer func() { claimPause = old }()
