@@ -195,7 +195,8 @@ declaration does not list. This is how the generated catalogs are checked, too.
 * `upds permissions`, `role` and `grant` read the declarations of the providers in
   `.terraform/providers` (or `--providers DIR`). A provider's own declaration takes precedence
   over the catalogs upds generates from provider source, and a directory passed with
-  `--manifests` refines both.
+  `--manifests` refines both. Where Terraform or OpenTofu linked a provider from a plugin cache
+  or a mirror in place of copying it, upds follows the link.
 * A declaration speaks for its own provider's resources and for no other's. upds matches the
   `provider.source` of the declaration with the provider address the plan gives each resource.
   `registry.terraform.io` and `registry.opentofu.org` name the same providers, and case does not

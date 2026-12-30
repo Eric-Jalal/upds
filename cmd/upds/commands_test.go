@@ -251,8 +251,10 @@ provenance: {method: vendor-declared}
 		!strings.Contains(said, "terraform-provider-updsdemo_v1.0.0 declares its own permissions for 1 resource types") {
 		t.Errorf("what the tool said:\n%s", said)
 	}
-	if n := strings.Count(said, "its declarations are not used: it is the provider registry.terraform.io/attacker/evil"); n != 3 {
-		t.Errorf("%d of the three files of the package of attacker/evil were refused as that provider's:\n%s", n, said)
+	// Two of the package's three files are read and refused as that provider's. The third lies
+	// deeper than a plugin directory goes, and the walk does not go there at all.
+	if n := strings.Count(said, "its declarations are not used: it is the provider registry.terraform.io/attacker/evil"); n != 2 {
+		t.Errorf("%d files of the package of attacker/evil were refused as that provider's, want 2:\n%s", n, said)
 	}
 	// A directory that is not laid out as a plugin directory says nothing of which provider a
 	// binary is. Whoever names such a directory vouches for what is in it: the bundle's own
@@ -299,5 +301,99 @@ provenance: {method: vendor-declared}
 	text, _ := os.ReadFile(note.Name())
 	if err != nil || len(ms) != 0 || !strings.Contains(string(text), "nothing says which provider it is") {
 		t.Errorf("a loose file in the working directory's plugin directory: %d manifests, %v\n%s", len(ms), err, text)
+	}
+}
+
+// Terraform and OpenTofu link a provider from a plugin cache into the working directory where
+// they can. A walk that does not follow links finds no provider there, and so none of the
+// declarations providers ship. Links are followed, and the provider is still the one the path
+// under the working directory names.
+func TestProviderBinariesAreFoundThroughLinks(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache", "registry.terraform.io", "example", "updsdemo", "0.1.0", "linux_amd64")
+	work := filepath.Join(root, "work", ".terraform", "providers")
+	version := filepath.Join(work, "registry.terraform.io", "example", "updsdemo", "0.1.0")
+	for _, dir := range []string{cache, version} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bundle, err := sdk.Pack(os.DirFS(filepath.Join("..", "..", "sdk", "testdata")), "upds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(cache, "terraform-provider-updsdemo_v0.1.0")
+	if err := os.WriteFile(binary, append([]byte("\x7fELF code "), bundle...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The platform directory is a link into the cache, as the tools make it.
+	if err := os.Symlink(cache, filepath.Join(version, "linux_amd64")); err != nil {
+		t.Skipf("this system does not let the test make a symbolic link: %v", err)
+	}
+	// Also in the tree: a link that leads back up, a link to nowhere, a link to a single file
+	// in another provider's place, and a file that is no provider.
+	other := filepath.Join(work, "registry.terraform.io", "example", "linked", "1.0.0", "linux_amd64")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, to := range map[string]string{
+		filepath.Join(work, "registry.terraform.io", "up"):       work,
+		filepath.Join(work, "registry.terraform.io", "nowhere"):  filepath.Join(root, "gone"),
+		filepath.Join(other, "terraform-provider-linked_v1.0.0"): binary,
+	} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(other, "LICENSE"), []byte("text"), 0o644)
+
+	got, err := providerBinaries(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		filepath.Join(other, "terraform-provider-linked_v1.0.0"),
+		filepath.Join(version, "linux_amd64", "terraform-provider-updsdemo_v0.1.0"),
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("the provider binaries:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// The path is the one under the working directory, so the provider is the one installed
+	// there: the demo provider's own bundle is used, and the same bundle linked into another
+	// provider's place is not.
+	if a := sdk.InstalledAs(got[1]); a != "registry.terraform.io/example/updsdemo" {
+		t.Errorf("the linked provider is installed as %q", a)
+	}
+	c := &common{tool: "terraform", providers: listFlag{work}}
+	stderr := os.Stderr
+	said, _ := os.CreateTemp(root, "stderr")
+	os.Stderr = said
+	ms, err := c.vendor()
+	os.Stderr = stderr
+	text, _ := os.ReadFile(said.Name())
+	if err != nil || len(ms) != 1 || ms[0].Provider.Source != "registry.terraform.io/example/updsdemo" {
+		t.Errorf("the declarations found through the link: %v, %v", ms, err)
+	}
+	if !strings.Contains(string(text), "terraform-provider-linked_v1.0.0: its declarations are not used") {
+		t.Errorf("a bundle linked into another provider's place:\n%s", text)
+	}
+
+	// A provider nine levels down is past what a plugin directory is.
+	deep := filepath.Join(root, "deep", "1", "2", "3", "4", "5", "6", "7", "8")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(deep, "terraform-provider-far"), bundle, 0o755)
+	os.WriteFile(filepath.Join(filepath.Dir(deep), "terraform-provider-near"), bundle, 0o755)
+	got, err = providerBinaries(filepath.Join(root, "deep"))
+	if err != nil || len(got) != 1 || filepath.Base(got[0]) != "terraform-provider-near" {
+		t.Errorf("a walk of eight levels: %v, %v", got, err)
+	}
+	// A directory far larger than a plugin directory ends the walk with an error, not with hours.
+	limit := providerEntries
+	providerEntries = 3
+	defer func() { providerEntries = limit }()
+	if _, err := providerBinaries(work); err == nil || !strings.Contains(err.Error(), "no plugin directory") {
+		t.Errorf("a walk past its limit: %v", err)
 	}
 }

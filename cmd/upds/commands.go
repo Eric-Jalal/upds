@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -65,29 +64,31 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 	}
 	var out []*manifest.Manifest
 	for _, dir := range dirs {
-		err := filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() || !strings.HasPrefix(e.Name(), "terraform-provider-") {
-				return err
-			}
+		binaries, err := providerBinaries(dir)
+		if err != nil {
+			return nil, fmt.Errorf("providers in %s: %w", dir, err)
+		}
+		for _, path := range binaries {
+			name := filepath.Base(path)
 			ms, err := sdk.FindFile(path)
 			if refused := (*sdk.Refused)(nil); errors.As(err, &refused) {
 				// Whoever shipped it meant it to be read. Say why it is not, and go on without it.
-				fmt.Fprintf(os.Stderr, "upds: %s: %v\n", e.Name(), err)
-				return nil
+				fmt.Fprintf(os.Stderr, "upds: %s: %v\n", name, err)
+				continue
 			}
 			if err != nil {
-				return err
+				return nil, fmt.Errorf("providers in %s: %w", dir, err)
 			}
 			if len(ms) == 0 {
-				return nil
+				continue
 			}
 			// Which provider a file belongs to comes from where the tool installed it, not from
 			// what the file says of itself: a bundle that names another provider would change
 			// what is asked for that provider's resources.
 			installed := sdk.InstalledUnder(dir, path)
 			if err := sdk.SpeaksFor(ms, installed); err != nil {
-				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: %v\n", e.Name(), err)
-				return nil
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: %v\n", name, err)
+				continue
 			}
 			// Where the place says nothing, the file's own word is taken in one case only: the
 			// file lies right in a directory that was named by hand. Further down, a directory
@@ -96,26 +97,82 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 			loose := filepath.Dir(path) == filepath.Clean(dir)
 			switch {
 			case installed != "":
-				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", name, len(ms))
 			case byHand && loose:
-				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types, as %s by its own word\n", e.Name(), len(ms), sdk.Provider(ms))
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types, as %s by its own word\n", name, len(ms), sdk.Provider(ms))
 			case byHand:
-				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: nothing says which provider it is. Name the plugin directory itself with --providers (such as .terraform/providers), or a directory the binary lies right in\n", e.Name())
-				return nil
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: nothing says which provider it is. Name the plugin directory itself with --providers (such as .terraform/providers), or a directory the binary lies right in\n", name)
+				continue
 			default:
-				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: it is not where a provider is installed, so nothing says which provider it is\n", e.Name())
-				return nil
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: it is not where a provider is installed, so nothing says which provider it is\n", name)
+				continue
 			}
 			for _, m := range ms {
-				m.Origin = "provider:" + e.Name()
+				m.Origin = "provider:" + name
 			}
 			out = append(out, ms...)
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("providers in %s: %w", dir, err)
 		}
 	}
+	return out, nil
+}
+
+// A plugin directory is six levels deep: host, namespace, name, version, platform, and the
+// binary. A walk that follows links goes a little deeper than that and no further, and gives
+// up on a directory tree that is far larger than any plugin directory.
+const providerDepth = 8
+
+// providerEntries is how many entries the walk reads before it gives up. A mirror of many
+// providers in many versions has thousands. A link that leads to the root of a disk has more.
+var providerEntries = 200000
+
+// providerBinaries lists the files named terraform-provider-* under dir, in a fixed order.
+//
+// Terraform and OpenTofu link a provider from a plugin cache or a mirror into the working
+// directory where they can, in place of copying it. So a symbolic link is followed, to a
+// directory as to a file. The path that is returned is the one under dir, the place the tool
+// installed the provider at, and not where a link leads. Each directory is entered once, so a
+// link that leads back up ends there.
+func providerBinaries(dir string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	entries := 0
+	var walk func(path string, depth int) error
+	walk = func(path string, depth int) error {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil || seen[real] {
+			return nil // a link to nowhere, or a place that was walked already
+		}
+		seen[real] = true
+		list, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		for _, e := range list {
+			if entries++; entries > providerEntries {
+				return fmt.Errorf("more than %d entries: this is no plugin directory", providerEntries)
+			}
+			full := filepath.Join(path, e.Name())
+			info, err := os.Stat(full) // through a link, to what it leads to
+			if err != nil {
+				continue // a link to nowhere
+			}
+			switch {
+			case info.IsDir():
+				if depth < providerDepth {
+					if err := walk(full, depth+1); err != nil {
+						return err
+					}
+				}
+			case info.Mode().IsRegular() && strings.HasPrefix(e.Name(), "terraform-provider-"):
+				out = append(out, full)
+			}
+		}
+		return nil
+	}
+	if err := walk(dir, 1); err != nil {
+		return nil, err
+	}
+	sort.Strings(out)
 	return out, nil
 }
 
