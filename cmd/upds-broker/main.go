@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -668,7 +669,7 @@ func repeats(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	rep, err := svc.RepeatReport(ctx, p, *target, windows, time.Now().AddDate(0, 0, -*days))
+	rep, err := svc.RepeatReport(ctx, p, *target, windows, time.Now().UTC().AddDate(0, 0, -*days))
 	if err != nil {
 		return err
 	}
@@ -681,7 +682,8 @@ func repeats(args []string, out io.Writer) error {
 	return nil
 }
 
-// repeatWindows reads the values of repeat_within to count for: each a time a target may set.
+// repeatWindows reads the values of repeat_within to count for: each a time a target may set,
+// each once.
 func repeatWindows(text string) ([]time.Duration, error) {
 	var out []time.Duration
 	for _, part := range strings.Split(text, ",") {
@@ -689,34 +691,38 @@ func repeatWindows(text string) ([]time.Duration, error) {
 		if err != nil || d < time.Hour || d > broker.MaxRepeat {
 			return nil, fmt.Errorf("repeats: --within %q: each value is a time between 1h and %s, such as 168h", part, broker.MaxRepeat)
 		}
-		out = append(out, d)
+		if !slices.Contains(out, d) {
+			out = append(out, d)
+		}
 	}
 	return out, nil
 }
 
 // printRepeats writes the report for a person.
 func printRepeats(out io.Writer, rep *broker.RepeatReport, days int, t *broker.Target) {
-	fmt.Fprintf(out, "target %s, requests made in the last %d days (since %s):\n", rep.Target, days, rep.Since.Format("2006-01-02"))
+	fmt.Fprintf(out, "target %s, requests made in the last %d days (since %s UTC):\n", rep.Target, days, rep.Since.Format("2006-01-02 15:04"))
 	fmt.Fprintf(out, "  %d applies were granted, %d of them with nothing risky and nothing destroyed\n", rep.Applies, rep.Plain)
+	if rep.Unread > 0 {
+		fmt.Fprintf(out, "  %d stored requests cannot be read as requests and are left out\n", rep.Unread)
+	}
 	if rep.Applies == 0 {
 		fmt.Fprintln(out, "  nothing to count")
+		return
 	}
 	for _, w := range rep.Windows {
-		share := 0
-		if rep.Applies > 0 {
-			share = 100 * w.Repeats / rep.Applies
-		}
-		fmt.Fprintf(out, "  repeat_within %-6s %d would have been granted without a person (%d %%), people asked for %d\n", w.Within, w.Repeats, share, w.Asked)
-	}
-	if rep.Unread > 0 {
-		fmt.Fprintf(out, "  %d stored requests could not be read and are left out\n", rep.Unread)
+		fmt.Fprintf(out, "  repeat_within %s: %d granted without a person (%d %%), %d still asked for\n", w.Within, w.Repeats, 100*w.Repeats/rep.Applies, w.Asked)
 	}
 	now := "off"
 	if t != nil && t.RepeatWithin > 0 {
 		now = time.Duration(t.RepeatWithin).String()
 	}
 	fmt.Fprintf(out, "The target's repeat_within is %s today. Counted as the rule itself works, from the requests the\n", now)
-	fmt.Fprintln(out, "broker keeps. Approvers are taken as they were: whether each is still one today is not asked.")
+	fmt.Fprintln(out, "broker keeps. The rule never decides a risky or a destroying apply: those are among the ones still")
+	fmt.Fprintln(out, "asked for. Approvers are taken as they were: whether each is still one today is not asked.")
+	if rep.NoClaimsDigest > 0 {
+		fmt.Fprintf(out, "%d applies were stored before the broker kept a digest of the token's claims. Which pipeline they are\n", rep.NoClaimsDigest)
+		fmt.Fprintln(out, "of is told by the claims as the request keeps them, which is less exact than the rule is today.")
+	}
 }
 
 func policyCmd(args []string) error {

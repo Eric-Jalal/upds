@@ -152,21 +152,30 @@ keeps every request, and a command plays them again:
 
 ```console
 $ upds-broker repeats --config broker.yaml --target prod
-target prod, requests made in the last 30 days (since 2026-11-30):
+target prod, requests made in the last 30 days (since 2026-11-30 07:00 UTC):
   412 applies were granted, 380 of them with nothing risky and nothing destroyed
-  repeat_within 24h0m0s 118 would have been granted without a person (28 %), people asked for 294
-  repeat_within 168h0m0s 301 would have been granted without a person (73 %), people asked for 111
-  repeat_within 720h0m0s 340 would have been granted without a person (82 %), people asked for 72
+  repeat_within 24h: 118 granted without a person (28 %), 294 still asked for
+  repeat_within 168h: 301 granted without a person (73 %), 111 still asked for
+  repeat_within 720h: 340 granted without a person (82 %), 72 still asked for
 The target's repeat_within is off today. Counted as the rule itself works, from the requests the
-broker keeps. Approvers are taken as they were: whether each is still one today is not asked.
+broker keeps. The rule never decides a risky or a destroying apply: those are among the ones still
+asked for. Approvers are taken as they were: whether each is still one today is not asked.
 ```
 
 The figures above are made up to show the shape of the output. The count follows the rule: an
-apply that is counted as a repeat is no approval to rest on, a person's denial ends what stood,
-another pipeline or another state of the target is no repeat, and on a target with
-`distinct_approver` an approver who started this run or the run they approved does not count.
-It reads, and changes nothing. `--within` takes other times, `--days` another span, and `--json`
-gives the numbers to draw.
+apply that is counted as a repeat is no approval to rest on, a person's denial of any request of
+the target ends what stood, an approval stands only from the moment its grant was made, of each
+set of permissions only the latest approvals are kept, another pipeline or another state of the
+target is no repeat, and on a target with `distinct_approver` an approver who started this run
+or the run they approved does not count.
+
+It reads, and changes nothing. It reads every request the broker keeps, once, sixteen at a time,
+since only a request itself says which target and which day it is of: on a store with a year of
+requests that takes a while. If the store fails on the way, the command fails: a count over a
+part of the history would look like one over all of it. Requests that were stored before the
+broker kept a digest of the token's claims are counted, and the output says how many they are:
+which pipeline they are of is told less exactly. `--within` takes other times, `--days` another
+span, and `--json` gives the numbers to draw.
 
 The rule needs a token that stays the same from one commit to the next, apart from the claims
 that number a run. Where an issuer puts the commit into the subject of its tokens, or something

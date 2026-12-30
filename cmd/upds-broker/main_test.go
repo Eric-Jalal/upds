@@ -16,9 +16,9 @@ import (
 
 // The values of repeat_within the report is asked for are times a target may set.
 func TestRepeatWindows(t *testing.T) {
-	got, err := repeatWindows("24h, 168h,720h")
+	got, err := repeatWindows("24h, 168h,720h, 24h,1440m")
 	if err != nil || len(got) != 3 || got[0] != 24*time.Hour || got[1] != 168*time.Hour || got[2] != 720*time.Hour {
-		t.Errorf("three times: %v, %v", got, err)
+		t.Errorf("three times, each once: %v, %v", got, err)
 	}
 	for _, bad := range []string{"30m", "721h", "a week", "", "24h,,168h"} {
 		if _, err := repeatWindows(bad); err == nil || !strings.Contains(err.Error(), "between 1h and") {
@@ -65,10 +65,12 @@ func TestRepeatsCommand(t *testing.T) {
 		"3 applies were granted, 3 of them with nothing risky and nothing destroyed",
 		// A day: the second rests on the first, the third is more than a day after the first
 		// approval was decided and asks a person. A week: both rest on the first.
-		"repeat_within 24h0m0s 1 would have been granted without a person (33 %), people asked for 2",
-		"repeat_within 168h0m0s 2 would have been granted without a person (66 %), people asked for 1",
+		"repeat_within 24h: 1 granted without a person (33 %), 2 still asked for",
+		"repeat_within 168h: 2 granted without a person (66 %), 1 still asked for",
 		"The target's repeat_within is off today.",
 		"Approvers are taken as they were",
+		// These requests were written by hand, with no digest of the token's claims.
+		"3 applies were stored before the broker kept a digest of the token's claims",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output does not say %q:\n%s", want, out.String())
@@ -82,6 +84,14 @@ func TestRepeatsCommand(t *testing.T) {
 	var rep broker.RepeatReport
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil || rep.Applies != 3 || len(rep.Windows) != 1 || rep.Windows[0].Repeats != 2 {
 		t.Errorf("the report as JSON: %v\n%s", err, out.String())
+	}
+	// A target with no applies in the time says so and prints no lines of zeros.
+	out.Reset()
+	other := strings.Replace(policyOfTest, "  - name: prod\n", "  - name: quiet\n", 1)
+	quiet := filepath.Join(dir, "quiet.yaml")
+	os.WriteFile(quiet, []byte("public_url: https://broker.example\nstore: dir:"+filepath.Join(dir, "store")+"\nissuers:\n  - issuer: https://issuer.example\n"+other), 0o600)
+	if err := repeats([]string{"--config", quiet, "--target", "quiet"}, &out); err != nil || !strings.Contains(out.String(), "nothing to count") || strings.Contains(out.String(), "repeat_within") {
+		t.Errorf("a target with no applies: %v\n%s", err, out.String())
 	}
 	// Without a target, or with one that is not there, it says so.
 	if err := repeats([]string{"--config", config}, &out); err == nil || !strings.Contains(err.Error(), "--target") {
