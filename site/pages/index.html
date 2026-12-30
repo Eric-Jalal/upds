@@ -70,7 +70,9 @@ happen for every run.</p>
 </ol>
 
 <h2>Three documents, three parties</h2>
-<p>UPDS specifies three things that pass between parties. Each party adopts the one that is its own.</p>
+<p>UPDS specifies three things that pass between parties. Each party adopts the one that is its own.
+<a href="/spec">The specification</a> has their rules, and {{n "spec_cases"}} test cases for an
+implementation in any language.</p>
 <div class="tablewrap wide">
 <table>
   <colgroup><col class="w20"><col class="w40"><col class="w20"><col></colgroup>
@@ -99,6 +101,7 @@ happen for every run.</p>
   <thead><tr><th>Piece</th><th>State</th></tr></thead>
   <tbody>
   <tr><td>The manifest format, its schema and validator</td><td>Built, version 1.1</td></tr>
+  <tr><td>The written specification of the three documents, with conformance cases</td><td>Draft 1, after v1.0.0: {{n "spec_rules"}} rules and {{n "spec_cases"}} cases. The reference implementation passes all of them. There is no second implementation yet</td></tr>
   <tr><td>Catalogs generated from the Google Cloud and AWS providers</td><td>Built: {{n "gcp_types"}} and {{n "aws_types"}} resource types</td></tr>
   <tr><td>A catalog converted from the permissions AWS declares in its CloudFormation schemas</td><td>Built, after v1.0.0: {{n "awscc_types"}} resource types of the <code>awscc</code> provider</td></tr>
   <tr><td>Deriving the permissions of a plan, the pull request comment, least-privilege roles</td><td>Built</td></tr>
@@ -123,6 +126,7 @@ happen for every run.</p>
   <li><a href="/grant">Grants</a><span>The four parts on each platform, the API calls, and what each platform lacks</span></li>
   <li><a href="/scale">At scale</a><span>Many teams, accounts and clusters, and approval that does not become a queue</span></li>
   <li><a href="/security">Security</a><span>What each safeguard stops, and what the design does not solve</span></li>
+  <li><a href="/spec">Specification</a><span>The three documents as numbered rules, and the cases that test an implementation</span></li>
   <li><a href="/adopt">Adoption</a><span>The smallest step for each party</span></li>
 </ul>
 {{end}}

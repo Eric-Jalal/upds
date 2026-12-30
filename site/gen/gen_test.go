@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
@@ -222,5 +225,57 @@ func TestTheKubernetesRolesAndTheServerFigureAreBuilt(t *testing.T) {
 		if !strings.Contains(string(run), want) {
 			t.Errorf("the Run page's figure of a server's applies lacks %q", want)
 		}
+	}
+}
+
+// The Specification page counts the rules and the cases from the repository when the site is
+// built, and shows one request of the vectors with the digest an implementation has to reach.
+func TestTheSpecificationPageCountsTheRepository(t *testing.T) {
+	repo := filepath.Join("..", "..")
+	s, err := loadSpec(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := s.Rules["M"] + s.Rules["R"] + s.Rules["O"]
+	if s.Rules["M"] < 20 || s.Rules["R"] < 20 || s.Rules["O"] < 20 {
+		t.Errorf("the rules of the three documents: %v", s.Rules)
+	}
+	cases := 0
+	for _, name := range []string{"manifests", "bundles", "derivations", "requests", "orders", "scenarios", "receipts", "polls"} {
+		if s.Cases[name] == 0 {
+			t.Errorf("no cases counted for %s", name)
+		}
+		cases += s.Cases[name]
+	}
+	if len(s.Cases) != 8 || cases < 200 {
+		t.Errorf("the cases: %v", s.Cases)
+	}
+	if s.NoVector == 0 || s.NoVector >= rules || s.TextOnly == 0 || s.TextOnly >= s.Cases["manifests"] {
+		t.Errorf("%d rules without a case of %d, %d manifest cases about the text of %d", s.NoVector, rules, s.TextOnly, s.Cases["manifests"])
+	}
+	sum := sha256.Sum256([]byte(s.Request.Text))
+	if hex.EncodeToString(sum[:]) != s.Request.Digest || !strings.HasPrefix(s.Request.Text, "upds-request/v1\n") {
+		t.Errorf("the request shown on the page: its digest is not the SHA-256 of its text")
+	}
+	out := t.TempDir()
+	if err := build(repo, filepath.Join(repo, "site"), out); err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile(filepath.Join(out, "spec.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		s.Request.Digest, "upds-request/v1", "PERMISSION MANIFEST", "GRANT ORDER", "THREE READERS",
+		fmt.Sprintf("in %d numbered rules", rules), fmt.Sprintf("<dd>%d</dd>", cases),
+		fmt.Sprintf("rules M-1 to M-%d", s.Rules["M"]), fmt.Sprintf("rules O-1 to O-%d", s.Rules["O"]),
+	} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("the Specification page lacks %q", want)
+		}
+	}
+	front, _ := os.ReadFile(filepath.Join(out, "index.html"))
+	if !strings.Contains(string(front), `href="/spec"`) {
+		t.Error("the front page does not lead to the specification")
 	}
 }

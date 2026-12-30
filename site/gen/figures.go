@@ -51,6 +51,7 @@ type figures struct {
 	passage    *passage
 	rasterRuns [][]float64 // per target, the minutes at which its runs start
 	kubeRoles  string      // the roles of the Kubernetes example, as YAML
+	spec       *spec       // the specification and its vectors, as they stand in the repository
 }
 
 // v returns a fact's number. An unknown key is a mistake in a page or in this program, never
@@ -94,6 +95,10 @@ func newFigures(repo, dataDir string) (f *figures, err error) {
 		return nil, fmt.Errorf("the Kubernetes example: %w", err)
 	}
 	f.facts["kube_example_permissions"] = fact{Value: float64(kubePerms), Source: "upds permissions examples/kubernetes/plan.json, computed when the site is built"}
+	if f.spec, err = loadSpec(repo); err != nil {
+		return nil, fmt.Errorf("the specification: %w", err)
+	}
+	f.spec.facts(f.facts)
 	if f.checkup, err = loadCheckup(repo); err != nil {
 		return nil, err
 	}
@@ -274,14 +279,18 @@ func (f *figures) funcs() template.FuncMap {
 			}
 			return v.Source, nil
 		},
-		"figMonth":    f.month,
-		"figField":    f.fieldFigure,
-		"figRun":      f.run,
-		"figCoverage": f.coverage,
-		"figCeiling":  f.ceiling,
-		"figRaster":   f.raster,
-		"figPlanes":   f.planes,
-		"figEnds":     f.ends,
+		"figMonth":     f.month,
+		"figField":     f.fieldFigure,
+		"figRun":       f.run,
+		"figCoverage":  f.coverage,
+		"figCeiling":   f.ceiling,
+		"figRaster":    f.raster,
+		"figPlanes":    f.planes,
+		"figEnds":      f.ends,
+		"figDocuments": f.documents,
+		"figReaders":   f.readers,
+		// One request of the conformance vectors, with the text its digest is taken over.
+		"specRequest": func() any { return f.spec.Request },
 		// The exact roles of the Kubernetes example, as the tool writes them.
 		"kubeRoles": func() string { return f.kubeRoles },
 		// The example, as the tool sees it.

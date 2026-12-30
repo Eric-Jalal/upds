@@ -1,0 +1,132 @@
+{{define "content"}}
+<section class="hero">
+  <p class="label">Specification, draft 1</p>
+  <h1>Three documents, written down.</h1>
+  <p class="lede">UPDS is three documents that pass between four parties. Each document has one writer
+  and one reader. The specification says what each one holds, in {{n "spec_rules"}} numbered rules,
+  and comes with {{n "spec_cases"}} test cases that hold an implementation to them, in any language.</p>
+</section>
+
+<figure class="fig wide">
+  <div class="scroll">{{figDocuments}}</div>
+  <figcaption><b>FIG. 9</b>The three documents and the four parties. A provider's authors write a
+  manifest once for each resource type. A deriver turns one planned change into one request. People
+  approve the digest of that request. The approval service signs an order, and the grantor beside the
+  platform carries it out and answers with a receipt. The rules and the cases are counted from the
+  repository when this site is built.</figcaption>
+</figure>
+
+<h2>A party implements its own part</h2>
+<p>Nobody has to adopt all of it. A program says which party it is, and is held to the rules of that
+part alone.</p>
+<div class="tablewrap wide">
+<table>
+  <colgroup><col class="w20"><col class="w40"><col></colgroup>
+  <thead><tr><th>Party</th><th>What it does</th><th>It conforms when</th></tr></thead>
+  <tbody>
+  <tr><td><strong>Producer</strong></td><td>Writes permission manifests, by hand or with a generator, and ships them inside the provider</td><td>Every manifest it writes is valid by document 1</td></tr>
+  <tr><td><strong>Deriver</strong></td><td>Reads manifests and a planned change, and works out the request</td><td>It derives what the cases say, and reports what it could not judge</td></tr>
+  <tr><td><strong>Approval service</strong></td><td>Puts a request before people, records what they decide, and signs orders</td><td>It shows what document 2 asks for, binds each approval to the request's digest, and writes orders that are valid by document 3</td></tr>
+  <tr><td><strong>Grantor</strong></td><td>Carries out orders on one platform, for one deploy identity</td><td>It carries out every order of the cases that document 3 accepts, and refuses every other one</td></tr>
+  </tbody>
+</table>
+</div>
+<p>A provider that ships its own manifests is a producer. It needs no code of this project: the bundle
+inside a provider binary is four fields of bytes, one table in document 1, and any language can write
+it.</p>
+
+<h2>Read strictly, because it is about permissions</h2>
+<div class="noted">
+  <p>A document that is only half understood must not be acted on. So every document of UPDS is read
+  strictly, and the specification says what that means, because readers differ where nobody says. A
+  reader refuses a member the format does not have, a member under another spelling, a member that
+  stands twice, and null where a value belongs.</p>
+  <aside class="note"><b>Found while writing it down</b>The reference implementation read an empty
+  <code>when:</code> in a manifest as no condition, which turned a conditional call into an
+  unconditional one without a word. It refuses that now, with the line number.</aside>
+</div>
+<figure class="fig wide">
+  <div class="scroll">{{figReaders}}</div>
+  <figcaption><b>FIG. 10</b>Why a member that stands twice is refused and not resolved. The text is
+  signed once and read by more than one program. RFC 8259 says that what software does with such an
+  object is not predictable, and that many implementations report the last pair only. A page that
+  shows an approver one reading while a grantor acts on the other would make the signature worth
+  nothing.</figcaption>
+</figure>
+
+<h2>The digest people approve is a plain text</h2>
+<div class="noted">
+  <p>An approval is a person's yes to one digest. The digest is the SHA-256 of a text with one member
+  on a line: the request's id, the target, the phase, the platform, the identity that receives the
+  grant, the plan's own digest, the grant's length, how long the approval stands, and every
+  permission. Any program writes this text the same way. A JSON document would need rules for the
+  order of members, for escapes and for numbers before two programs agree on its bytes.</p>
+  <aside class="note"><b>What is not in it is not approved</b>An approval service must not let
+  anything outside the digest change what is granted. A request with a line break in a member has no
+  digest, and cannot be approved.</aside>
+</div>
+{{- with specRequest}}
+<pre class="tape">{{.Text}}</pre>
+<p>Its SHA-256 is <code>{{.Digest}}</code>. This is the first request of the conformance cases,
+"{{.Name}}", with the digest an implementation has to reach for it.</p>
+{{- end}}
+
+<h2>What an implementation is tested with</h2>
+<p>The cases are plain files in the repository. Each is a document, or a small scene, with the
+outcome the rules ask for.</p>
+<dl class="sum">
+  <div><dt>Manifests to take and manifests to refuse, each for one rule</dt><dd>{{n "spec_cases_manifests"}}</dd></div>
+  <div><dt>Files as a provider binary could be, with the manifests found in them</dt><dd>{{n "spec_cases_bundles"}}</dd></div>
+  <div><dt>Planned changes, with the permissions they need and what could not be judged</dt><dd>{{n "spec_cases_derivations"}}</dd></div>
+  <div><dt>Requests with the text of their digest, and requests that have none</dt><dd>{{n "spec_cases_requests"}}</dd></div>
+  <div><dt>Signed orders, each with what a grantor does with it at a given moment</dt><dd>{{n "spec_cases_orders"}}</dd></div>
+  <div><dt>Scenes over time: what an identity holds after each round of orders</dt><dd>{{n "spec_cases_scenarios"}}</dd></div>
+  <div><dt>Signed receipts, each held against the order it answers</dt><dd>{{n "spec_cases_receipts"}}</dd></div>
+  <div><dt>Signed polls, by which a grantor asks for its orders</dt><dd>{{n "spec_cases_polls"}}</dd></div>
+  <div><dt>Cases</dt><dd>{{n "spec_cases"}}</dd></div>
+</dl>
+<h3>How far the cases can be trusted</h3>
+<dl class="terms">
+  <dt>Made without the reference</dt>
+  <dd>The signed cases, the bundles and the digests are written by a program that uses the Go standard
+  library and nothing of the reference implementation. The reference is tested against cases it did
+  not make.</dd>
+  <dt>The schema is tested too</dt>
+  <dd>The JSON Schema of a manifest gives the same verdict as the reference on every manifest case that
+  is about a manifest's value. {{n "spec_cases_text_only"}} cases are about its text, a member that
+  stands twice and a second document in a file, and a schema cannot see those.</dd>
+  <dt>Tested by breaking it</dt>
+  <dd>{{n "spec_faults"}} deliberate faults were put into the reference implementation, one at a time.
+  The cases notice {{n "spec_faults_by_cases"}} of them. The other {{n "spec_faults_by_tests"}} are
+  noticed only by tests of the reference itself: they are about an approval service's rules, or
+  change nothing a case can see.</dd>
+</dl>
+
+<h2>What no case reaches</h2>
+<p>A case can hold a reader to a document. It cannot hold a service to what it shows a person, or to
+what it does over days. {{n "spec_rules_no_vector"}} of the {{n "spec_rules"}} rules have no case in
+this draft: what an approval page has to show, that a denial ends what stands, what a service does
+when a grantor does not answer, and the limit that people set on the platform itself. The guide to
+the cases lists each of them with the reason, and a test fails when a rule has neither a case nor a
+line in that list.</p>
+<p>There is also no second implementation yet. Whether the text alone is enough to build one is not
+shown until somebody does.</p>
+
+<h2>How it changes</h2>
+<dl class="terms">
+  <dt>By pull request</dt>
+  <dd>A change to a rule comes with the text, the cases that hold an implementation to it, and the
+  reference implementation passing them, in one pull request.</dd>
+  <dt>Versions</dt>
+  <dd>Each kind of document carries its own version, and a reader refuses a version it does not know.
+  So a new version is never read as an old one.</dd>
+  <dt>Who may implement it</dt>
+  <dd>Anybody, in any product, open or closed. The text, the schema and the cases are under the Apache
+  License 2.0, which also grants the patent rights of those who contributed.</dd>
+  <dt>Where to read it</dt>
+  <dd><a href="https://github.com/Eric-Jalal/upds/tree/main/spec">The specification</a>,
+  <a href="https://github.com/Eric-Jalal/upds/tree/main/spec/conformance">the cases</a>, and
+  <a href="https://github.com/Eric-Jalal/upds/blob/main/GOVERNANCE.md">how the project is run</a>, with
+  the questions that are still open.</dd>
+</dl>
+{{end}}
