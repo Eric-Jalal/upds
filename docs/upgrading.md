@@ -52,6 +52,8 @@ libraries:
 | `1:30` | 90 | 5400 | a text |
 | `2026-12-30` | a date | a date | a time |
 | `1_000`, `0b101` | 1000, 5 | 1000, 5 | 1000, 5 |
+| `tRUE`, `nULL` | texts | true, null | texts |
+| `:create` | a text | a symbol | a text |
 
 YAML 1.2 itself says that `no`, `on`, `1:30`, `2026-12-30`, `1_000` and `0b101` are texts, and
 that `010` is ten, `0o17` fifteen and `1e3` a thousand.
@@ -62,7 +64,9 @@ valid then reads the same to every one of these readers.
 
 What was taken in v1.0.0 and is refused now, without quotes:
 
-* `no`, `yes`, `on`, `off`, `y`, `n`, in any of their spellings, as a text or as a name,
+* `no`, `yes`, `on`, `off`, `y`, `n`, in any spelling, as a text or as a name, and `true`, `false`
+  and `null` in a spelling that is none of their own three (`tRUE`),
+* a word that begins with a colon (`:create`),
 * a day: write `last_reviewed: "2026-12-30"`,
 * a number in a condition's `value` that is not a whole number in base ten or a number with
   digits on both sides of a point: `010`, `0x1f`, `1_000`, `1e3`, `.5`. Write `8`, `31`, `1000`,

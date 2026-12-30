@@ -92,9 +92,10 @@ truth values. A reader MUST refuse a text in which:
 
 **What a word without quotes is.** Readers of YAML differ here more than anywhere. To YAML 1.1
 `no` is a truth value and `010` is eight. To YAML 1.2 `no` is a text and `010` is ten. Of three
-common libraries, each reads `1:30` in a way of its own: as 90, as 5400, and as a text. Inside
-the value a condition compares with, each such difference changes which permissions are
-derived. So a manifest holds only words that every reader reads alike:
+common libraries, each reads `1:30` in a way of its own: as 90, as 5400, and as a text. One of
+them takes `tRUE` for a truth value and `:create` for a name of a kind of its own. Inside the
+value a condition compares with, each such difference changes which permissions are derived. So
+a manifest holds only words that every reader reads alike:
 
 | Written without quotes | Is |
 |---|---|
@@ -109,23 +110,26 @@ something else than a text, or may, and that are not in the first three rows:
 
 | Refused without quotes | Some reader takes it for |
 |---|---|
-| `y`, `Y`, `yes`, `Yes`, `YES`, `n`, `N`, `no`, `No`, `NO`, `on`, `On`, `ON`, `off`, `Off`, `OFF` | a truth value |
+| `y`, `yes`, `n`, `no`, `on`, `off`, `true`, `false` and `null`, in any mix of capitals and small letters but for the nine spellings of the table above: `no`, `Yes`, `OFF`, `tRUE`, `nULL` | a truth value, or null. YAML 1.1 takes the first six in three spellings each, and one library takes all but `y` and `n` in any spelling |
+| a word that begins with a colon: `:create`, `::1` | a name of a kind of its own (a symbol), in one library |
 | a word that begins with a digit or a point, after a sign or without one, and holds nothing but digits, the letters `a` to `f`, `x` and `o`, in either case, and the marks `_ , . : + -`. So: `010`, `+1`, `0x1f`, `0o17`, `0b101`, `1_000`, `1,000`, `.5`, `1.`, `1e3`, `1.5e3`, `.e+5`, `1:30`, `8.12.0`, `10.0.0.1` | a number: in base eight or ten, sixteen, two or sixty, with a point or an exponent that others do not know. By the letter of YAML 1.1, a point and any run of digits and points after it is one |
-| `.inf`, `.Inf`, `.INF`, with a sign or without, and `.nan`, `.NaN`, `.NAN` | infinity, and not-a-number |
-| a day, written as four digits, a dash, one or two digits, a dash, one or two digits, alone or with a `T`, a `t` or a blank and anything after it: `2026-12-30`, `2001-12-14T21:59:43Z`, `2026-12-30 1:2:3` | a date, with or without a time |
+| `.inf` and `.nan`, with a sign or without, in any mix of capitals and small letters | infinity, and not-a-number |
+| a day, written as four digits, a dash, one or two digits, a dash, one or two digits, alone or with a `T`, a `t` or a blank and anything after it, and also with a minus sign before it: `2026-12-30`, `2001-12-14T21:59:43Z`, `2026-12-30 1:2:3` | a date, with or without a time |
 | `<<` and `=` | a merge key, and a mark of YAML's own |
 
 The second row is wide on purpose. It asks for quotes around a version such as `8.12.0`, an
 address such as `10.0.0.1` and a word such as `.deb`, which most readers take for texts, so
 that nobody has to know which reader takes which run of digits for which number.
 
-As patterns, of which the first says what a number is and the other three what is refused:
+As patterns, of which the first says what a number is and the other three what is refused.
+The words of the first two rows of the table above are looked for first, so `true` and `null`
+are not refused by the third pattern:
 
 ```
 number          ^-?(0|[1-9][0-9]*)(\.[0-9]+([eE][-+][0-9]+)?)?$
-refused number  ^([-+]?[0-9.][0-9a-fA-FxXoO_,.:+-]*|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$
-refused word    ^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$
-refused date    ^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt \t].*)?$
+refused number  ^([-+]?[0-9.][0-9a-fA-FxXoO_,.:+-]*|(?i:[-+]?\.(inf|nan)))$
+refused word    ^((?i:y|yes|n|no|on|off|true|false|null)|:.*|<<|=)$
+refused date    ^-?[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt \t].*)?$
 ```
 
 A valid manifest therefore reads the same to a reader of YAML 1.1, to a reader of YAML 1.2

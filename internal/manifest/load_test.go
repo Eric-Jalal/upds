@@ -595,16 +595,21 @@ func TestWhatAWordWithoutQuotesIs(t *testing.T) {
 			".5", "-.5", "+.5", "..5", "1.", "-1.", "1.e3", "1.5e3", "1e3", "1E3", "1e+3", "1e-3", "-1e3", "1e", ".", "+.", "..", "...", ".inf", "-.inf", "+.INF", ".Inf", ".nan", ".NaN", ".NAN",
 			".e3", ".e+5", "-.E-1", ".foo", ".deb",
 			"8.12.0", "1.2.3", "10.0.0.1", "1-2", "2026-12", "12-30-2026", "4x4", "3f", "0xdeadbeef", "2026-12-30x",
-			// what older YAML takes for truth values
+			// what some reader takes for a truth value or null: one library takes them in any spelling
 			"y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF",
+			"tRUE", "tRue", "fALSE", "nULL", "nUll", "yEs", "yeS", "oN", "oFF", "nO",
+			// what one library takes for a name of its own kind
+			":create", "::1", ":\"quoted\"", ":",
+			// infinity and not-a-number in any spelling
+			".iNf", "-.InF", "+.inF", ".nAn", ".Nan", "+.nan",
 			// dates, alone and with whatever a time can be to some reader
-			"2026-12-30", "2026-1-5", "2001-12-14t21:59:43.10-05:00", "2001-12-14 21:59:43.10 -5", "2001-12-14T21:59:43Z", "2001-12-14 21:59:43",
+			"-2026-12-30 10:00:00", "2026-12-30", "2026-1-5", "2001-12-14t21:59:43.10-05:00", "2001-12-14 21:59:43.10 -5", "2001-12-14T21:59:43Z", "2001-12-14 21:59:43",
 			"2026-12-30T1:2:3Z", "2026-12-30 1:2:3", "2026-1-2t1:2:3.5+02:00", "2026-12-30T10:30", "2026-12-30 was a day",
 			// marks of YAML's own
 			"<<", "=",
 		},
 		wordText: {
-			"tRUE", "nULL", "yEs", "oN", "nope", "yesterday", "online", "none", "None", "nil", "NaN", "nan", "inf", "Infinity", ".infinity", ".nano", ".env", ".git", ".x-y",
+			"nope", "yesterday", "online", "none", "None", "nil", "NaN", "nan", "inf", "Infinity", ".infinity", ".nano", ".env", ".git", ".x-y", "truely", "nullable", "yy", "a:", "a:b:",
 			"v1", "v8.12.0", "1.2.3-beta", "0xfg", "e3", "--1", "-", "+", "-x", "1 000", "１２", "a:b", "s3:CreateBucket", "1080p", "2xlarge", "eu-west-1a", "feed", "x86",
 			">= 6.0.0", "~>", "<", "==", "a=b", "<<<",
 		},
@@ -621,7 +626,7 @@ func TestWhatAWordWithoutQuotesIs(t *testing.T) {
 // stands: as a text, as a name, and inside what a condition compares with. In quotes it is a
 // text with exactly its letters.
 func TestAWordThatReadersDisputeIsRefusedWithoutQuotes(t *testing.T) {
-	for _, w := range []string{"no", "on", "Yes", "y", "2026-12-30", "1_000", "0b101", "1:30", "010", "0x1f", "0o17", "1e3", "+1", ".5", "1.", "8.12.0", ".inf", ".nan", "<<", "="} {
+	for _, w := range []string{"no", "on", "Yes", "y", "tRUE", "nULL", ":create", "2026-12-30", "1_000", "0b101", "1:30", "010", "0x1f", "0o17", "1e3", "+1", ".5", "1.", "8.12.0", ".inf", ".nan", ".iNf", "<<", "="} {
 		for name, text := range map[string]string{
 			"for a text":                   strings.Replace(plainManifest, "call: demo.things.get", "call: "+w, 1),
 			"in a list of texts":           strings.Replace(plainManifest, "[demo.things.get]", "[demo.things.get, "+w+"]", 1),
@@ -630,7 +635,9 @@ func TestAWordThatReadersDisputeIsRefusedWithoutQuotes(t *testing.T) {
 			"in a list inside a condition": conditional("{attr: a, op: in, value: [x, " + w + "]}"),
 			"under not":                    conditional("{not: {attr: a, op: eq, value: {b: " + w + "}}}"),
 		} {
-			if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), w) {
+			// A word that begins with a colon is no word at all inside brackets: the library
+			// refuses the text before the word is looked at.
+			if _, err := ParseYAML([]byte(text), name); err == nil || !(strings.Contains(err.Error(), w) || w[0] == ':' && strings.Contains(err.Error(), "yaml:")) {
 				t.Errorf("%s %s: %v", w, name, err)
 			}
 		}
@@ -782,7 +789,7 @@ func TestWhatFollowsTheManifest(t *testing.T) {
 // What upds writes as YAML, it reads: a manifest whose texts are words that readers dispute, and
 // whose numbers are large or small, comes back as it was.
 func TestAManifestWrittenAsYAMLIsReadBack(t *testing.T) {
-	words := []string{"no", "on", "Yes", "y", "2026-12-30", "1_000", "1,000", "0b101", "1:30", "010", "0x1f", "0o17", "1e3", "+1", ".5", "1.", ".inf", ".nan", "<<", "=", "~", "null", "true", "False",
+	words := []string{"no", "on", "Yes", "y", "oFF", ":create", "::1", ".e+5", "2026-12-30", "2026-12-30T1:2:3Z", "1_000", "1,000", "0b101", "1:30", "010", "0x1f", "0o17", "1e3", "+1", ".5", "1.", ".inf", ".nan", "<<", "=", "~", "null", "true", "False",
 		"7", "-12", "3.5", "", " a text with spaces around it ", "8.12.0", "s3:CreateBucket", "a: b", "# no comment", "line\nbreak", "\u00e9t\u00e9", "- item", "{", "[", "!tag", "&anchor", "*alias", "%YAML", "---", "..."}
 	m := &Manifest{
 		UPDS: "1.1", Resource: "gcp/demo/thing", Platform: "gcp", PermissionModel: "gcp-iam",

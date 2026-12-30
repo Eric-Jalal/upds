@@ -191,8 +191,9 @@ const (
 	wordNumber
 	// wordDisputed is a word that readers of YAML do not all read alike, or may not: what looks
 	// like a number and is none that all of them know (010, 0x1f, 1e3, 1_000, 0b101, 1:30, .5,
-	// 8.12.0, .inf), a word that older YAML takes for a truth value (no, on), a date, a merge
-	// key. Without quotes it is refused wherever it stands. In quotes it is a text.
+	// 8.12.0, .inf), a word that some reader takes for a truth value or null (no, on, tRUE), a
+	// date, a word that begins with a colon, a merge key. Without quotes it is refused wherever
+	// it stands. In quotes it is a text.
 	wordDisputed
 )
 
@@ -209,13 +210,17 @@ var (
 	// library takes commas between digits as well. So the net is wide and simple: a word that
 	// begins with a digit or a point, after a sign or without one, and holds nothing but
 	// digits, the letters of base sixteen, x and o, and the marks of numbers.
-	someNumber = regexp.MustCompile(`^([-+]?[0-9.][0-9a-fA-FxXoO_,.:+-]*|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$`)
-	// The words YAML 1.1 takes for truth values, beside true and false.
-	olderTruth = regexp.MustCompile(`^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$`)
+	someNumber = regexp.MustCompile(`^([-+]?[0-9.][0-9a-fA-FxXoO_,.:+-]*|(?i:[-+]?\.(inf|nan)))$`)
+	// The words some reader takes for a truth value or for null, beside the nine spellings this
+	// format has for them: what YAML 1.1 takes for truth values (y, yes, n, no, on, off), in
+	// any mix of capitals and small letters, because one library takes true, yes, on, no, off,
+	// false and null in any spelling. A word that begins with a colon is a name of its own kind
+	// to that library (a symbol). << is the merge key of YAML 1.1 and = a mark of its own.
+	someWord = regexp.MustCompile(`^((?i:y|yes|n|no|on|off|true|false|null)|:.*|<<|=)$`)
 	// A day, alone or with a time after it. YAML 1.1 wants two digits for minutes and seconds,
 	// and one library takes one. So the net is wide here too: a day, and then nothing, or a T
 	// or a blank and whatever follows.
-	someDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt \t].*)?$`)
+	someDate = regexp.MustCompile(`^-?[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt \t].*)?$`)
 )
 
 // Patterns returns the patterns by which a word without quotes is a number, or is refused, as
@@ -224,7 +229,7 @@ func Patterns() map[string]string {
 	return map[string]string{
 		"number":         plainNumber.String(),
 		"refused number": someNumber.String(),
-		"refused word":   olderTruth.String(),
+		"refused word":   someWord.String(),
 		"refused date":   someDate.String(),
 	}
 }
@@ -241,10 +246,6 @@ func wordOf(s string) (word, string) {
 		return wordNull, ""
 	case "true", "True", "TRUE", "false", "False", "FALSE":
 		return wordTruth, ""
-	case "<<":
-		return wordDisputed, "a merge key"
-	case "=":
-		return wordDisputed, "a mark of YAML's own"
 	}
 	switch {
 	case plainNumber.MatchString(s):
@@ -253,8 +254,14 @@ func wordOf(s string) (word, string) {
 		return wordDisputed, "a date"
 	case someNumber.MatchString(s):
 		return wordDisputed, "a number, and not all for the same one"
-	case olderTruth.MatchString(s):
-		return wordDisputed, "a truth value"
+	case s == "<<":
+		return wordDisputed, "a merge key"
+	case s == "=":
+		return wordDisputed, "a mark of YAML's own"
+	case s[0] == ':':
+		return wordDisputed, "a name of a kind of its own (a symbol)"
+	case someWord.MatchString(s):
+		return wordDisputed, "a truth value or null"
 	}
 	return wordText, ""
 }

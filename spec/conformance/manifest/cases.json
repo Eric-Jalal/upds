@@ -754,6 +754,41 @@
    "rule": "M-1",
    "why": "a name is a text. ~ is null",
    "schema": false
+  },
+  {
+   "file": "invalid/truth-value-in-another-spelling.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "tRUE is a text to YAML and a truth value to one library, which takes true, yes and on in any spelling",
+   "schema": false
+  },
+  {
+   "file": "invalid/null-in-another-spelling.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "nULL is a text to YAML and null to one library",
+   "schema": false
+  },
+  {
+   "file": "invalid/word-that-begins-with-a-colon.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": ":get is a text to YAML and a name of a kind of its own, a symbol, to one library, which may hand it on without the colon",
+   "schema": false
+  },
+  {
+   "file": "invalid/infinity-in-another-spelling.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": ".iNf is a text to YAML and infinity to one library",
+   "schema": false
+  },
+  {
+   "file": "invalid/tag-after-other-characters.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a tag that is ! alone, on a line with characters of more than one byte before it. A reader that finds it by counting bytes looks in the wrong place",
+   "schema": false
   }
  ]
 }
