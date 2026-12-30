@@ -63,6 +63,7 @@ func (f *fake) handler() http.Handler {
 	})
 	f.repoHandlers(mux)
 	f.reviewHandlers(mux)
+	f.runHandlers(mux)
 	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
 		sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))

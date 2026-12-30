@@ -261,14 +261,14 @@ func (s *Server) apiClaim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, refuse(400, "request body: %v", err))
 		return
 	}
-	req, poll, err := s.Svc.Claim(r.Context(), tok, in)
+	req, err := s.Svc.Claim(r.Context(), tok, in)
 	if err != nil {
 		s.logError(r, err)
 		writeError(w, err)
 		return
 	}
+	// No poll token goes back: the job made its own up and sent its digest.
 	doc := statusDoc(s.Svc, req)
-	doc["poll_token"] = poll
 	// The digest of the approved plan: a job that gets the plan from here holds it against this.
 	doc["plan_sha256"] = req.PlanSHA256
 	writeJSON(w, http.StatusOK, doc)

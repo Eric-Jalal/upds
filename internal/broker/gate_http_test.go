@@ -29,6 +29,7 @@ import (
 type gitHubServer struct {
 	mu      sync.Mutex
 	reviews []map[string]string // each with "path" beside the body's members
+	runs    int                 // how often a run was asked about
 	srv     *httptest.Server
 }
 
@@ -42,6 +43,16 @@ func newGitHubServer(t *testing.T) *gitHubServer {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"token": "inst-token", "expires_at": time.Now().Add(time.Hour)})
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{run}", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer inst-token" {
+			http.Error(w, `{"message":"Bad credentials"}`, 401)
+			return
+		}
+		g.mu.Lock()
+		g.runs++
+		g.mu.Unlock()
+		io.WriteString(w, `{"id": `+r.PathValue("run")+`, "name": "deploy", "run_attempt": 1, "status": "waiting"}`)
 	})
 	mux.HandleFunc("POST /repos/{owner}/{repo}/actions/runs/{run}/deployment_protection_rule", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer inst-token" {
@@ -293,9 +304,10 @@ func TestGateOverHTTP(t *testing.T) {
 		!strings.Contains(told[0]["comment"], "/r/"+id) {
 		t.Fatalf("the status report at GitHub: %v", told)
 	}
-	// What tells one question of GitHub's from the next reached the gate's record.
-	if g := f.gate(); g.Deployment != 1001 || g.Delivery != "d-1" || g.SHA != "abc123" || g.Ref != "main" || g.Event != "push" {
-		t.Fatalf("the gate's record of the event: %+v", g)
+	// What tells one question of GitHub's from the next reached the gate's record, and GitHub
+	// was asked which attempt the run is in.
+	if g := f.gate(); g.Deployment != 1001 || g.Delivery != "d-1" || g.SHA != "abc123" || g.Ref != "main" || g.Event != "push" || g.Attempt != 1 || gh.runs != 1 {
+		t.Fatalf("the gate's record of the event: %+v, GitHub was asked about the run %d times", g, gh.runs)
 	}
 	if _, has := told[0]["state"]; has {
 		t.Fatalf("the status report carries a state: %v", told[0])
@@ -324,25 +336,33 @@ func TestGateOverHTTP(t *testing.T) {
 		t.Fatalf("the event again: %d %v, GitHub was told %d times", code, out, len(gh.told()))
 	}
 
-	// The job that applies takes the request over.
-	claim := map[string]string{"target": "prod", "plan_sha256": in.PlanSHA256}
+	// The job that applies takes the request over. It makes its poll token up and sends its
+	// digest, and no token comes back.
+	poll := newToken(32)
+	claim := map[string]string{"target": "prod", "plan_sha256": in.PlanSHA256, "poll_hash": digest(poll)}
 	if code, out := c.do("POST", "/api/v1/gate/claim", "", "", claim); code != 401 {
 		t.Errorf("a claim with no token: %d %v", code, out)
 	}
 	if code, out := c.do("POST", "/api/v1/gate/claim", "", f.planJob("1", nil), claim); code != 403 {
 		t.Errorf("a claim by the job that asked: %d %v", code, out)
 	}
-	if code, out := c.do("POST", "/api/v1/gate/claim", "", f.applyJob("1", nil), map[string]string{"target": "prod", "plan_sha256": in.PlanSHA256, "request": id}); code != 400 {
+	if code, out := c.do("POST", "/api/v1/gate/claim", "", f.applyJob("1", nil), map[string]string{"target": "prod", "plan_sha256": in.PlanSHA256, "poll_hash": digest(poll), "request": id}); code != 400 {
 		t.Errorf("a claim with a member the service does not know: %d %v", code, out)
 	}
+	if code, out := c.do("POST", "/api/v1/gate/claim", "", f.applyJob("1", nil), map[string]string{"target": "prod", "plan_sha256": in.PlanSHA256}); code != 400 {
+		t.Errorf("a claim with no poll token's digest: %d %v", code, out)
+	}
 	code, taken := c.do("POST", "/api/v1/gate/claim", "", f.applyJob("1", nil), claim)
-	if code != 200 || taken["id"] != id || taken["status"] != StatusGranted || taken["poll_token"] == "" || taken["poll_token"] == planPoll {
+	if _, has := taken["poll_token"]; code != 200 || taken["id"] != id || taken["status"] != StatusGranted || has {
 		t.Fatalf("the claim: %d %v", code, taken)
 	}
 	if gate, _ := taken["gate"].(map[string]any); gate["claimed"] != true {
 		t.Fatalf("the answer to the claim: %v", taken["gate"])
 	}
-	poll := taken["poll_token"].(string)
+	// The same claim once more, as when its answer was lost: the same answer.
+	if code, again := c.do("POST", "/api/v1/gate/claim", "", f.applyJob("1", nil), claim); code != 200 || again["id"] != id {
+		t.Fatalf("the same claim again: %d %v", code, again)
+	}
 	if code, out := c.do("GET", "/api/v1/requests/"+id, "", poll, nil); code != 200 || out["status"] != StatusGranted {
 		t.Errorf("the claiming job reads its request: %d %v", code, out)
 	}

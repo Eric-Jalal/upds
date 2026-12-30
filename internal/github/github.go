@@ -714,7 +714,8 @@ func (a *App) send(req *http.Request, into any) error {
 // deployment_protection_rule event, and starts the job when the app says approved.
 //
 // For this the app needs the repository permissions "Deployments: read and write" and "Actions:
-// read", and is subscribed to the event "Deployment protection rule".
+// read", and is subscribed to the event "Deployment protection rule". With "Actions: read" it
+// also asks which attempt a run is in.
 
 // Signed reports whether a webhook delivery is GitHub's: the header X-Hub-Signature-256 holds
 // "sha256=" and the HMAC-SHA256 of the body as it came, under the webhook's secret, in
@@ -747,6 +748,32 @@ func (a *App) CallbackRun(callback, repo string) (int64, error) {
 		return 0, fmt.Errorf("the callback address is not %s/actions/runs/<run>/deployment_protection_rule", api)
 	}
 	return strconv.ParseInt(run, 10, 64)
+}
+
+// RunAttempt asks GitHub which attempt a workflow run is in: 1 for a run that was never run
+// again. A job GitHub holds belongs to the attempt the run is in when GitHub asks about it.
+func (a *App) RunAttempt(ctx context.Context, repo string, run int64) (int, error) {
+	api, err := a.repoAPI(repo)
+	if err != nil {
+		return 0, err
+	}
+	if run <= 0 {
+		return 0, fmt.Errorf("no workflow run")
+	}
+	tok, err := a.installationToken(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var out struct {
+		Attempt int `json:"run_attempt"`
+	}
+	if err := a.do(ctx, http.MethodGet, fmt.Sprintf("%s/actions/runs/%d", api, run), "Bearer "+tok, nil, &out); err != nil {
+		return 0, fmt.Errorf("github workflow run: %w", err)
+	}
+	if out.Attempt < 1 {
+		return 0, fmt.Errorf("github workflow run %d: the answer names no attempt", run)
+	}
+	return out.Attempt, nil
 }
 
 // ReviewDeployment answers the app's own deployment protection rule for one workflow run and

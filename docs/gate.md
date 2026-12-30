@@ -34,7 +34,8 @@ GitHub's question only says that a job waits.
 `github:` settings name ([approvers from GitHub teams](zero-standing.md#approvers-from-github-teams)).
 For a gate the app also has:
 
-* the repository permissions "Deployments: read and write" and "Actions: read-only",
+* the repository permissions "Deployments: read and write" and "Actions: read-only" (with the
+  second the service asks GitHub which attempt a run is in),
 * a subscription to the event "Deployment protection rule",
 * its webhook URL set to the service's URL followed by `/api/v1/github/webhook`, with a secret,
 * an installation on the repository.
@@ -153,25 +154,33 @@ approval link, and returns at once. Two things differ from a request that waits.
   approval page shows. A saved plan holds sensitive values in the clear, so it should not travel
   as an artifact of the run: GitHub lets anyone with read access to a repository download its
   artifacts. If the service cannot keep the plan, the request is withdrawn and the step fails.
+  GitHub is told to start the job only once the plan is kept.
 * It keeps nothing of the request in the job. The request belongs to the job that applies. So a
   later `upds done` in the same job ends the plan's reads and leaves the new request alone.
 
 For a target with no gate the service refuses the request: nothing would ever start the job
 that applies.
 
+If the step is run once more in the same attempt, because its first answer never arrived, the
+request is made anew and the first one gives way. The service knows the same job by the same
+plan. Another plan in the same attempt is another job, and is refused.
+
 **`upds request --claim --plan-file tf.plan`** takes the run's request over. The job proves with
-its own token that it belongs to the same repository, run and attempt as the request, and that
-it runs in the gate's environment. GitHub writes the environment into the token of a job it let
-in, so a job that was not held cannot claim to be one. Then:
+its own token that it belongs to the same repository and run as the request, to the attempt the
+request was made in or a later one, and that it runs in the gate's environment. GitHub writes
+the environment into the token of a job it let in, so a job that was not held cannot claim to be
+one. Then:
 
 * If `tf.plan` is not there, the job gets the plan the service keeps, checks its SHA-256 against
   the approved one, and writes it for its owner alone. A fresh runner needs nothing else.
 * If `tf.plan` is there, its SHA-256 is sent, and the service hands nothing over for another
   plan than the approved one.
 
-The job gets a poll token of its own. The one of the job that asked stops working, and a request
-is taken once. From here on everything is as without a gate: the command waits until the grant is
-in effect, `upds done` ends it, and the plan the service kept is deleted when the request ends.
+The job makes a poll token of its own up and sends the service its digest. The token of the job
+that asked stops working, and a request is taken once. If the answer to the claim is lost on its
+way, the tool asks again with the same digest and is told the same, which no other job can do.
+From here on everything is as without a gate: the command waits until the grant is in effect,
+`upds done` ends it, and the plan the service kept is deleted when the request ends.
 
 A job that GitHub did not hold, because the environment has no rule yet, starts at once. It takes
 the request over all the same and waits on its runner. No grant is made before the approval
@@ -227,10 +236,15 @@ repository is public. So it says the state in plain words and names no person an
 | The request of the run | GitHub is told |
 |---|---|
 | waits for a person | nothing yet. Once, a line for the run's page with the approval link, which the log of the job that plans shows already |
-| is granted | approved, and the job starts |
-| is denied, expired, withdrawn or replaced, or its grant failed, while the job waits | rejected, with which of these it was |
+| is granted, and its plan is kept | approved, and the job starts |
+| is denied, expired, withdrawn or replaced, or its grant failed | rejected, with which of these it was |
 | has not come yet | nothing yet. Rejected if none comes within the service's `approval_window` |
-| is of an earlier attempt: it ended before GitHub asked, or a job used it | nothing yet. A line for the run's page that the job waits for the job that plans to ask again. Rejected if no new request comes within `approval_window` |
+| was taken by a job of an earlier attempt, or ended in an earlier attempt | nothing yet. A line for the run's page that the job waits for the job that plans to ask again. Rejected if no new request comes within `approval_window` |
+| was taken by another job of the same attempt | rejected at once: one job of a run goes through a gate |
+
+The service asks GitHub which attempt of the run a held job is of. If GitHub does not say, a
+request that ended or was taken before GitHub asked is treated as an earlier attempt's, and
+waited out.
 
 A job that already runs is never rejected. If it took its request over and the service has no
 answer on record, because someone with the right let the job pass the environment's rules, or
@@ -250,14 +264,22 @@ so. A job that gets no answer waits up to 30 days and then fails, by
 
 ## Running again
 
+A request stands for one apply: the first job of its run that takes it, of the attempt it was
+made in or a later one.
+
 * **The whole workflow again.** The job that plans asks again. The request the earlier attempt
   left is ended, with its grant if it had one, and the gate goes by the new request. It does not
   matter which of the two jobs GitHub starts first: a job that is asked about before the new
   request is there waits for it.
-* **The job that applies alone.** Its run's request was used, and an approval stands for one
-  apply. The service cannot tell this from the case above, so the job waits for a new request
-  that will not come, the run's page says so at once, and the job is rejected when the
-  `approval_window` is over. Cancel it, and run the workflow again from the job that plans.
+* **Only the jobs that failed, and the job that plans is not among them.** GitHub keeps what the
+  job that plans did. The job that applies takes the request the earlier attempt made, if no job
+  has taken it and it has not ended.
+* **The job that applies alone, after it failed before it took its request.** It is let go
+  again, for the same request.
+* **The job that applies alone, after it took its request.** The approval was used. The job
+  waits for a new request that will not come, the run's page says so at once, and the job is
+  rejected when the `approval_window` is over. Cancel it, and run the workflow again from the
+  job that plans.
 * **A run that is cancelled while it waits.** GitHub does not tell the service. The request
   expires at its deadline like any other. If people approve it before that, the grant lasts
   until its own end, and nobody takes it over.
@@ -274,6 +296,8 @@ so. A job that gets no answer waits up to 30 days and then fails, by
   over directories, each need a target of their own, or wait themselves by asking without
   `--gate`.
 * The sweep has to come by for a job to be rejected or an answer to be tried again (above).
+* A gate whose answer was given up is tried again when GitHub is made to send the event once
+  more, from the list of the app's deliveries.
 * The service keeps a saved plan of up to 31 MiB.
 * On GitHub Enterprise Server the `api:` setting under `github:` is the address GitHub's
   callback has to begin with.

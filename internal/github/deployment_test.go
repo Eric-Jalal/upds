@@ -49,6 +49,45 @@ func (f *fake) reviewHandlers(mux *http.ServeMux) {
 	})
 }
 
+func (f *fake) runHandlers(mux *http.ServeMux) {
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{run}", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer inst-token" {
+			http.Error(w, `{"message":"no"}`, 401)
+			return
+		}
+		switch r.PathValue("run") {
+		case "9001":
+			// As GitHub's page lists it, among the many other members of a run.
+			io.WriteString(w, `{"id": 9001, "name": "deploy", "run_number": 12, "run_attempt": 3, "event": "push", "status": "waiting"}`)
+		case "9002":
+			io.WriteString(w, `{"id": 9002, "name": "deploy"}`)
+		default:
+			http.Error(w, `{"message":"Not Found"}`, 404)
+		}
+	})
+}
+
+func TestRunAttempt(t *testing.T) {
+	a, _ := newApp(t)
+	ctx := context.Background()
+	if got, err := a.RunAttempt(ctx, "acme/infra", 9001); err != nil || got != 3 {
+		t.Fatalf("the attempt of run 9001: %d %v", got, err)
+	}
+	for name, tc := range map[string]struct {
+		repo string
+		run  int64
+	}{
+		"an answer that names no attempt": {"acme/infra", 9002},
+		"a run GitHub does not know":      {"acme/infra", 9003},
+		"no run":                          {"acme/infra", 0},
+		"a repository with a path":        {"acme/infra/../x", 9001},
+	} {
+		if got, err := a.RunAttempt(ctx, tc.repo, tc.run); err == nil || got != 0 {
+			t.Errorf("%s: %d %v", name, got, err)
+		}
+	}
+}
+
 // The example of GitHub's own page on validating webhook deliveries: the secret "It's a Secret
 // to Everybody" and the payload "Hello, World!".
 func TestSigned(t *testing.T) {

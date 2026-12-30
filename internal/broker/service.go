@@ -1178,8 +1178,13 @@ func (s *Service) Sweep(ctx context.Context) error {
 // for a host that gives the service no time of its own between requests, where something
 // outside has to call the sweep: whoever calls it more often than that gets nothing done twice.
 func (s *Service) SweepIfDue(ctx context.Context, every time.Duration) (bool, error) {
+	// Decided and written down in one step: of many callers at one moment, one sweeps.
 	s.sweepMu.Lock()
-	due := s.swept.IsZero() || s.now().Sub(s.swept) >= every
+	now := s.now()
+	due := s.swept.IsZero() || now.Sub(s.swept) >= every
+	if due {
+		s.swept = now
+	}
 	s.sweepMu.Unlock()
 	if !due {
 		return false, nil

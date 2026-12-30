@@ -45,6 +45,8 @@ func (h *heldJobs) CallbackRun(callback, repo string) (int64, error) {
 	return (&github.App{API: "https://api.github.test"}).CallbackRun(callback, repo)
 }
 
+func (h *heldJobs) RunAttempt(context.Context, string, int64) (int, error) { return 1, nil }
+
 func (h *heldJobs) ReviewDeployment(_ context.Context, _ string, _ int64, _, state, _ string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -235,12 +237,11 @@ func TestGateClaimThatIsRefusedRunsNothing(t *testing.T) {
 		granted  bool
 		approved bool
 	}{
-		"the plan file was changed":           {job: jobThatApplies, tamper: true, want: "not the plan", approved: true},
-		"a job outside the environment":       {job: jobThatPlans, want: "does not run in the GitHub environment production", approved: true},
-		"a job of a later attempt of the run": {job: map[string]any{"run_attempt": "2", "repository_id": "9", "environment": "production"}, want: "attempt 1", approved: true},
-		"a job of another run":                {job: map[string]any{"run_attempt": "1", "repository_id": "9", "environment": "production", "run_id": "100"}, want: "has made no request", approved: true},
-		"a job in another environment":        {job: map[string]any{"run_attempt": "1", "repository_id": "9", "environment": "staging"}, want: "does not run in the GitHub environment production", approved: true},
-		"a request that was denied":           {job: jobThatApplies, want: "is denied"},
+		"the plan file was changed":     {job: jobThatApplies, tamper: true, want: "not the plan", approved: true},
+		"a job outside the environment": {job: jobThatPlans, want: "does not run in the GitHub environment production", approved: true},
+		"a job of another run":          {job: map[string]any{"run_attempt": "1", "repository_id": "9", "environment": "production", "run_id": "100"}, want: "has made no request", approved: true},
+		"a job in another environment":  {job: map[string]any{"run_attempt": "1", "repository_id": "9", "environment": "staging"}, want: "does not run in the GitHub environment production", approved: true},
+		"a request that was denied":     {job: jobThatApplies, want: "is denied"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newGateLoop(t)
@@ -550,5 +551,185 @@ func TestGateFetchedPlanIsHeldAgainstTheApprovedOne(t *testing.T) {
 	}
 	if ended != 1 {
 		t.Fatalf("the request that was taken over was ended %d times", ended)
+	}
+}
+
+// A plan the job got from the service is held to the approved digest again right before the
+// command starts, as a plan the job brought is: the approval may have taken long, and the file
+// lay on the runner all that time.
+func TestGateFetchedPlanIsCheckedAgainBeforeTheCommand(t *testing.T) {
+	g := newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	// The job that applies was not held. It takes the request over, gets the plan, and waits.
+	planFile := filepath.Join(t.TempDir(), "tf.plan")
+	marker := g.command()
+	type result struct {
+		out string
+		ran bool
+		err error
+	}
+	done, ended := make(chan result, 1), make(chan error, 1)
+	go func() {
+		out, ran, err := g.claims(jobThatApplies, marker, planFile)
+		done <- result{out, ran, err}
+		ended <- err
+	}()
+	fetched := false
+	for i := 0; i < 600 && !fetched; i++ {
+		_, err := os.Stat(planFile)
+		fetched = err == nil
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !fetched {
+		t.Fatal("the job got no plan")
+	}
+	// Something on the runner changes the plan while the job waits for the approval.
+	if err := os.WriteFile(planFile, []byte("a plan that was changed on the runner"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.decide("approve", ended)
+	res := <-done
+	if res.err == nil || res.ran || !strings.Contains(res.err.Error(), "changed while the request waited") {
+		t.Fatalf("a plan that changed after the job got it: %v, command ran: %v\n%s", res.err, res.ran, res.out)
+	}
+	// The grant that was made for the job is ended.
+	if g.granter.granted != 1 || g.granter.revoked != 1 {
+		t.Fatalf("granted %d, revoked %d", g.granter.granted, g.granter.revoked)
+	}
+}
+
+// The answer to a claim may be lost on its way: the service took the claim, and the job never
+// heard. The tool asks again with the digest of the same token, which it made up itself, so the
+// request is its own either way. What the service refuses is its answer, and is not asked again.
+func TestGateClaimIsAskedAgainWhenNoAnswerComes(t *testing.T) {
+	old := claimPause
+	claimPause = 10 * time.Millisecond
+	defer func() { claimPause = old }()
+
+	var mu sync.Mutex
+	var hashes []string
+	lose, refuse := 1, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/gate/claim":
+			var body map[string]string
+			json.NewDecoder(r.Body).Decode(&body)
+			hashes = append(hashes, body["poll_hash"])
+			if refuse {
+				w.WriteHeader(409)
+				json.NewEncoder(w).Encode(map[string]string{"error": "the request of this run was taken by a job already"})
+				return
+			}
+			if lose > 0 {
+				// The claim is taken, and the answer never reaches the job.
+				lose--
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					conn.Close()
+				}
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"id": "req1", "status": "granted", "platform": "kubernetes",
+				"permissions": []string{"apps/deployments:patch@shop#web"}, "grantee": "User:ci"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/requests/req1":
+			// The request answers to the token whose digest the claim carried.
+			sum := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
+			if len(hashes) == 0 || hex.EncodeToString(sum[:]) != hashes[0] {
+				w.WriteHeader(404)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "granted", "platform": "kubernetes", "granted": []string{"x"}, "expires": "2027-01-12T10:35:00Z"})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	token, planFile := filepath.Join(dir, "token"), filepath.Join(dir, "tf.plan")
+	for file, text := range map[string]string{token: "the-runner-token\n", planFile: "a saved plan"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"--claim", "--plan-file", planFile, "--broker", srv.URL, "--target", "prod", "--token-file", token, "--wait-iam", "0", "--wait", "20s",
+		"-o", filepath.Join(dir, "request.json")}
+	var out bytes.Buffer
+	if err := cmdRequest(args, &out); err != nil || !strings.Contains(out.String(), "took over request req1") || !strings.Contains(out.String(), "granted") {
+		t.Fatalf("a claim whose first answer was lost: %v\n%s", err, out.String())
+	}
+	mu.Lock()
+	sent := append([]string(nil), hashes...)
+	mu.Unlock()
+	if len(sent) != 2 || len(sent[0]) != 64 || sent[0] != sent[1] {
+		t.Fatalf("the claims that were sent carry the digests %v", sent)
+	}
+	// The token the tool kept is the one whose digest it sent, and nothing else was kept.
+	var rec requestRecord
+	raw, _ := os.ReadFile(filepath.Join(dir, "request.json"))
+	json.Unmarshal(raw, &rec)
+	sum := sha256.Sum256([]byte(rec.PollToken))
+	if rec.ID != "req1" || hex.EncodeToString(sum[:]) != sent[0] || strings.Contains(out.String(), rec.PollToken) {
+		t.Fatalf("the record the claim left: id %q, and its token's digest is not the one that was sent, or the token is in the output", rec.ID)
+	}
+	// Another claim makes another token up.
+	mu.Lock()
+	hashes, refuse = nil, true
+	mu.Unlock()
+	out.Reset()
+	err := cmdRequest(args, &out)
+	mu.Lock()
+	defer mu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "taken by a job already") || len(hashes) != 1 || hashes[0] == sent[0] {
+		t.Fatalf("a claim the service refuses: %v, sent %d times", err, len(hashes))
+	}
+}
+
+// A service that cannot be reached at all is asked three times, and then the step fails.
+func TestGateClaimGivesUp(t *testing.T) {
+	old := claimPause
+	claimPause = 10 * time.Millisecond
+	defer func() { claimPause = old }()
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	token, planFile := filepath.Join(dir, "token"), filepath.Join(dir, "tf.plan")
+	for file, text := range map[string]string{token: "the-runner-token\n", planFile: "a saved plan"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	err := cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", srv.URL, "--target", "prod", "--token-file", token, "-o", filepath.Join(dir, "request.json")}, &out)
+	if err == nil || asked != claimTries {
+		t.Fatalf("a claim to a service that fails: %v, asked %d times", err, asked)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "request.json")); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("a claim that got no answer left a record: %v", serr)
+	}
+}
+
+// Only the jobs that failed are run again: the job that plans keeps what it did, and the job
+// that applies runs in a later attempt. It takes the request the earlier attempt made.
+func TestGateJobOfALaterAttemptTakesTheRequest(t *testing.T) {
+	g := newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	g.decide("approve", make(chan error))
+	later := map[string]any{"run_attempt": "2", "repository_id": "9", "environment": "production", "sub": "repo:acme/infra:environment:production"}
+	out, ran, _, err := g.appliesFresh(later)
+	if err != nil || !ran || !strings.Contains(out, "took over request") {
+		t.Fatalf("upds run --claim by a job of a later attempt: %v, command ran: %v\n%s", err, ran, out)
+	}
+	if r := g.theRequest(); r.Status != broker.StatusRevoked || r.Gate.ClaimedBy["run_attempt"] != "2" {
+		t.Fatalf("the request in the end: %s %+v", r.Status, r.Gate)
 	}
 }

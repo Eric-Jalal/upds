@@ -30,12 +30,19 @@ import (
 //
 // A request goes through its target's gate only when it asks to (CreateInput.Gate). A request
 // that does not is waited for by the job that made it, as on a target with no gate.
+//
+// A run can be started again, in whole or in part, and GitHub counts its attempts. A request
+// stands for one apply: the first job of its run that takes it, of the attempt it was made in or
+// a later one. What a job that is asked about may still use is read off the request and the
+// attempt the job is of.
 
 // Deployments answers GitHub's deployment protection rule. The GitHub App client is one.
 type Deployments interface {
 	// CallbackRun reads the workflow run out of an event's callback address, which has to be
 	// this GitHub's own address for that repository.
 	CallbackRun(callback, repo string) (int64, error)
+	// RunAttempt says which attempt a workflow run is in.
+	RunAttempt(ctx context.Context, repo string, run int64) (int, error)
 	// ReviewDeployment answers for a run and an environment: approved, rejected, or with no
 	// state a status report that leaves the job waiting.
 	ReviewDeployment(ctx context.Context, repo string, run int64, environment, state, comment string) error
@@ -61,8 +68,12 @@ const (
 	gateRejectionPatience = 10 * time.Minute
 )
 
-// maxGateNotes is how often the status report of a waiting job is tried.
+// maxGateNotes is how often the status report of a waiting job is tried, for one request.
 const maxGateNotes = 3
+
+// gateInline is how long a caller that changed a request waits for GitHub to be told: a person
+// who approves, a run that asks or is done. What is not told by then is told by the sweep.
+const gateInline = 5 * time.Second
 
 // Gate is GitHub's question about one workflow run at one environment, and what was answered.
 type Gate struct {
@@ -70,11 +81,16 @@ type Gate struct {
 	Repository  string `json:"repository"`
 	Environment string `json:"environment"`
 	Run         int64  `json:"run"`
-	// Asked is when GitHub asked. Deployment and Delivery tell one asking from the next: a
-	// job that is run again is asked about again.
+	// Asking names this question of GitHub's among all others, also the earlier ones about
+	// the same run: a job that is run again is asked about again. Asked is when it came, and
+	// Deployment and Delivery are how the same question is known when GitHub sends it twice.
+	Asking     string    `json:"asking"`
 	Asked      time.Time `json:"asked"`
 	Deployment int64     `json:"deployment,omitempty"`
 	Delivery   string    `json:"delivery,omitempty"`
+	// Attempt is the attempt of the run the held job is of, as GitHub said when it was asked.
+	// Zero: GitHub did not say.
+	Attempt int `json:"attempt,omitempty"`
 	// What the event said about the run. Nothing rests on these.
 	SHA   string `json:"sha,omitempty"`
 	Ref   string `json:"ref,omitempty"`
@@ -86,8 +102,10 @@ type Gate struct {
 	Why      string    `json:"why,omitempty"`
 	Answered time.Time `json:"answered,omitzero"`
 	Request  string    `json:"request,omitempty"`
-	// Noted is the request a status report was posted for, in this asking.
+	// Noted is the request a status report was posted for, in this asking. NoteFor is the
+	// request the tries of a report are counted for, and NoteTries how many failed.
 	Noted     string `json:"noted,omitempty"`
+	NoteFor   string `json:"note_for,omitempty"`
 	NoteTries int    `json:"note_tries,omitempty"`
 	// Failing is when GitHub first did not take this asking's answer, Tries how many answers
 	// it did not take, and Error what it said last.
@@ -96,25 +114,22 @@ type Gate struct {
 	Error   string    `json:"error,omitempty"`
 }
 
-// sameAsking reports whether two records are of one question of GitHub's.
-func sameAsking(a, b *Gate) bool {
-	return a.Asked.Equal(b.Asked) && a.Deployment == b.Deployment && a.Delivery == b.Delivery
-}
-
 // RequestGate is on a request that goes through a gate.
 type RequestGate struct {
 	// Environment is the GitHub environment the job that applies waits at, and Run the
 	// workflow run the request belongs to.
 	Environment string `json:"environment"`
 	Run         int64  `json:"run"`
-	// Released is when GitHub was told to start the job.
-	Released time.Time `json:"released,omitzero"`
+	// Released is when GitHub was told to start the job, and ReleasedFor the asking that
+	// answer was given to.
+	Released    time.Time `json:"released,omitzero"`
+	ReleasedFor string    `json:"released_for,omitempty"`
 	// Claimed is when the job that applies took the request over, and ClaimedBy what its
 	// token said about it. A request is taken once.
 	Claimed   time.Time         `json:"claimed,omitzero"`
 	ClaimedBy map[string]string `json:"claimed_by,omitempty"`
 	// PlanKept is the size in bytes of the saved plan the service keeps for the job that
-	// applies. Zero: it keeps none, and that job brings the plan itself.
+	// applies. Zero: it keeps none yet.
 	PlanKept int64 `json:"plan_kept,omitempty"`
 }
 
@@ -142,6 +157,15 @@ func runNumber(run map[string]string) (int64, bool) {
 	}
 	n, err := strconv.ParseInt(id, 10, 64)
 	return n, err == nil
+}
+
+// attemptOf reads the number of an attempt as GitHub's tokens write it. Zero: there is none.
+func attemptOf(s string) int {
+	if s == "" || len(s) > 6 || s[0] == '0' || strings.Trim(s, "0123456789") != "" {
+		return 0
+	}
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 // sameRun reports whether a token speaks for the workflow run a request was made by.
@@ -173,15 +197,34 @@ func (s *Service) runRequest(ctx context.Context, target string, run int64) (ver
 	return ver, r, err
 }
 
-// rival says that a run has a request at the gate already, in the same attempt.
-func rival(t *Target, earlier *Request) error {
-	return refuse(409, "this run already has a request at the gate of target %s, and it is %s. One job of a run asks at a gate: give each job its own target, or let the jobs wait themselves by asking without --gate", t.Name, earlier.Status)
+// inTheWay says why a new request cannot become the request of its run while an earlier one of
+// the run still lives. It answers nil when the earlier one gives way: it is ended then, with
+// its grant, once the new one is stored.
+//
+// A request no job has taken gives way to the same run asking again: a later attempt, or the
+// same job once more because the first answer never reached it, which is known by the same
+// plan. It does not give way to another plan in the same attempt: that is a second job, and one
+// job of a run asks at a gate. A request a job has taken gives way only to a later attempt
+// than that job's.
+func inTheWay(t *Target, earlier, r *Request) error {
+	was, now := attemptOf(earlier.Run["run_attempt"]), attemptOf(r.Run["run_attempt"])
+	switch {
+	case earlier.Gate != nil && !earlier.Gate.Claimed.IsZero():
+		if attemptOf(earlier.Gate.ClaimedBy["run_attempt"]) >= now {
+			return refuse(409, "the request this run made at the gate of target %s was taken by a job of this attempt already. An approval stands for one apply", t.Name)
+		}
+	case was > now:
+		return refuse(409, "a later attempt of this run has asked at the gate of target %s already", t.Name)
+	case was == now && earlier.PlanSHA256 != r.PlanSHA256:
+		return refuse(409, "this run already has a request at the gate of target %s, for another plan, and it is %s. One job of a run asks at a gate: give each job its own target, or let the jobs wait themselves by asking without --gate", t.Name, earlier.Status)
+	}
+	return nil
 }
 
 // gateCheck looks at a request that asks to go through its target's gate, before anything is
 // written. The request has to be an apply, of a target with a gate, by a token that names
-// GitHub's run, and its run has no other request at the gate in the same attempt. The request
-// is marked as one of the gate. A request that does not ask is left as it is.
+// GitHub's run, and no earlier request of its run is in its way. The request is marked as one of
+// the gate. A request that does not ask is left as it is.
 func (s *Service) gateCheck(ctx context.Context, t *Target, in CreateInput, r *Request) error {
 	if !in.Gate {
 		return nil
@@ -193,23 +236,25 @@ func (s *Service) gateCheck(ctx context.Context, t *Target, in CreateInput, r *R
 		return refuse(400, "a gate is for the apply: the reads of a plan are waited for by the job that asks")
 	}
 	run, ok := runNumber(r.Run)
-	if !ok || r.Run["run_attempt"] == "" || r.Run["repository"] == "" {
+	if !ok || attemptOf(r.Run["run_attempt"]) == 0 || r.Run["repository"] == "" {
 		return refuse(422, "target %s has a gate, which goes by GitHub's workflow run: this token names no repository, run_id and run_attempt", t.Name)
 	}
 	_, earlier, err := s.runRequest(ctx, t.Name, run)
 	if err != nil {
 		return err
 	}
-	if earlier != nil && !Final(earlier.Status) && earlier.Run["run_attempt"] == r.Run["run_attempt"] {
-		return rival(t, earlier)
+	if earlier != nil && !Final(earlier.Status) {
+		if err := inTheWay(t, earlier, r); err != nil {
+			return err
+		}
 	}
 	r.Gate = &RequestGate{Environment: t.Gate.Environment, Run: run}
 	return nil
 }
 
-// gateJoin makes a request that is stored the request of its run, and ends the one an earlier
-// attempt of the run left behind, with its grant. It comes after the request is stored: a
-// request that could not be made ends nothing and is named by no link.
+// gateJoin makes a request that is stored the request of its run, and ends the one the run made
+// earlier, with its grant. It comes after the request is stored: a request that could not be
+// made ends nothing and is named by no link.
 func (s *Service) gateJoin(ctx context.Context, t *Target, r *Request) error {
 	key := gateRunKey(t.Name, r.Gate.Run)
 	for try := 0; try < 8; try++ {
@@ -218,8 +263,11 @@ func (s *Service) gateJoin(ctx context.Context, t *Target, r *Request) error {
 			return err
 		}
 		live := earlier != nil && earlier.ID != r.ID && !Final(earlier.Status)
-		if live && earlier.Run["run_attempt"] == r.Run["run_attempt"] {
-			return rival(t, earlier) // two jobs of the attempt asked at the same moment
+		if live {
+			// Looked at again: another job of the run may have asked at the same moment.
+			if err := inTheWay(t, earlier, r); err != nil {
+				return err
+			}
 		}
 		if _, err := putJSON(ctx, s.Store, key, runLink{Request: r.ID, Attempt: r.Run["run_attempt"]}, ver); errors.Is(err, ErrConflict) {
 			continue // another request of the run came in at the same moment: look again
@@ -227,11 +275,11 @@ func (s *Service) gateJoin(ctx context.Context, t *Target, r *Request) error {
 			return err
 		}
 		if live {
-			// The run was started again. What its earlier attempt left is ended. If that fails,
-			// the new request stands all the same, and the earlier grant runs out by itself.
-			left, err := s.leave(ctx, earlier.ID, StatusSuperseded, "the run was started again", "the run was started again")
+			// The run asked again. What it asked before is ended. If that fails, the new
+			// request stands all the same, and the earlier grant runs out by itself.
+			left, err := s.leave(ctx, earlier.ID, StatusSuperseded, "the run asked again", "the run asked again")
 			if err != nil {
-				s.Log.Error("the request an earlier attempt left could not be ended", "event", "gate.left", "request", earlier.ID, "later", r.ID, "error", err.Error())
+				s.Log.Error("the request a run made earlier could not be ended", "event", "gate.left", "request", earlier.ID, "later", r.ID, "error", err.Error())
 			}
 			s.forgetPlanOf(ctx, left)
 		}
@@ -287,7 +335,7 @@ func eventText(s string, limit int) string {
 //
 // The question is written down first, and waits for nothing to do so: GitHub does not send an
 // event twice by itself, and a question that is not written down is a job that waits for good.
-// The time GitHub gives for an event (ctx) is spent on the answer only.
+// The time GitHub gives for an event (ctx) is spent on what GitHub is asked and told.
 func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 	if s.Deployments == nil || s.Config.GitHub == nil {
 		return "", refuse(404, "this approval service has no gate")
@@ -324,10 +372,18 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 		}
 		return GateRejected, nil
 	}
+	// Which attempt of the run the held job is of. Without it the question is taken all the
+	// same, and what cannot be told apart is waited out.
+	attempt, err := s.Deployments.RunAttempt(ctx, ev.Repository, run)
+	if err != nil {
+		attempt = 0
+		s.Log.Warn("GitHub did not say which attempt a run is in", "event", "gate.attempt_unknown", "target", t.Name, "run", run, "error", err.Error())
+	}
 	// The environment is kept as GitHub wrote it, and GitHub is answered in its own spelling.
 	// It is the target's gate, give or take the case of its letters.
 	asked := Gate{
-		Target: t.Name, Repository: ev.Repository, Environment: ev.Environment, Run: run, Asked: s.now(),
+		Target: t.Name, Repository: ev.Repository, Environment: ev.Environment, Run: run,
+		Asking: newToken(8), Asked: s.now(), Attempt: attempt,
 		Deployment: ev.Deployment, Delivery: eventText(ev.Delivery, 64),
 		SHA: eventText(ev.SHA, 64), Ref: eventText(ev.Ref, 255), Event: eventText(ev.Event, 64),
 	}
@@ -336,8 +392,17 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 	_, err = update(wctx, s.Store, key, func(g *Gate) error {
 		// The same asking, delivered again: what is written stays, and so does its answer.
 		again = (asked.Deployment != 0 && asked.Deployment == g.Deployment) || (asked.Delivery != "" && asked.Delivery == g.Delivery)
-		if !again {
+		switch {
+		case !again:
 			*g = asked
+		case g.Answer == GateDropped:
+			// A person had GitHub send the event again after the service gave the answer
+			// up. The answer is tried anew, for as long as a first one.
+			g.Answer, g.Why, g.Answered, g.Request = "", "", time.Time{}, ""
+			g.Failing, g.Tries, g.Error = time.Time{}, 0, ""
+		}
+		if again && g.Attempt == 0 {
+			g.Attempt = asked.Attempt
 		}
 		return nil
 	})
@@ -361,7 +426,7 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 	}
 	if !again {
 		s.Log.Info("GitHub holds a job and asks", "event", "gate.asked", "target", t.Name, "repository", ev.Repository, "environment", asked.Environment,
-			"run", run, "deployment", ev.Deployment, "delivery", asked.Delivery)
+			"run", run, "attempt", attempt, "deployment", ev.Deployment, "delivery", asked.Delivery)
 	}
 	answer, err := s.settleGate(ctx, t.Name, run)
 	if err != nil {
@@ -375,14 +440,15 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 
 // settleRequest answers the gate a request goes through, if GitHub has asked, and deletes the
 // plan kept for a request that has ended. It is called whenever a request may have changed its
-// state. It never fails its caller: what could not be done now is done by the sweep.
+// state. It never fails its caller, and holds it up for a short time only: what could not be
+// done by then is done by the sweep.
 func (s *Service) settleRequest(ctx context.Context, r *Request) {
 	s.forgetPlanOf(ctx, r)
 	if r == nil || r.Gate == nil || r.Kind == KindPolicy || s.Deployments == nil {
 		return
 	}
 	// The caller's page or run may be gone by now. The answer is given all the same.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateInline)
 	defer cancel()
 	if _, err := s.settleGate(ctx, r.Target, r.Gate.Run); err != nil {
 		s.Log.Error("a gate could not be answered now; the sweep tries again", "event", "gate.failed", "request", r.ID, "target", r.Target, "run", r.Gate.Run, "error", err.Error())
@@ -472,52 +538,67 @@ func (s *Service) gateVerdict(ctx context.Context, p *Policy, g *Gate) (gateVerd
 	const again = "Run the workflow again from the job that plans."
 	window := time.Duration(s.Config.ApprovalWindow)
 	late := s.now().Sub(g.Asked) > window
-	none := func() (gateVerdict, error) {
-		if late {
-			return reject(nil, "no request for this run reached the approval service within %s. The job that plans asks with: upds request plan.json --plan-file tf.plan --gate", human(window))
-		}
-		return gateVerdict{}, nil // the job that asks may still be on its way
-	}
 	_, r, err := s.runRequest(ctx, g.Target, g.Run)
 	if err != nil {
 		return gateVerdict{}, err
 	}
 	if r == nil || r.Gate == nil || r.Target != g.Target || r.Gate.Run != g.Run || r.Run["repository"] != g.Repository {
-		return none() // no request of this gate: nothing is read off anything else
-	}
-	// What happened to the request since GitHub asked this time, and what before.
-	since := func(at time.Time) bool { return !at.IsZero() && !at.Before(g.Asked) }
-	before := func(at time.Time) bool { return !at.IsZero() && at.Before(g.Asked) }
-	switch {
-	case since(r.Gate.Released):
-		// GitHub was told to start the job, and that could not be written down here. It is
-		// written down now, and nothing is told a second time.
-		return gateVerdict{state: GateApproved, comment: "upds: the request of this run was approved and its grant is made.", request: r, told: true}, nil
-	case since(r.Gate.Claimed):
-		// The job runs, and took the request over, with no answer of this service on record:
-		// someone with the right let it pass the environment's rules, or the answer was
-		// delivered and nothing of it could be written. A job that runs is not rejected.
-		return gateVerdict{state: GatePassed, comment: "the job that applies took the request over with no answer of this service on record", request: r, told: true}, nil
-	case before(r.Gate.Released), before(r.Gate.Claimed), Final(r.Status) && before(r.Ended):
-		// The request is of an earlier asking: it let a job go, was taken, or ended before
-		// GitHub asked this time. The run was started again, and the job that plans may be on
-		// its way to ask again, however the workflow orders its jobs. So this job waits for a
-		// new request as long as a first one would be waited for.
-		was := "is " + r.Status
-		if !Final(r.Status) {
-			was = "was used by a job of an earlier attempt"
+		// No request of this gate: nothing is read off anything else. The job that asks may
+		// still be on its way.
+		if late {
+			return reject(nil, "no request for this run reached the approval service within %s. The job that plans asks with: upds request plan.json --plan-file tf.plan --gate", human(window))
 		}
+		return gateVerdict{}, nil
+	}
+	// awaitNew: the request cannot serve this job any more, and the run may ask again: it was
+	// started again, in whole or in part. The job waits for a new request as long as a first
+	// one is waited for, and the run's page says so.
+	awaitNew := func(was string) (gateVerdict, error) {
 		if late {
 			return reject(nil, "the request this run made earlier %s, and no new one reached the approval service within %s. %s", was, human(window), again)
 		}
 		note := fmt.Sprintf("upds: the request this run made earlier %s. This job waits for the job that plans to ask again, and is rejected if it has not within %s of the job's start.", was, human(window))
 		return gateVerdict{comment: note, request: r}, nil
 	}
+	// Which attempt the held job is of, the request was made in, and its taker was of.
+	held, made := g.Attempt, attemptOf(r.Run["run_attempt"])
+	since := func(at time.Time) bool { return !at.Before(g.Asked) }
+
+	if g.Asking != "" && r.Gate.ReleasedFor == g.Asking {
+		// GitHub was told to start the job for this very asking, and that could not be
+		// written down in the gate. It is written down now, and nothing is told twice.
+		return gateVerdict{state: GateApproved, comment: "upds: the request of this run was approved and its grant is made.", request: r, told: true}, nil
+	}
+	if !r.Gate.Claimed.IsZero() {
+		taker := attemptOf(r.Gate.ClaimedBy["run_attempt"])
+		switch {
+		case since(r.Gate.Claimed) && r.Gate.ReleasedFor == "":
+			// A job took the request after GitHub asked, and this service never told
+			// GitHub to start one: someone with the right let the job pass the
+			// environment's rules, or the answer was delivered and nothing of it could be
+			// written. The job runs. A job that runs is not rejected.
+			return gateVerdict{state: GatePassed, comment: "the job that applies took the request over with no answer of this service on record", request: r, told: true}, nil
+		case since(r.Gate.Claimed), held != 0 && taker == held:
+			// Another job of the same attempt was let go for the request and took it.
+			return reject(nil, "the request of this run was taken by another job of the run. One job of a run goes through a gate.")
+		}
+		return awaitNew("was used by a job of an earlier attempt")
+	}
+	if Final(r.Status) && !since(r.Ended) && (held == 0 || made < held) {
+		// The request ended before GitHub asked, and it is an earlier attempt's, or GitHub
+		// did not say which attempt the job is of.
+		return awaitNew("is " + r.Status)
+	}
 	switch r.Status {
 	case StatusGranted:
 		if r.Grant != nil && s.now().After(r.Grant.Expires) {
 			// The sweep has not come by yet to write it down.
 			return reject(r, "the grant of this run's request ran out before the job started. %s", again)
+		}
+		if r.Gate.PlanKept == 0 {
+			// The saved plan is still on its way from the job that asked. A job that
+			// started now would find no plan to apply.
+			return gateVerdict{}, nil
 		}
 		return gateVerdict{state: GateApproved, comment: "upds: the request of this run was approved and its grant is made.", request: r}, nil
 	case StatusPending, StatusGranting:
@@ -545,15 +626,19 @@ func (s *Service) gateVerdict(ctx context.Context, p *Policy, g *Gate) (gateVerd
 // run then says where to approve, or what the job waits for. A report that does not reach
 // GitHub costs nothing but the hint.
 func (s *Service) noteGate(ctx context.Context, g *Gate, v gateVerdict) {
-	if v.request == nil || v.comment == "" || g.Noted == v.request.ID || g.NoteTries >= maxGateNotes {
+	if v.request == nil || v.comment == "" || g.Noted == v.request.ID || (g.NoteFor == v.request.ID && g.NoteTries >= maxGateNotes) {
 		return
 	}
 	err := s.Deployments.ReviewDeployment(ctx, g.Repository, g.Run, g.Environment, "", v.comment)
 	wctx := context.WithoutCancel(ctx)
 	if _, uerr := update(wctx, s.Store, gateKey(g.Target, g.Run), func(x *Gate) error {
 		switch {
-		case !sameAsking(x, g):
+		case x.Asking != g.Asking:
+			// GitHub has asked anew in the meantime: this report was not for that asking.
 		case err != nil:
+			if x.NoteFor != v.request.ID {
+				x.NoteFor, x.NoteTries = v.request.ID, 0
+			}
 			x.NoteTries++
 		default:
 			x.Noted = v.request.ID
@@ -568,16 +653,16 @@ func (s *Service) noteGate(ctx context.Context, g *Gate, v gateVerdict) {
 	}
 	s.Log.Info("GitHub holds the job", "event", "gate.waiting", "target", g.Target, "run", g.Run, "request", v.request.ID)
 	if v.history != "" {
-		s.gateEvent(wctx, v.request.ID, time.Time{}, v.history)
+		s.gateEvent(wctx, v.request.ID, time.Time{}, "", v.history)
 	}
 }
 
-// gateEvent writes a line into a request's history, once, and with a time, when GitHub was told
-// to start its job.
-func (s *Service) gateEvent(ctx context.Context, id string, released time.Time, what string) {
+// gateEvent writes a line into a request's history, once. With a time and an asking it also
+// writes down that GitHub was told to start the request's job, and for which asking.
+func (s *Service) gateEvent(ctx context.Context, id string, released time.Time, asking, what string) {
 	if _, err := update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
 		if x.Gate != nil && !released.IsZero() {
-			x.Gate.Released = released
+			x.Gate.Released, x.Gate.ReleasedFor = released, asking
 		}
 		for _, ev := range x.Events {
 			if ev.What == what {
@@ -614,7 +699,7 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 	dropped, told := false, ""
 	if _, uerr := update(wctx, s.Store, gateKey(g.Target, g.Run), func(x *Gate) error {
 		dropped, told = false, ""
-		if !sameAsking(x, g) {
+		if x.Asking != g.Asking {
 			return nil // GitHub has asked anew in the meantime: this try is not that asking's
 		}
 		if told = x.Answer; told != "" {
@@ -643,7 +728,7 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 		if v.state == GateRejected {
 			level = slog.LevelWarn
 		}
-		s.Log.Log(wctx, level, "a gate is given up: GitHub did not take its answer. If the job still waits, it waits until someone cancels it or runs it again", "event", "gate.dropped",
+		s.Log.Log(wctx, level, "a gate is given up: GitHub did not take its answer. If the job still waits, it waits until someone cancels it, runs it again, or has GitHub send the event again", "event", "gate.dropped",
 			"target", g.Target, "repository", g.Repository, "run", g.Run, "answer", v.state, "request", id, "after", human(patience), "error", err.Error())
 		return GateDropped, nil
 	}
@@ -661,16 +746,18 @@ func (s *Service) writeAnswer(ctx context.Context, g *Gate, v gateVerdict) (stri
 	if id != "" {
 		switch v.state {
 		case GateApproved:
-			s.gateEvent(ctx, id, now, fmt.Sprintf("GitHub was told to start the job that applies at the environment %s", g.Environment))
+			// With the asking the answer was given to: a later asking of the run is not
+			// taken for answered because of it.
+			s.gateEvent(ctx, id, now, g.Asking, fmt.Sprintf("GitHub was told to start the job that applies at the environment %s", g.Environment))
 		case GateRejected:
-			s.gateEvent(ctx, id, time.Time{}, fmt.Sprintf("GitHub was told to reject the job that waits at the environment %s", g.Environment))
+			s.gateEvent(ctx, id, time.Time{}, "", fmt.Sprintf("GitHub was told to reject the job that waits at the environment %s", g.Environment))
 		case GatePassed:
-			s.gateEvent(ctx, id, time.Time{}, fmt.Sprintf("the job that applies got through the environment %s with no answer of this service on record", g.Environment))
+			s.gateEvent(ctx, id, time.Time{}, "", fmt.Sprintf("the job that applies got through the environment %s with no answer of this service on record", g.Environment))
 		}
 	}
 	same := false
 	if _, err := update(ctx, s.Store, gateKey(g.Target, g.Run), func(x *Gate) error {
-		if same = sameAsking(x, g); same {
+		if same = x.Asking == g.Asking; same {
 			x.Answer, x.Why, x.Answered, x.Request, x.Error = v.state, v.comment, now, id, ""
 		}
 		return nil
@@ -721,6 +808,11 @@ type ClaimInput struct {
 	// PlanSHA256 is the digest of the saved plan the job is about to apply. A job that holds
 	// no plan leaves it out, and gets the plan the service keeps.
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
+	// PollHash is the SHA-256, in hexadecimal digits, of the poll token the job has made up
+	// for itself. The job keeps the token and the service never sees it here. So a job whose
+	// claim was taken and whose answer was lost on the way asks again with the same digest and
+	// is told the same, and no other job can.
+	PollHash string `json:"poll_hash"`
 }
 
 // KeepPlan keeps the saved plan of a request at a gate for the job that applies, sealed with the
@@ -731,6 +823,9 @@ type ClaimInput struct {
 // public repository is read by everyone. And the job that applies gets the very bytes that were
 // approved: the plan has to have the digest the request was made with, which is the digest the
 // approval page shows.
+//
+// GitHub is told to start the job only once the plan is kept: a job that started before would
+// find no plan to apply.
 func (s *Service) KeepPlan(ctx context.Context, keys *Keys, id, poll string, plan []byte) (*Request, error) {
 	r, err := s.ForPipeline(ctx, id, poll)
 	if err != nil {
@@ -776,6 +871,9 @@ func (s *Service) KeepPlan(ctx context.Context, keys *Keys, id, poll string, pla
 		return nil, refuse(409, "this request is %s", out.Status)
 	}
 	s.Log.Info("plan kept", "event", "gate.plan_kept", "request", r.ID, "target", r.Target, "bytes", len(plan))
+	// The request may be granted already, by a rule of the policy or by quick people, and
+	// GitHub may have asked: the job was held back for the plan, and can go now.
+	s.settleRequest(ctx, out)
 	return out, nil
 }
 
@@ -823,28 +921,32 @@ func (s *Service) forgetPlanOf(ctx context.Context, r *Request) {
 }
 
 // Claim hands a run's request to the job that applies. The job proves with its own token that
-// it belongs to the same run and attempt as the request, and that it runs in the gate's
-// environment: GitHub puts the environment into the token of a job it let in. The plan the job
-// holds has to be the one that was approved. The job gets a poll token of its own, and the one
-// the asking job got stops working. A request is taken once.
-func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Request, string, error) {
+// it belongs to the run of the request, to the attempt the request was made in or a later one,
+// and that it runs in the gate's environment: GitHub puts the environment into the token of a
+// job it let in. The plan the job holds has to be the one that was approved. From then on the
+// request answers to the poll token the job made up, and the one of the asking job stops
+// working. A request is taken once.
+//
+// A later attempt may take the request because GitHub runs only some jobs again when asked to:
+// the job that plans keeps what it did, and the job that applies is new.
+func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Request, error) {
 	claims, err := s.Verifiers.Verify(ctx, token)
 	if err != nil {
-		return nil, "", refuse(401, "%v", err)
+		return nil, refuse(401, "%v", err)
 	}
 	run := flatten(claims)
 	p, err := s.Policy(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	t := p.Target(in.Target)
 	if t == nil {
-		return nil, "", refuse(404, "no target %q", in.Target)
+		return nil, refuse(404, "no target %q", in.Target)
 	}
-	refused := func(status int, format string, a ...any) (*Request, string, error) {
+	refused := func(status int, format string, a ...any) (*Request, error) {
 		err := refuse(status, format, a...)
 		s.Log.Warn("claim refused", "event", "request.claim_refused", "target", t.Name, "reason", err.Error(), "sub", run["sub"], "run", run["run_id"])
-		return nil, "", err
+		return nil, err
 	}
 	if t.Gate == nil {
 		return refused(404, "target %q has no gate: its requests are waited for by the job that asks", t.Name)
@@ -862,22 +964,32 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 	if in.PlanSHA256 != "" && !hexPattern(in.PlanSHA256) {
 		return refused(400, "plan_sha256: the SHA-256 of the saved plan, in hexadecimal digits")
 	}
+	if !hexPattern(in.PollHash) {
+		return refused(400, "poll_hash: the SHA-256, in hexadecimal digits, of a poll token the job makes up and keeps")
+	}
 	var link runLink
 	if _, err := getJSON(ctx, s.Store, gateRunKey(t.Name, number), &link); errors.Is(err, ErrNotFound) {
 		return refused(404, "this run has made no request at the gate of target %s. The job that plans asks with: upds request plan.json --plan-file tf.plan --gate", t.Name)
 	} else if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	poll := newToken(32)
 	now := s.now()
+	again := false
 	r, err := update(ctx, s.Store, "requests/"+link.Request+".json", func(r *Request) error {
+		again = false
+		made, mine := attemptOf(r.Run["run_attempt"]), attemptOf(run["run_attempt"])
 		switch {
 		case r.Gate == nil || r.Target != t.Name || !sameRun(r, run):
 			return refuse(404, "this run has made no request at the gate of target %s", t.Name)
 		case !strings.EqualFold(r.Gate.Environment, t.Gate.Environment):
 			return refuse(409, "the gate of target %s changed after the request was made. Run the workflow again from the job that plans", t.Name)
-		case r.Run["run_attempt"] != run["run_attempt"]:
-			return refuse(409, "the request was made by attempt %s of this run, and this job is of attempt %s. Run the workflow again from the job that plans", r.Run["run_attempt"], run["run_attempt"])
+		case mine == 0 || mine < made:
+			return refuse(409, "the request was made by attempt %d of this run, and this job is of attempt %s. Run the workflow again from the job that plans", made, run["run_attempt"])
+		case !r.Gate.Claimed.IsZero() && subtle.ConstantTimeCompare([]byte(r.PollHash), []byte(in.PollHash)) == 1:
+			// The job that took the request asks again: the answer to its claim never
+			// reached it. It is told the same once more, and nothing changes.
+			again = true
+			return nil
 		case Final(r.Status):
 			return refuse(409, "the request of this run is %s. Run the workflow again from the job that plans", r.Status)
 		case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
@@ -896,7 +1008,7 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 				r.Gate.ClaimedBy[claim] = v
 			}
 		}
-		r.PollHash = digest(poll)
+		r.PollHash = in.PollHash
 		r.event(now, fmt.Sprintf("taken over by the job that applies, in the environment %s", t.Gate.Environment))
 		return nil
 	})
@@ -908,9 +1020,9 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 		return refused(e.Status, "%s", e.Msg)
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	s.Log.Info("request claimed", "event", "request.claimed", "request", r.ID, "target", t.Name, "run", number, "attempt", run["run_attempt"],
-		"environment", t.Gate.Environment, "status", r.Status)
-	return r, poll, nil
+		"environment", t.Gate.Environment, "status", r.Status, "again", again)
+	return r, nil
 }

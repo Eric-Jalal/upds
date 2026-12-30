@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -469,13 +470,22 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 	if err != nil {
 		return rec, err
 	}
+	// The job makes its own poll token up and sends its digest. So if the service takes the
+	// claim and its answer is lost on the way, asking again with the same digest gets the same
+	// answer: the request is this job's, and this job knows its token.
+	poll, err := newPollToken()
+	if err != nil {
+		return rec, err
+	}
+	digest := sha256.Sum256([]byte(poll))
+	body["poll_hash"] = hex.EncodeToString(digest[:])
 	// Not cut short by a stop signal: a request that was taken and whose id nobody here
 	// learned could not be ended by this job.
 	var taken map[string]any
-	if err := call(context.WithoutCancel(ctx), http.MethodPost, base+"/api/v1/gate/claim", token, body, &taken); err != nil {
+	if err := claim(context.WithoutCancel(ctx), base+"/api/v1/gate/claim", token, body, &taken); err != nil {
 		return rec, err
 	}
-	rec = requestRecord{Broker: base, ID: str(taken["id"]), PollToken: str(taken["poll_token"])}
+	rec = requestRecord{Broker: base, ID: str(taken["id"]), PollToken: poll}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
 	}
@@ -496,6 +506,42 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 		fmt.Fprintf(stdout, "upds: the request is not decided yet, so this job waits here. Approve on your phone: %s\n", str(taken["approve_url"]))
 	}
 	return rec, f.await(ctx, rec, stdout)
+}
+
+// newPollToken makes a poll token up: 32 bytes of the system's randomness.
+func newPollToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// claimTries is how often a claim is sent when the service cannot be reached or fails: the
+// first time and two more.
+const claimTries = 3
+
+// claimPause is the time between two tries of a claim.
+var claimPause = 2 * time.Second
+
+// claim sends a claim, and sends it again when no answer came or the service failed. What the
+// service refuses is not sent again: a refusal is its answer.
+func claim(ctx context.Context, u, bearer string, body, into any) error {
+	var err error
+	for try := 0; try < claimTries; try++ {
+		if try > 0 {
+			time.Sleep(claimPause)
+		}
+		err = call(ctx, http.MethodPost, u, bearer, body, into)
+		var refused *httpError
+		if err == nil || (errors.As(err, &refused) && refused.status < 500) {
+			return err
+		}
+		if try+1 < claimTries {
+			fmt.Fprintln(os.Stderr, "upds: the claim got no answer, asking again:", err)
+		}
+	}
+	return err
 }
 
 // keepPlan sends the saved plan of a request at a gate to the approval service.
@@ -769,10 +815,18 @@ func callWithin(ctx context.Context, limit time.Duration, method, u, bearer stri
 		if e.Error == "" {
 			e.Error = strings.TrimSpace(string(raw))
 		}
-		return fmt.Errorf("%s: HTTP %d: %s", redactURL(u), resp.StatusCode, e.Error)
+		return &httpError{status: resp.StatusCode, text: fmt.Sprintf("%s: HTTP %d: %s", redactURL(u), resp.StatusCode, e.Error)}
 	}
 	return json.Unmarshal(raw, into)
 }
+
+// httpError is an answer of the service that is no success, with its status.
+type httpError struct {
+	status int
+	text   string
+}
+
+func (e *httpError) Error() string { return e.text }
 
 // rawCall sends bytes (or nothing) with a bearer token and returns the answer's bytes, for saved
 // plans.
