@@ -170,6 +170,7 @@ The broker's container image is built from [Dockerfile.broker](Dockerfile.broker
 | `upds bundle upds/ -o upds.bundle` | pack a provider's declarations for its binary |
 | `upds explain <type>`, `upds catalog`, `upds validate` | what upds knows, coverage, manifest checks |
 | `upds-broker serve`, `enroll-link`, `reset`, `check` | run the broker, enroll an approver's phone |
+| `upds-broker repeats` | count, from the requests the broker keeps, what `repeat_within` would have granted without a person |
 | `upds-grantor run`, `key`, `check` | write the grants of one target on signed orders, beside the account, project or cluster it guards ([docs](docs/grantor.md)) |
 
 ## Limits
