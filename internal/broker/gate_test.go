@@ -427,6 +427,48 @@ func TestGateRejectsWhenTheRequestEnds(t *testing.T) {
 	})
 }
 
+// A grant that has run out lets no job start and is handed to nobody, also before the sweep has
+// come by to write that down.
+func TestGateGrantThatRanOut(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	r, _ := f.ask("1")
+	f.approve(r)
+	f.now = f.now.Add(13 * time.Hour) // longer than any grant lasts
+	if cur, _ := f.svc.Get(ctx, r.ID); cur.Status != StatusGranted {
+		t.Fatalf("the request before the sweep: %s", cur.Status)
+	}
+	if _, _, err := f.svc.Claim(ctx, f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: r.PlanSHA256}); status(err) != 409 || !strings.Contains(err.Error(), "run out") {
+		t.Fatalf("a claim of a grant that ran out: %v", err)
+	}
+	if got := f.asked(1001); got != GateRejected {
+		t.Fatalf("asked about a grant that ran out: %q", got)
+	}
+	if no := f.gh.last(t); !strings.Contains(no.Comment, "ran out") {
+		t.Fatalf("the rejection: %q", no.Comment)
+	}
+}
+
+// An event that comes again while its gate has no answer makes sure the sweep still knows of
+// the gate: the mark may be missing if the service stopped between its two writes.
+func TestGateEventAgainKeepsTheGateOpen(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	f.asked(1001)
+	if err := f.svc.Store.Delete(ctx, gateOpenKey("prod", 777)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.asked(1001); got != GateWaiting || !f.open() {
+		t.Fatalf("the same event again: %q, kept as open: %v", got, f.open())
+	}
+	// Once answered, the gate is not opened again by the same event.
+	r, _ := f.ask("1")
+	f.approve(r)
+	if got := f.asked(1001); got != GateApproved || f.open() {
+		t.Fatalf("the same event after the answer: %q, kept as open: %v", got, f.open())
+	}
+}
+
 // A job that waits for a run that never asked is rejected when the approval window is over, and
 // not before: the job that asks may still be on its way.
 func TestGateWithNoRequest(t *testing.T) {

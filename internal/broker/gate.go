@@ -274,13 +274,14 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 	}
 	key := gateKey(t.Name, run)
 	s.gateMu.Lock()
-	again := false
+	again, open := false, true
 	_, err = update(ctx, s.Store, key, func(g *Gate) error {
 		// The same asking, delivered again: what is written stays, and so does its answer.
 		again = (asked.Deployment != 0 && asked.Deployment == g.Deployment) || (asked.Delivery != "" && asked.Delivery == g.Delivery)
 		if !again {
 			*g = asked
 		}
+		open = g.Answer == ""
 		return nil
 	})
 	if errors.Is(err, ErrNotFound) {
@@ -289,7 +290,9 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 			err = nil // the same event, taken twice at one moment: one of the two wrote it
 		}
 	}
-	if err == nil && !again {
+	if err == nil && open {
+		// Kept as open for the sweep, also when the event comes again: the mark may be
+		// missing if the service stopped between the two writes the first time.
 		_, err = s.Store.Put(ctx, gateOpenKey(t.Name, run), []byte("{}"), "")
 		if errors.Is(err, ErrConflict) {
 			err = nil // open already
@@ -414,6 +417,10 @@ func (s *Service) gateVerdict(ctx context.Context, p *Policy, g *Gate) (gateVerd
 	}
 	switch r.Status {
 	case StatusGranted:
+		if r.Grant != nil && s.now().After(r.Grant.Expires) {
+			// The sweep has not come by yet to write it down.
+			return reject(r, "the grant of this run's request ran out before the job started. %s", again)
+		}
 		return gateVerdict{state: GateApproved, comment: "upds: the request of this run was approved and its grant is made.", request: r}, nil
 	case StatusPending, StatusGranting:
 		note := fmt.Sprintf("upds: waiting for the approval of %d permissions on target %s. Review and approve: %s", len(r.Permissions), r.Target, s.ApproveURL(r.ID))
@@ -554,7 +561,12 @@ func (s *Service) sweepGates(ctx context.Context) error {
 		if !ok || perr != nil {
 			continue
 		}
-		if _, err := s.settleGate(ctx, target, run); err != nil {
+		// Each gate gets its own time: GitHub being slow for one does not hold up the rest
+		// for long, nor a person whose approval waits to tell GitHub.
+		one, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, err := s.settleGate(one, target, run)
+		cancel()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("gate %s of run %d: %w", target, run, err))
 		}
 	}
@@ -719,6 +731,8 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 			return refuse(409, "the request was made by attempt %s of this run, and this job is of attempt %s. Run the workflow again from the job that plans", r.Run["run_attempt"], run["run_attempt"])
 		case Final(r.Status):
 			return refuse(409, "the request of this run is %s. Run the workflow again from the job that plans", r.Status)
+		case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
+			return refuse(409, "the grant of this run's request has run out. Run the workflow again from the job that plans")
 		case !r.Gate.Claimed.IsZero():
 			return refuse(409, "the request of this run was taken by a job already. A request is taken once")
 		case in.PlanSHA256 == "" && r.Gate.PlanKept == 0:
