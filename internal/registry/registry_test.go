@@ -127,6 +127,7 @@ platform: aws
 permission_model: aws-iam
 aliases:
   terraform: [aws_s3_bucket, acme_s3_bucket]
+provider: {name: acme/storage}
 actions:
   create:
     operations:
@@ -161,5 +162,114 @@ provenance:
 	}
 	if !has["acme:RegisterBucket"] || !has["s3:CreateBucket"] {
 		t.Errorf("the merged manifest lacks the user's or the catalog's permission: %v", len(has))
+	}
+}
+
+// What a provider ships in its binary speaks for that provider's resources and for no other's,
+// whatever type names it claims. Two providers can both have a type of one name.
+func TestAShippedDeclarationIsForItsOwnProvider(t *testing.T) {
+	shipped := func(source, permission string, names ...string) *manifest.Manifest {
+		return &manifest.Manifest{
+			UPDS: "1.1", Resource: "aws/s3/bucket", Platform: "aws", PermissionModel: "aws-iam",
+			Aliases:    map[string][]string{"terraform": names},
+			Provider:   &manifest.Provider{Name: source, Source: source},
+			Actions:    map[string]*manifest.Action{"create": {Operations: []*manifest.Operation{{Call: permission, Permissions: []string{permission}}}}},
+			Provenance: manifest.Provenance{Method: manifest.MethodVendorDeclared},
+			Origin:     "provider:" + source,
+		}
+	}
+	one := shipped("registry.terraform.io/example/one", "one:Create", "example_thing")
+	// The second provider claims its own type, the first provider's type and a type of the catalog.
+	two := shipped("Registry.OpenTofu.org/Example/Two", "two:Everything", "example_thing", "aws_s3_bucket")
+	nameless := shipped("", "nobody:Create", "example_thing")
+	nameless.Provider = &manifest.Provider{Name: "nobody"}
+	r, err := Load(Options{Vendor: []*manifest.Manifest{one, two, nameless}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(m *manifest.Manifest) []string {
+		if m == nil {
+			return nil
+		}
+		var out []string
+		for _, op := range m.Operations("create") {
+			out = append(out, op.Permissions...)
+		}
+		return out
+	}
+	has := func(perms []string, p string) bool {
+		for _, x := range perms {
+			if x == p {
+				return true
+			}
+		}
+		return false
+	}
+	for _, tc := range []struct {
+		name, typ, provider string
+		with, without       []string
+	}{
+		{"the first provider's resource", "example_thing", "registry.terraform.io/example/one", []string{"one:Create"}, []string{"two:Everything", "nobody:Create"}},
+		{"the same provider at the other public registry", "example_thing", "registry.opentofu.org/example/one", []string{"one:Create"}, []string{"two:Everything"}},
+		{"the second provider's resource, in another case", "example_thing", "registry.terraform.io/example/two", []string{"two:Everything"}, []string{"one:Create", "nobody:Create"}},
+		{"the same names at another host are another provider", "example_thing", "private.example.com/example/one", nil, []string{"one:Create", "two:Everything", "nobody:Create"}},
+		{"a catalog type another provider claims", "aws_s3_bucket", "registry.terraform.io/hashicorp/aws", []string{"s3:CreateBucket"}, []string{"two:Everything"}},
+		{"the claimed type as the claiming provider's own", "aws_s3_bucket", "registry.terraform.io/example/two", []string{"s3:CreateBucket", "two:Everything"}, nil},
+	} {
+		got := create(r.For("terraform", tc.typ, tc.provider))
+		for _, p := range tc.with {
+			if !has(got, p) {
+				t.Errorf("%s: %v lacks %s", tc.name, got, p)
+			}
+		}
+		for _, p := range tc.without {
+			if has(got, p) {
+				t.Errorf("%s: %v holds %s, which another provider ships", tc.name, got, p)
+			}
+		}
+	}
+	if r.For("terraform", "example_thing", "private.example.com/example/one") != nil {
+		t.Error("a type only other providers declare has a manifest for a provider that ships none")
+	}
+	// A caller that knows no provider sees what every provider ships for the name.
+	for _, m := range []*manifest.Manifest{r.Lookup("terraform", "example_thing"), r.For("terraform", "example_thing", "")} {
+		if got := create(m); !has(got, "one:Create") || !has(got, "two:Everything") || !has(got, "nobody:Create") {
+			t.Errorf("without a provider: %v", got)
+		}
+	}
+	// OpenTofu shares Terraform's names, also in a provider's own view.
+	if got := create(r.For("opentofu", "example_thing", "registry.opentofu.org/example/one")); !has(got, "one:Create") || has(got, "two:Everything") {
+		t.Errorf("opentofu: %v", got)
+	}
+	// Without any shipped declaration there is one view, and a provider changes nothing.
+	plain, err := Load(Options{Types: []string{"aws_s3_bucket"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := plain.Lookup("terraform", "aws_s3_bucket"), plain.For("terraform", "aws_s3_bucket", "registry.terraform.io/hashicorp/aws"); a == nil || a != b {
+		t.Error("with nothing shipped, a resource's provider changed its manifest")
+	}
+	// One provider's own declarations, as the provider reads them itself.
+	own := FromManifests([]*manifest.Manifest{one})
+	if own.For("terraform", "example_thing", "registry.terraform.io/example/one") == nil || own.Lookup("terraform", "example_thing") == nil {
+		t.Error("a provider does not find its own declaration")
+	}
+}
+
+func TestProviderKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"registry.terraform.io/hashicorp/google":        "hashicorp/google",
+		"registry.opentofu.org/hashicorp/google":        "hashicorp/google",
+		"Registry.Terraform.io/HashiCorp/Google ":       "hashicorp/google",
+		"hashicorp/google":                              "hashicorp/google",
+		"private.example.com/acme/google":               "private.example.com/acme/google",
+		"registry.terraform.io.evil.example/a/b":        "registry.terraform.io.evil.example/a/b",
+		"notregistry.terraform.io/hashicorp/aws":        "notregistry.terraform.io/hashicorp/aws",
+		"example.com/registry.terraform.io/a/b":         "example.com/registry.terraform.io/a/b",
+		"registry.terraform.io/registry.opentofu.org/a": "registry.opentofu.org/a",
+	} {
+		if got := ProviderKey(in); got != want {
+			t.Errorf("ProviderKey(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

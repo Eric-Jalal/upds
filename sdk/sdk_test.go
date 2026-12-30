@@ -1,7 +1,11 @@
 package sdk
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"os"
 	"reflect"
 	"strings"
@@ -148,5 +152,46 @@ func TestReplaces(t *testing.T) {
 	}
 	if !d.Replaces("updsdemo_topic", map[string]any{"name": "a"}, map[string]any{}, map[string]any{"name": true}) {
 		t.Fatal("unknown new name counts as a replacement")
+	}
+}
+
+// packLines writes a bundle around any lines, the way a writer in another language would.
+func packLines(t *testing.T, lines string) []byte {
+	t.Helper()
+	var z bytes.Buffer
+	zw := gzip.NewWriter(&z)
+	zw.Write([]byte(lines))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := append([]byte{}, magic...)
+	out = binary.BigEndian.AppendUint32(out, uint32(z.Len()))
+	out = append(out, z.Bytes()...)
+	sum := sha256.Sum256(z.Bytes())
+	return append(out, sum[:]...)
+}
+
+// A declaration inside a provider speaks for that provider's resources, so a manifest in a
+// bundle says which provider that is. A bundle from any writer is read as strictly as one of
+// this SDK.
+func TestABundledManifestNamesItsProvider(t *testing.T) {
+	const line = `{"upds":"1.1","resource":"other/demo/topic","platform":"other","permission_model":"other","aliases":{"terraform":["updsdemo_topic"]},"provider":{"name":"example/updsdemo","source":"registry.terraform.io/example/updsdemo"},"actions":{"read":{"operations":[{"call":"demo.topics.get","permissions":["demo.topics.get"]}]}},"provenance":{"method":"vendor-declared"}}`
+	if ms := Find(packLines(t, line+"\n")); len(ms) != 1 || ms[0].Provider.Source != "registry.terraform.io/example/updsdemo" {
+		t.Fatalf("a bundle written by hand: %v", ms)
+	}
+	for name, bad := range map[string]string{
+		"no provider.source":        strings.Replace(line, `,"source":"registry.terraform.io/example/updsdemo"`, "", 1),
+		"no provider":               strings.Replace(line, `"provider":{"name":"example/updsdemo","source":"registry.terraform.io/example/updsdemo"},`, "", 1),
+		"an invalid manifest":       strings.Replace(line, `"platform":"other"`, `"platform":"mars"`, 1),
+		"a member in capitals":      strings.Replace(line, `"permissions":`, `"Permissions":`, 1),
+		"a member twice":            strings.Replace(line, `"platform":"other"`, `"platform":"other","platform":"aws"`, 1),
+		"one good line and one bad": line + "\n" + strings.Replace(line, `,"source":"registry.terraform.io/example/updsdemo"`, "", 1),
+	} {
+		if bad == line {
+			t.Fatalf("%s: the line did not change", name)
+		}
+		if ms := Find(packLines(t, bad+"\n")); ms != nil {
+			t.Errorf("%s: the bundle was read: %v", name, ms)
+		}
 	}
 }

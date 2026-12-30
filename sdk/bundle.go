@@ -100,6 +100,11 @@ func parseAt(data []byte) ([]*manifest.Manifest, int, error) {
 		if errs := manifest.Validate(m); len(errs) > 0 {
 			return nil, 0, fmt.Errorf("bundle: %s: %s", m.Resource, strings.Join(errs, "; "))
 		}
+		// A declaration inside a provider speaks for that provider's resources, so it has to
+		// say which provider that is.
+		if m.Provider.Source == "" {
+			return nil, 0, fmt.Errorf("bundle: %s: a manifest that ships in a provider names the provider (provider.source)", m.Resource)
+		}
 	}
 	return ms, start + n + 32, nil
 }

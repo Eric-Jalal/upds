@@ -17,7 +17,15 @@ import (
 
 // Registry maps IaC type names to merged manifests.
 type Registry struct {
-	byType map[string]*manifest.Manifest // "<tool>|<type>"
+	// byType holds every manifest under "<tool>|<type>", with what every provider ships. It is
+	// what a caller sees that does not know which provider a resource belongs to.
+	byType map[string]*manifest.Manifest
+	// shipped holds, for each provider that ships declarations of its own, the manifests as a
+	// resource of that provider sees them: with that provider's declarations and no other's.
+	// The key is ProviderKey of the provider's address.
+	shipped map[string]map[string]*manifest.Manifest
+	// plain is what a resource sees whose provider ships no declarations: no provider's.
+	plain map[string]*manifest.Manifest
 }
 
 // Options say where manifests come from.
@@ -36,7 +44,6 @@ type Options struct {
 
 // Load builds a registry.
 func Load(opts Options) (*Registry, error) {
-	r := &Registry{byType: map[string]*manifest.Manifest{}}
 	// The manifests that refine the catalog are read first, although they are added after it:
 	// which catalog manifests are wanted depends on them.
 	var curated, user []*manifest.Manifest
@@ -63,6 +70,7 @@ func Load(opts Options) (*Registry, error) {
 		user = append(user, ms...)
 	}
 	wanted := wantedNames(opts.Types, curated, opts.Vendor, user)
+	var generated []*manifest.Manifest
 	if !opts.NoCatalog {
 		entries, err := fs.Glob(catalog.Files, "*.jsonl")
 		if err != nil {
@@ -78,17 +86,67 @@ func Load(opts Options) (*Registry, error) {
 			if err != nil {
 				return nil, err
 			}
-			for _, m := range ms {
-				r.add(m)
+			generated = append(generated, ms...)
+		}
+	}
+	return FromLayers(Layers{Generated: generated, Curated: curated, Shipped: opts.Vendor, Operator: user}), nil
+}
+
+// Layers are the manifests a registry combines, in the order in which each layer refines the
+// ones before it.
+type Layers struct {
+	Generated []*manifest.Manifest // made by a program: the catalog
+	Curated   []*manifest.Manifest // written by a person
+	Shipped   []*manifest.Manifest // what providers ship in their own binaries
+	Operator  []*manifest.Manifest // what the operator of the deriver supplies
+}
+
+// FromLayers builds a registry from manifests that are already read and validated.
+func FromLayers(l Layers) *Registry {
+	index := func(shipped []*manifest.Manifest) map[string]*manifest.Manifest {
+		view := &Registry{byType: map[string]*manifest.Manifest{}}
+		for _, list := range [][]*manifest.Manifest{l.Generated, l.Curated, shipped, l.Operator} {
+			for _, m := range list {
+				view.add(m)
 			}
 		}
+		return view.byType
 	}
-	for _, list := range [][]*manifest.Manifest{curated, opts.Vendor, user} {
-		for _, m := range list {
-			r.add(m)
+	r := &Registry{byType: index(l.Shipped)}
+	if len(l.Shipped) == 0 {
+		r.plain = r.byType
+		return r
+	}
+	// A provider's declarations speak for that provider's resources and for no other's. So
+	// there is one view for each provider that ships any, and one without any.
+	r.plain = index(nil)
+	r.shipped = map[string]map[string]*manifest.Manifest{}
+	byProvider := map[string][]*manifest.Manifest{}
+	for _, m := range l.Shipped {
+		if m.Provider == nil || m.Provider.Source == "" {
+			continue // it says for no provider that it speaks: only a caller that knows no provider sees it
+		}
+		key := ProviderKey(m.Provider.Source)
+		byProvider[key] = append(byProvider[key], m)
+	}
+	for key, ms := range byProvider {
+		r.shipped[key] = index(ms)
+	}
+	return r
+}
+
+// ProviderKey is the form in which two addresses of a provider are compared. Addresses are not
+// case sensitive. The two public registries, registry.terraform.io and registry.opentofu.org,
+// publish the same providers under the same namespace and name, so an address at either one is
+// the namespace and the name alone. A provider at any other host keeps its host.
+func ProviderKey(address string) string {
+	key := strings.ToLower(strings.TrimSpace(address))
+	for _, host := range []string{"registry.terraform.io/", "registry.opentofu.org/"} {
+		if rest, ok := strings.CutPrefix(key, host); ok {
+			return rest
 		}
 	}
-	return r, nil
+	return key
 }
 
 // wantedNames returns the type names whose catalog manifests have to be decoded: the types that
@@ -155,15 +213,37 @@ func (r *Registry) add(m *manifest.Manifest) {
 }
 
 // Lookup returns the manifest for a type name of an IaC tool. OpenTofu shares Terraform's names.
+// It is for a caller that does not know which provider the resource belongs to: what every
+// provider ships for the name is in the manifest. A caller that knows the provider uses For.
 func (r *Registry) Lookup(tool, typeName string) *manifest.Manifest {
-	if m := r.byType[tool+"|"+typeName]; m != nil {
+	return lookup(r.byType, tool, typeName)
+}
+
+// For returns the manifest for a resource of one provider: a type name of an IaC tool, and the
+// provider's address as the plan gives it. What that provider ships in its own binary is in
+// the manifest. What another provider ships is not, whatever type names it claims: a
+// declaration inside a provider speaks for that provider's resources. An empty address is a
+// resource whose provider is not known, and gets what Lookup returns.
+func (r *Registry) For(tool, typeName, provider string) *manifest.Manifest {
+	if provider == "" {
+		return r.Lookup(tool, typeName)
+	}
+	view := r.plain
+	if own, ok := r.shipped[ProviderKey(provider)]; ok {
+		view = own
+	}
+	return lookup(view, tool, typeName)
+}
+
+func lookup(byType map[string]*manifest.Manifest, tool, typeName string) *manifest.Manifest {
+	if m := byType[tool+"|"+typeName]; m != nil {
 		return m
 	}
 	if tool == "opentofu" {
-		return r.byType["terraform|"+typeName]
+		return byType["terraform|"+typeName]
 	}
 	if tool == "terraform" {
-		return r.byType["opentofu|"+typeName]
+		return byType["opentofu|"+typeName]
 	}
 	return nil
 }
@@ -358,6 +438,7 @@ func FromManifests(ms []*manifest.Manifest) *Registry {
 	for _, m := range ms {
 		r.add(m)
 	}
+	r.plain = r.byType // one provider's declarations, read by that provider
 	return r
 }
 

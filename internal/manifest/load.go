@@ -8,17 +8,23 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Eric-Jalal/upds/internal/strict"
 )
 
 // maxManifestBytes bounds one manifest file.
 const maxManifestBytes = 4 << 20
 
-// ParseYAML reads one manifest, refusing unknown fields so a typo cannot silently drop a condition.
+// ParseYAML reads one manifest. It refuses a member the format does not have, so that a typo
+// cannot silently drop a condition, a member that stands twice, and a second document.
 func ParseYAML(data []byte, origin string) (*Manifest, error) {
 	if len(data) > maxManifestBytes {
 		return nil, fmt.Errorf("%s: larger than %d MiB", origin, maxManifestBytes>>20)
@@ -29,19 +35,147 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("%s: %w", origin, err)
 	}
+	// A manifest is one document. A second one in the same file would be passed over without a
+	// word, with whatever it says.
+	var more yaml.Node
+	if err := dec.Decode(&more); err != io.EOF {
+		return nil, fmt.Errorf("%s: a manifest is one YAML document, and this file holds more", origin)
+	}
+	// Read once more as it is written, to find what the decoder passes over in silence.
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", origin, err)
+	}
+	if at := emptyMember(&doc, false); at != nil {
+		return nil, fmt.Errorf("%s: line %d: a member is written with no value. Leave the member out, or give it one", origin, at.Line)
+	}
+	if at := notText(&doc, reflect.TypeOf(m)); at != nil {
+		return nil, fmt.Errorf("%s: line %d: %s is a number or a truth value where a text is expected. Write it in quotes", origin, at.Line, at.Value)
+	}
 	m.Origin = origin
 	return &m, nil
 }
 
-// ParseJSONL reads one manifest per line.
+// emptyMember finds a member, or an item of a list, that is null: written with nothing after
+// it, or as ~ or null. Go would read it as if it were not there, and a `when:` with nothing
+// after it would make a conditional call an unconditional one without a word. Inside the value
+// a condition compares with, null is data and is left alone. The value itself is not.
+func emptyMember(n *yaml.Node, free bool) *yaml.Node {
+	switch n.Kind {
+	case yaml.DocumentNode, yaml.SequenceNode:
+		for _, c := range n.Content {
+			if at := emptyMember(c, free); at != nil {
+				return at
+			}
+		}
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			if !free && isNull(value) {
+				return value
+			}
+			if at := emptyMember(value, free || key.Value == "value"); at != nil {
+				return at
+			}
+		}
+	case yaml.AliasNode:
+		if n.Alias != nil {
+			return emptyMember(n.Alias, free)
+		}
+	case yaml.ScalarNode:
+		if !free && isNull(n) {
+			return n
+		}
+	}
+	return nil
+}
+
+// notText finds a scalar that YAML reads as a number, a truth value or a date where the format
+// has a text. The decoder would take its letters, and another reader would not: the version
+// 1.10 is the number 1.1 to most of them. What a condition compares with is data of any kind.
+func notText(n *yaml.Node, t reflect.Type) *yaml.Node {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	for n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	switch {
+	case n.Kind == yaml.DocumentNode:
+		for _, c := range n.Content {
+			if at := notText(c, t); at != nil {
+				return at
+			}
+		}
+	case n.Kind == yaml.ScalarNode && t.Kind() == reflect.String:
+		if n.ShortTag() != "!!str" {
+			return n
+		}
+	case n.Kind == yaml.SequenceNode && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array):
+		for _, c := range n.Content {
+			if at := notText(c, t.Elem()); at != nil {
+				return at
+			}
+		}
+	case n.Kind == yaml.MappingNode && t.Kind() == reflect.Map:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if at := notText(n.Content[i+1], t.Elem()); at != nil {
+				return at
+			}
+		}
+	case n.Kind == yaml.MappingNode && t.Kind() == reflect.Struct:
+		members := map[string]reflect.Type{}
+		for i := 0; i < t.NumField(); i++ {
+			name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+			if name != "" && name != "-" {
+				members[name] = t.Field(i).Type
+			}
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			if key.Value == "<<" { // a merge key brings in the members of another mapping
+				if at := notText(value, t); at != nil {
+					return at
+				}
+				continue
+			}
+			if mt, ok := members[key.Value]; ok {
+				if at := notText(value, mt); at != nil {
+					return at
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func isNull(n *yaml.Node) bool {
+	for n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null"
+}
+
+// ParseJSONL reads one manifest per line, each line strictly: no member the format does not
+// have, none under another spelling, none twice, none null, and nothing after the manifest. It
+// is for manifests that come from somewhere else, as in a provider's bundle.
 func ParseJSONL(r io.Reader, origin string) ([]*Manifest, error) {
-	return ParseJSONLFor(r, origin, nil)
+	return parseJSONL(r, origin, nil, true)
 }
 
 // ParseJSONLFor reads only the manifests that declare one of the wanted type names, for any
 // tool. A catalog holds thousands of manifests and a plan needs a few of them, so a line is
 // decoded in full only when the type names at its head say it is wanted. A nil set wants all.
+//
+// It is for the catalogs this program is built with. They are not read as strictly as
+// ParseJSONL reads: they are written by this repository's own generators and compiled in, the
+// catalog's tests read every line of them strictly, and the strict walk over all of them is
+// most of the time a start would take.
 func ParseJSONLFor(r io.Reader, origin string, wanted map[string]bool) ([]*Manifest, error) {
+	return parseJSONL(r, origin, wanted, false)
+}
+
+func parseJSONL(r io.Reader, origin string, wanted map[string]bool, strictly bool) ([]*Manifest, error) {
 	var out []*Manifest
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<20), maxManifestBytes)
@@ -55,10 +189,16 @@ func ParseJSONLFor(r io.Reader, origin string, wanted map[string]bool) ([]*Manif
 		if wanted != nil && !declaresAny(b, wanted) {
 			continue
 		}
-		dec := json.NewDecoder(bytes.NewReader(b))
-		dec.DisallowUnknownFields()
 		var m Manifest
-		if err := dec.Decode(&m); err != nil {
+		var err error
+		if strictly {
+			err = strict.JSON(b, &m)
+		} else {
+			dec := json.NewDecoder(bytes.NewReader(b))
+			dec.DisallowUnknownFields()
+			err = dec.Decode(&m)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%s:%d: %w", origin, line, err)
 		}
 		m.Origin = origin
@@ -126,6 +266,10 @@ var resourcePattern = regexp.MustCompile(`^[a-z0-9]+(/[a-z0-9_.-]+)+$`)
 
 var platforms = map[string]string{"aws": "aws-iam", "gcp": "gcp-iam", "azure": "azure-rbac", "kubernetes": "kubernetes-rbac", "other": "other"}
 
+var updateStrategies = map[string]bool{"in-place": true, "replace": true, "conditional": true}
+
+var permissionSources = map[string]bool{"documented": true, "convention": true, "rule": true, "curated": true, "observed": true, "none": true}
+
 var methods = map[string]bool{MethodDocumentation: true, MethodObserved: true, MethodHybrid: true, MethodVendorDeclared: true, MethodGenerated: true}
 
 // Validate checks a manifest against the UPDS rules and returns every problem found.
@@ -147,6 +291,19 @@ func Validate(m *Manifest) []string {
 	if !strings.HasPrefix(m.Resource, m.Platform+"/") {
 		bad("resource: %q does not start with the platform %q", m.Resource, m.Platform)
 	}
+	if m.Provider == nil || strings.TrimSpace(m.Provider.Name) == "" {
+		bad("provider: a manifest names the provider it is about (provider.name)")
+	}
+	if m.Lifecycle != nil && m.Lifecycle.UpdateStrategy != "" && !updateStrategies[m.Lifecycle.UpdateStrategy] {
+		bad("lifecycle.update_strategy: %q unknown", m.Lifecycle.UpdateStrategy)
+	}
+	if m.Risk != nil {
+		for _, a := range m.Risk.DestructiveActions {
+			if !isAction(a) {
+				bad("risk.destructive_actions: unknown action %q", a)
+			}
+		}
+	}
 	if len(m.Actions) == 0 && len(m.Gaps) == 0 {
 		bad("actions: none declared")
 	}
@@ -166,8 +323,14 @@ func Validate(m *Manifest) []string {
 			if len(op.Permissions) == 0 && op.PermissionSource != "none" {
 				bad("%s (%s): no permissions", where, op.Call)
 			}
+			if len(op.Permissions) > 0 && op.PermissionSource == "none" {
+				bad("%s (%s): permission_source none says the permissions are not known, and the call lists some", where, op.Call)
+			}
+			if op.PermissionSource != "" && !permissionSources[op.PermissionSource] {
+				bad("%s (%s): permission_source %q unknown", where, op.Call, op.PermissionSource)
+			}
 			for _, p := range op.Permissions {
-				if strings.TrimSpace(p) == "" || strings.ContainsAny(p, " \t\n") {
+				if p == "" || strings.IndexFunc(p, unicode.IsSpace) >= 0 {
 					bad("%s (%s): malformed permission %q", where, op.Call, p)
 				}
 			}
@@ -178,6 +341,11 @@ func Validate(m *Manifest) []string {
 	}
 	if !methods[m.Provenance.Method] {
 		bad("provenance.method: %q unknown", m.Provenance.Method)
+	}
+	if day := m.Provenance.LastReviewed; day != "" {
+		if _, err := time.Parse("2006-01-02", day); err != nil {
+			bad("provenance.last_reviewed: %q is not a day written as 2026-12-30", day)
+		}
 	}
 	return errs
 }
@@ -212,8 +380,15 @@ func ValidateCondition(c *Condition) []string {
 		if !isConditionOp(c.Op) {
 			errs = append(errs, fmt.Sprintf("unknown op %q", c.Op))
 		}
-		if (c.Op == OpEq || c.Op == OpNe || c.Op == OpIn) && c.Value == nil {
+		takesValue := c.Op == OpEq || c.Op == OpNe || c.Op == OpIn
+		if takesValue && c.Value == nil {
 			errs = append(errs, fmt.Sprintf("op %s needs a value", c.Op))
+		}
+		if _, list := c.Value.([]any); c.Op == OpIn && c.Value != nil && !list {
+			errs = append(errs, "op in needs a list of values")
+		}
+		if !takesValue && c.Value != nil && isConditionOp(c.Op) {
+			errs = append(errs, fmt.Sprintf("op %s takes no value", c.Op))
 		}
 	case len(c.All) > 0:
 		for _, s := range c.All {

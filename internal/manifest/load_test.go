@@ -1,7 +1,9 @@
 package manifest
 
 import (
+	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -61,5 +63,223 @@ func TestSensitiveHoldsForAPlacedKubernetesPermission(t *testing.T) {
 	other := &Manifest{Platform: "aws", Risk: &Risk{SensitivePermissions: []string{"iam:PassRole"}}}
 	if other.Sensitive("iam:PassRole@x") {
 		t.Error("a place was read into a permission of a platform that has none")
+	}
+}
+
+const plainManifest = `upds: "1.1"
+resource: gcp/demo/thing
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+actions:
+  read:
+    operations:
+      - call: demo.things.get
+        permissions: [demo.things.get]
+provenance:
+  method: documentation
+`
+
+// A manifest is one document. A second one in the file would be passed over without a word.
+func TestParseYAMLReadsOneDocument(t *testing.T) {
+	if _, err := ParseYAML([]byte(plainManifest), "one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseYAML([]byte("---\n"+plainManifest), "a leading marker"); err != nil {
+		t.Errorf("a document that starts with its marker: %v", err)
+	}
+	for name, text := range map[string]string{
+		"two manifests":         plainManifest + "---\n" + plainManifest,
+		"a manifest and a note": plainManifest + "---\nnote: this is never read\n",
+		"an empty second":       plainManifest + "---\n",
+	} {
+		if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), "one YAML document") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, text := range map[string]string{
+		"a member twice":       plainManifest + "platform: aws\n",
+		"an unknown member":    plainManifest + "owner: someone\n",
+		"a member in capitals": strings.Replace(plainManifest, "permissions:", "Permissions:", 1),
+		"nothing":              "",
+	} {
+		if _, err := ParseYAML([]byte(text), name); err == nil {
+			t.Errorf("%s was read", name)
+		}
+	}
+}
+
+// A member written with nothing after it is read by Go as if it were not there. A `when:` left
+// empty would turn a conditional call into an unconditional one without a word.
+func TestParseYAMLRefusesAMemberWithNoValue(t *testing.T) {
+	conditional := strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        when: {attr: tier, op: in, value: [archive, ~]}\n", 1)
+	if _, err := ParseYAML([]byte(conditional), "null inside the value a condition compares with"); err != nil {
+		t.Errorf("null is data inside a condition's value: %v", err)
+	}
+	for name, text := range map[string]string{
+		"when with nothing after it": strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        when:\n", 1),
+		"gaps with nothing after it": plainManifest + "gaps:\n",
+		"a tilde":                    plainManifest + "lifecycle: ~\n",
+		"the word null":              strings.Replace(plainManifest, "{name: example/example}", "{name: example/example, source: null}", 1),
+		"an empty item in a list":    strings.Replace(plainManifest, "[demo.things.get]", "[demo.things.get, ~]", 1),
+		"a condition's value itself": strings.Replace(conditional, "value: [archive, ~]", "value: ~", 1),
+		"through an alias":           strings.Replace(plainManifest, "provenance:\n  method: documentation\n", "provenance:\n  method: documentation\n  notes: &nothing ~\n  generator: *nothing\n", 1),
+		"the whole document":         "~\n",
+	} {
+		if text == plainManifest || text == conditional {
+			t.Fatalf("%s: the manifest did not change", name)
+		}
+		if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), "no value") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// The line is the line of the file as it was written.
+	_, err := ParseYAML([]byte(plainManifest+"\n\ngaps:\n"), "lines")
+	if want := strings.Count(plainManifest, "\n") + 3; err == nil || !strings.Contains(err.Error(), "line "+strconv.Itoa(want)+":") {
+		t.Errorf("the line of an empty member: %v, want line %d", err, want)
+	}
+}
+
+// YAML reads 1.10 as the number 1.1 and no as false. Where the format has a text, a manifest
+// writes a text.
+func TestParseYAMLRefusesANumberForAText(t *testing.T) {
+	for name, text := range map[string]string{
+		"the version without quotes": strings.Replace(plainManifest, `upds: "1.1"`, "upds: 1.1", 1),
+		"a truth value for a call":   strings.Replace(plainManifest, "call: demo.things.get", "call: true", 1),
+		"a number in permissions":    strings.Replace(plainManifest, "[demo.things.get]", "[demo.things.get, 42]", 1),
+		"a number for a tool's name": plainManifest + "aliases: {terraform: [example_thing, 7]}\n",
+		"a number in a provider":     strings.Replace(plainManifest, "{name: example/example}", "{name: example/example, versions: 6.0}", 1),
+		"a day without quotes":       strings.Replace(plainManifest, "  method: documentation\n", "  method: documentation\n  last_reviewed: 2026-12-30\n", 1),
+		"a number in gaps":           plainManifest + "gaps: [12]\n",
+		"through a merge key":        strings.Replace(plainManifest, "provider: {name: example/example}", "provider: {<<: {name: example/example, versions: 6}}", 1),
+	} {
+		if text == plainManifest {
+			t.Fatalf("%s: the manifest did not change", name)
+		}
+		if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), "in quotes") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// What a condition compares with is data: a number stays a number, and a text is a text.
+	for name, when := range map[string]string{"a number": "{attr: size, op: eq, value: 3}", "a truth value": "{attr: on, op: ne, value: false}", "a list": "{attr: tier, op: in, value: [1, two, 3.5]}"} {
+		text := strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        when: "+when+"\n", 1)
+		if _, err := ParseYAML([]byte(text), name); err != nil {
+			t.Errorf("%s as what a condition compares with: %v", name, err)
+		}
+	}
+	// Words that an older YAML read as truth values are texts.
+	if _, err := ParseYAML([]byte(strings.Replace(plainManifest, "call: demo.things.get", "call: demo.things.get\n        purpose: yes", 1)), "yes"); err != nil {
+		t.Errorf("the word yes as a purpose: %v", err)
+	}
+}
+
+// White space of any kind is refused in a permission, not only the space bar's.
+func TestValidateRefusesAnyWhiteSpaceInAPermission(t *testing.T) {
+	m, err := ParseYAML([]byte(plainManifest), "plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]string{
+		"a space": "demo.things.get demo.things.list", "a tab": "demo.things.get\tx", "a line feed": "demo.things.get\nx",
+		"a carriage return": "demo.things.get\rx", "a no-break space": "demo.things.get\u00a0x", "a line separator": "demo.things.get\u2028x",
+		"a next line": "demo.things.get\u0085x", "an ideographic space": "demo.things.get\u3000x", "nothing": "", "only a space": " ",
+	} {
+		m.Actions["read"].Operations[0].Permissions = []string{p}
+		if errs := Validate(m); len(errs) != 1 || !strings.Contains(errs[0], "malformed permission") {
+			t.Errorf("%s: %v", name, errs)
+		}
+	}
+	m.Actions["read"].Operations[0].Permissions = []string{"iam.googleapis.com/workloadIdentityPools.create", "apps/deployments:patch@shop#web", "s3:Get*"}
+	if errs := Validate(m); len(errs) > 0 {
+		t.Errorf("permissions as platforms write them: %v", errs)
+	}
+}
+
+// A manifest in JSON is read as strictly as one in YAML: Go's own decoder would take a member
+// under another spelling, the last of two, and whatever follows the manifest.
+func TestParseJSONLIsStrict(t *testing.T) {
+	m, err := ParseYAML([]byte(plainManifest), "plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := string(b)
+	if ms, err := ParseJSONL(strings.NewReader(line+"\n\n"+line+"\n"), "two lines"); err != nil || len(ms) != 2 {
+		t.Fatalf("two manifests on two lines: %v, %v", ms, err)
+	}
+	for name, text := range map[string]string{
+		"a member in capitals":         strings.Replace(line, `"permissions":`, `"Permissions":`, 1),
+		"a member twice":               strings.Replace(line, `"platform":"gcp"`, `"platform":"gcp","platform":"aws"`, 1),
+		"a member in two spellings":    strings.Replace(line, `"platform":"gcp"`, `"platform":"gcp","Platform":"aws"`, 1),
+		"an unknown member":            strings.Replace(line, `"platform":"gcp"`, `"platform":"gcp","owner":"x"`, 1),
+		"an unknown member of a call":  strings.Replace(line, `"call":"demo.things.get"`, `"call":"demo.things.get","retries":3`, 1),
+		"a call's member in capitals":  strings.Replace(line, `"call":"demo.things.get"`, `"Call":"demo.things.get"`, 1),
+		"a provider member in capital": strings.Replace(line, `"name":"example/example"`, `"Name":"example/example"`, 1),
+		"two manifests on one line":    line + " " + line,
+		"something after the manifest": line + ` "and more"`,
+	} {
+		if text == line {
+			t.Fatalf("%s: the line did not change", name)
+		}
+		if _, err := ParseJSONL(strings.NewReader(text+"\n"), name); err == nil {
+			t.Errorf("%s was read", name)
+		}
+	}
+}
+
+// What the schema says of a manifest, the reader says too.
+func TestValidateHoldsToTheSchema(t *testing.T) {
+	parse := func(text string) *Manifest {
+		t.Helper()
+		m, err := ParseYAML([]byte(text), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if errs := Validate(parse(plainManifest)); len(errs) > 0 {
+		t.Fatalf("the plain manifest: %v", errs)
+	}
+	conditional := func(when string) string {
+		return strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        when: "+when+"\n", 1)
+	}
+	for name, tc := range map[string]struct{ text, want string }{
+		"no provider":                        {strings.Replace(plainManifest, "provider: {name: example/example}\n", "", 1), "provider"},
+		"a provider with no name":            {strings.Replace(plainManifest, "{name: example/example}", "{source: registry.terraform.io/example/example}", 1), "provider"},
+		"a provider with a blank name":       {strings.Replace(plainManifest, "{name: example/example}", `{name: "  "}`, 1), "provider"},
+		"an unknown update strategy":         {plainManifest + "lifecycle: {update_strategy: sometimes}\n", "update_strategy"},
+		"an unknown destructive action":      {plainManifest + "risk: {destructive_actions: [destroy]}\n", "destructive_actions"},
+		"an unknown permission source":       {strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        permission_source: guessed\n", 1), "permission_source"},
+		"none, and permissions all the same": {strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        permission_source: none\n", 1), "permission_source none"},
+		"a day that is no day":               {strings.Replace(plainManifest, "  method: documentation\n", "  method: documentation\n  last_reviewed: \"30.12.2026\"\n", 1), "last_reviewed"},
+		"a day that does not exist":          {strings.Replace(plainManifest, "  method: documentation\n", "  method: documentation\n  last_reviewed: \"2026-02-30\"\n", 1), "last_reviewed"},
+		"in with one value":                  {conditional("{attr: tier, op: in, value: archive}"), "list"},
+		"exists with a value":                {conditional("{attr: tier, op: exists, value: archive}"), "takes no value"},
+		"changed with a value":               {conditional("{attr: tier, op: changed, value: 3}"), "takes no value"},
+		"a value deep in a condition":        {conditional("{any: [{attr: a, op: exists}, {not: {attr: b, op: truthy, value: true}}]}"), "takes no value"},
+	} {
+		if tc.text == plainManifest {
+			t.Fatalf("%s: the manifest did not change", name)
+		}
+		errs := Validate(parse(tc.text))
+		if len(errs) != 1 || !strings.Contains(errs[0], tc.want) {
+			t.Errorf("%s: %v, want one problem that says %q", name, errs, tc.want)
+		}
+	}
+	for name, text := range map[string]string{
+		"each known update strategy": plainManifest + "lifecycle: {update_strategy: conditional, replace_triggers: [name]}\n",
+		"known destructive actions":  plainManifest + "risk: {destructive_actions: [delete, update]}\n",
+		"a day":                      strings.Replace(plainManifest, "  method: documentation\n", "  method: documentation\n  last_reviewed: \"2026-12-30\"\n", 1),
+		"none, and no permissions":   strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: []\n        permission_source: none\n", 1) + "gaps: [\"no permission known for demo.things.get\"]\n",
+		"in with a list":             conditional("{attr: tier, op: in, value: [archive, cold]}"),
+		"eq with false":              conditional("{attr: enabled, op: eq, value: false}"),
+		"ne with zero":               conditional("{attr: count, op: ne, value: 0}"),
+	} {
+		if errs := Validate(parse(text)); len(errs) > 0 {
+			t.Errorf("%s: %v", name, errs)
+		}
 	}
 }
