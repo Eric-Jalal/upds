@@ -54,10 +54,13 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 	if c.noVendor {
 		return nil, nil
 	}
-	dirs := []string(c.providers)
+	// A directory named with --providers was named by hand: whoever named it vouches for what
+	// is in it. The working directory's own plugin directory is what a configuration from a
+	// pull request made of it.
+	dirs, byHand := []string(c.providers), true
 	if len(dirs) == 0 {
 		if st, err := os.Stat(".terraform/providers"); err == nil && st.IsDir() {
-			dirs = []string{".terraform/providers"}
+			dirs, byHand = []string{".terraform/providers"}, false
 		}
 	}
 	var out []*manifest.Manifest
@@ -78,14 +81,24 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 			if len(ms) == 0 {
 				return nil
 			}
-			// Which provider a binary is comes from where the tool installed it, not from what
-			// the binary says of itself: a bundle that names another provider would change what
-			// is asked for that provider's resources.
-			if err := sdk.SpeaksFor(ms, sdk.InstalledAs(path)); err != nil {
+			// Which provider a file belongs to comes from where the tool installed it, not from
+			// what the file says of itself: a bundle that names another provider would change
+			// what is asked for that provider's resources.
+			installed := sdk.InstalledUnder(dir, path)
+			if err := sdk.SpeaksFor(ms, installed); err != nil {
 				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: %v\n", e.Name(), err)
 				return nil
 			}
-			fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
+			if installed == "" && !byHand {
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: it is not where a provider is installed, so nothing says which provider it is\n", e.Name())
+				return nil
+			}
+			if installed == "" {
+				// Nothing but the file says which provider it is. Said, so that it is seen.
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types, as %s by its own word\n", e.Name(), len(ms), sdk.Provider(ms))
+			} else {
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
+			}
 			for _, m := range ms {
 				m.Origin = "provider:" + e.Name()
 			}
@@ -233,6 +246,11 @@ func cmdPermissions(args []string, stdout io.Writer) error {
 	}
 	if *failClosed && (len(doc.Missing) > 0 || len(doc.Incomplete) > 0) {
 		return exitCode{exitIncomplete, fmt.Sprintf("%d resource(s) without a declaration and %d with an incomplete one (--fail-closed)", len(doc.Missing), len(doc.Incomplete))}
+	}
+	if *failClosed && len(doc.UndeclaredData) > 0 {
+		// Not what --fail-closed stops on: nothing is asked for a data source with no
+		// declaration, so the set is not too wide. It may be too small, and that is said.
+		fmt.Fprintf(os.Stderr, "upds: --fail-closed does not stop on data sources with no declaration. The apply reads %s, and is refused the call if one of them makes any\n", strings.Join(doc.UndeclaredData, ", "))
 	}
 	if *failRisk && doc.Summary.Risky > 0 {
 		return exitCode{exitRisky, fmt.Sprintf("%d permission(s) can widen access or act as another identity (--fail-on-risk)", doc.Summary.Risky)}

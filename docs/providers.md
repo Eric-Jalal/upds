@@ -201,10 +201,13 @@ declaration does not list. This is how the generated catalogs are checked, too.
   `registry.terraform.io` and `registry.opentofu.org` name the same providers, and case does not
   matter. So one provider cannot change what is asked for another provider's resources, whatever
   type names it lists.
-* Which provider a binary is comes from where it is installed, not from what its bundle says.
-  Under `.terraform/providers` the path names the provider, and a bundle that says it ships in
-  another one is not used. The approval broker takes the provider from its configuration, or
-  from the path where that is a plugin directory:
+* Which provider a file is comes from where it is installed, not from what its bundle says.
+  Under `.terraform/providers` the directories name the provider, everything below a provider's
+  directory is that provider's, and a bundle that says it ships in another one is not used. A
+  file there that is not inside a provider's directory is not used either. A directory you name
+  yourself with `--providers` may hold loose binaries: upds takes their own word then, and says
+  so. The approval broker takes the provider from its configuration, or from the path where
+  that is a plugin directory:
 
   ```yaml
   declarations:
@@ -214,6 +217,10 @@ declaration does not list. This is how the generated catalogs are checked, too.
 
   A file with no provider given, in a place that names none, is taken by its own word, and the
   broker's log says so (`declarations.unpinned`).
+* Before a plan exists, nothing says which provider a resource belongs to. A provider's
+  declaration then counts for the type names that begin with the provider's own name, as
+  `google_storage_bucket` does for the provider `google`. That is the rule Terraform and
+  OpenTofu use for a resource that names no provider.
 * A binary whose bundle is whole and is not used, because a manifest in it is not valid, is
   named with the reason. upds goes on without it, and the broker does not start.
 * The [approval broker](zero-standing.md) derives permissions itself and never takes a list from

@@ -392,3 +392,31 @@ func TestAManifestNestedTooDeepIsRefused(t *testing.T) {
 		t.Errorf("one level more in JSON: %v", err)
 	}
 }
+
+// The walk that looks for what the decoder passes over follows the format's type. A member of a
+// map that is called value is not the value a condition compares with, a date is taken only
+// where a day belongs, and a name is a text too.
+func TestTheWalkFollowsTheType(t *testing.T) {
+	for name, tc := range map[string]struct{ text, want string }{
+		"null in a list under a name called value": {plainManifest + "aliases: {value: [example_thing, ~]}\n", "no value"},
+		"null for a name called value":             {plainManifest + "aliases: {terraform: [example_thing], value: ~}\n", "no value"},
+		"a date for a provider's versions":         {strings.Replace(plainManifest, "{name: example/example}", "{name: example/example, versions: 2026-01-01}", 1), "a date where a text"},
+		"a date for a call":                        {strings.Replace(plainManifest, "call: demo.things.get", "call: 2001-01-01", 1), "a date where a text"},
+		"a date in permissions":                    {strings.Replace(plainManifest, "[demo.things.get]", "[2001-01-01]", 1), "a date where a text"},
+		"a number for a tool's name":               {plainManifest + "aliases: {1: [example_thing]}\n", "the name 1 is a number"},
+		"a truth value for a tool's name":          {plainManifest + "aliases: {true: [example_thing]}\n", "the name true is a truth value"},
+		"a number for an action's name":            {strings.Replace(plainManifest, "  read:\n", "  7:\n", 1), "the name 7 is a number"},
+	} {
+		if tc.text == plainManifest {
+			t.Fatalf("%s: the manifest did not change", name)
+		}
+		if _, err := ParseYAML([]byte(tc.text), name); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want an error that says %q", name, err, tc.want)
+		}
+	}
+	// A tool may be called anything that is a text, also value.
+	m, err := ParseYAML([]byte(plainManifest+"aliases: {value: [example_thing], \"1\": [a]}\n"), "names")
+	if err != nil || len(m.Aliases["value"]) != 1 || len(m.Aliases["1"]) != 1 {
+		t.Errorf("tools called value and \"1\": %v, %+v", err, m)
+	}
+}

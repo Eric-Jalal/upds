@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Eric-Jalal/upds/internal/manifest"
@@ -166,7 +167,8 @@ provenance:
 }
 
 // What a provider ships in its binary speaks for that provider's resources and for no other's,
-// whatever type names it claims. Two providers can both have a type of one name.
+// whatever type names it claims. Where the provider of a resource is not known, a bundle is
+// heard only for the type names that begin with its provider's own name.
 func TestAShippedDeclarationIsForItsOwnProvider(t *testing.T) {
 	shipped := func(source, permission string, names ...string) *manifest.Manifest {
 		return &manifest.Manifest{
@@ -178,10 +180,11 @@ func TestAShippedDeclarationIsForItsOwnProvider(t *testing.T) {
 			Origin:     "provider:" + source,
 		}
 	}
-	one := shipped("registry.terraform.io/example/one", "one:Create", "example_thing")
-	// The second provider claims its own type, the first provider's type and a type of the catalog.
-	two := shipped("Registry.OpenTofu.org/Example/Two", "two:Everything", "example_thing", "aws_s3_bucket")
-	nameless := shipped("", "nobody:Create", "example_thing")
+	one := shipped("registry.terraform.io/example/one", "one:Create", "one_thing")
+	// The second provider declares its own type, and also claims the first provider's type and
+	// a type of the catalog.
+	two := shipped("Registry.OpenTofu.org/Example/Two", "two:Everything", "two_thing", "one_thing", "aws_s3_bucket")
+	nameless := shipped("", "nobody:Create", "one_thing")
 	nameless.Provider = &manifest.Provider{Name: "nobody"}
 	r, err := Load(Options{Vendor: []*manifest.Manifest{one, two, nameless}})
 	if err != nil {
@@ -205,18 +208,35 @@ func TestAShippedDeclarationIsForItsOwnProvider(t *testing.T) {
 		}
 		return false
 	}
+	const (
+		providerOne = "registry.terraform.io/example/one"
+		providerTwo = "registry.terraform.io/example/two"
+		unknown     = ""
+	)
 	for _, tc := range []struct {
 		name, typ, provider string
 		with, without       []string
 	}{
-		{"the first provider's resource", "example_thing", "registry.terraform.io/example/one", []string{"one:Create"}, []string{"two:Everything", "nobody:Create"}},
-		{"the same provider at the other public registry", "example_thing", "registry.opentofu.org/example/one", []string{"one:Create"}, []string{"two:Everything"}},
-		{"the second provider's resource, in another case", "example_thing", "registry.terraform.io/example/two", []string{"two:Everything"}, []string{"one:Create", "nobody:Create"}},
-		{"the same names at another host are another provider", "example_thing", "private.example.com/example/one", nil, []string{"one:Create", "two:Everything", "nobody:Create"}},
+		// The provider is known: the plan names it.
+		{"the first provider's resource", "one_thing", providerOne, []string{"one:Create"}, []string{"two:Everything", "nobody:Create"}},
+		{"the same provider at the other public registry", "one_thing", "registry.opentofu.org/example/one", []string{"one:Create"}, []string{"two:Everything"}},
+		{"the second provider's own type", "two_thing", providerTwo, []string{"two:Everything"}, []string{"one:Create"}},
+		{"a resource of the second provider under the first one's name", "one_thing", providerTwo, []string{"two:Everything"}, []string{"one:Create", "nobody:Create"}},
+		{"the same names at another host are another provider", "one_thing", "private.example.com/example/one", nil, []string{"one:Create", "two:Everything", "nobody:Create"}},
 		{"a catalog type another provider claims", "aws_s3_bucket", "registry.terraform.io/hashicorp/aws", []string{"s3:CreateBucket"}, []string{"two:Everything"}},
-		{"the claimed type as the claiming provider's own", "aws_s3_bucket", "registry.terraform.io/example/two", []string{"s3:CreateBucket", "two:Everything"}, nil},
+		{"the claimed type as the claiming provider's own", "aws_s3_bucket", providerTwo, []string{"s3:CreateBucket", "two:Everything"}, nil},
+		// The provider is not known: a bundle is heard for the names that begin with its
+		// provider's name, and for no other name it lists.
+		{"a name of the first provider", "one_thing", unknown, []string{"one:Create"}, []string{"two:Everything", "nobody:Create"}},
+		{"a name of the second provider", "two_thing", unknown, []string{"two:Everything"}, []string{"one:Create"}},
+		{"a catalog name another provider claims", "aws_s3_bucket", unknown, []string{"s3:CreateBucket"}, []string{"two:Everything"}},
 	} {
 		got := create(r.For("terraform", tc.typ, tc.provider))
+		if tc.provider == unknown {
+			if viaLookup := create(r.Lookup("terraform", tc.typ)); strings.Join(viaLookup, ",") != strings.Join(got, ",") {
+				t.Errorf("%s: Lookup gives %v, For with no provider %v", tc.name, viaLookup, got)
+			}
+		}
 		for _, p := range tc.with {
 			if !has(got, p) {
 				t.Errorf("%s: %v lacks %s", tc.name, got, p)
@@ -228,18 +248,34 @@ func TestAShippedDeclarationIsForItsOwnProvider(t *testing.T) {
 			}
 		}
 	}
-	if r.For("terraform", "example_thing", "private.example.com/example/one") != nil {
+	if r.For("terraform", "one_thing", "private.example.com/example/one") != nil {
 		t.Error("a type only other providers declare has a manifest for a provider that ships none")
 	}
-	// A caller that knows no provider sees what every provider ships for the name.
-	for _, m := range []*manifest.Manifest{r.Lookup("terraform", "example_thing"), r.For("terraform", "example_thing", "")} {
-		if got := create(m); !has(got, "one:Create") || !has(got, "two:Everything") || !has(got, "nobody:Create") {
-			t.Errorf("without a provider: %v", got)
+	// OpenTofu shares Terraform's names, also in a provider's own view.
+	if got := create(r.For("opentofu", "one_thing", "registry.opentofu.org/example/one")); !has(got, "one:Create") || has(got, "two:Everything") {
+		t.Errorf("opentofu: %v", got)
+	}
+	// The provider's name is the whole first word of a type name, not its first letters: the
+	// provider one is not heard for oneplus_thing, and is heard for a type called one.
+	more := shipped(providerOne, "one:More", "oneplus_thing", "onething", "one", "ONE_Loud")
+	rm, err := Load(Options{Vendor: []*manifest.Manifest{more}, Types: []string{"oneplus_thing", "onething", "one", "ONE_Loud"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, heard := range map[string]bool{"oneplus_thing": false, "onething": false, "one": true, "ONE_Loud": true} {
+		if got := rm.Lookup("terraform", name) != nil; got != heard {
+			t.Errorf("a bundle of the provider one, for the type %s with no provider known: heard is %v", name, got)
 		}
 	}
-	// OpenTofu shares Terraform's names, also in a provider's own view.
-	if got := create(r.For("opentofu", "example_thing", "registry.opentofu.org/example/one")); !has(got, "one:Create") || has(got, "two:Everything") {
-		t.Errorf("opentofu: %v", got)
+	// A provider whose name is not the first word of its types is heard only where the plan
+	// names it: google-beta ships types called google_*.
+	beta := shipped("registry.terraform.io/hashicorp/google-beta", "beta:Create", "google_new_thing")
+	rb, err := Load(Options{Vendor: []*manifest.Manifest{beta}, Types: []string{"google_new_thing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rb.Lookup("terraform", "google_new_thing") != nil || !has(create(rb.For("terraform", "google_new_thing", "registry.terraform.io/hashicorp/google-beta")), "beta:Create") {
+		t.Error("a bundle of google-beta: heard without a provider, or not heard with its own")
 	}
 	// Without any shipped declaration there is one view, and a provider changes nothing.
 	plain, err := Load(Options{Types: []string{"aws_s3_bucket"}})
@@ -249,10 +285,10 @@ func TestAShippedDeclarationIsForItsOwnProvider(t *testing.T) {
 	if a, b := plain.Lookup("terraform", "aws_s3_bucket"), plain.For("terraform", "aws_s3_bucket", "registry.terraform.io/hashicorp/aws"); a == nil || a != b {
 		t.Error("with nothing shipped, a resource's provider changed its manifest")
 	}
-	// One provider's own declarations, as the provider reads them itself.
-	own := FromManifests([]*manifest.Manifest{one})
-	if own.For("terraform", "example_thing", "registry.terraform.io/example/one") == nil || own.Lookup("terraform", "example_thing") == nil {
-		t.Error("a provider does not find its own declaration")
+	// One provider's own declarations, as the provider reads them itself: all of them.
+	own := FromManifests([]*manifest.Manifest{two})
+	if own.For("terraform", "one_thing", providerTwo) == nil || own.Lookup("terraform", "one_thing") == nil || own.Lookup("terraform", "aws_s3_bucket") == nil {
+		t.Error("a provider does not find its own declarations")
 	}
 }
 

@@ -50,17 +50,14 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 	if tooDeep(&doc, 0) {
 		return nil, fmt.Errorf("%s: nested deeper than %d levels", origin, strict.MaxDepth)
 	}
-	if at := emptyMember(&doc, false); at != nil {
-		return nil, fmt.Errorf("%s: line %d: a member is written with no value. Leave the member out, or give it one", origin, at.Line)
+	if at, why := misfit(&doc, reflect.TypeOf(m), false); at != nil {
+		return nil, fmt.Errorf("%s: line %d: %s", origin, at.Line, why)
 	}
 	var choices choices
 	if err := yaml.Unmarshal(data, &choices); err == nil {
 		if err := choices.check(); err != nil {
 			return nil, fmt.Errorf("%s: %w", origin, err)
 		}
-	}
-	if at := notText(&doc, reflect.TypeOf(m)); at != nil {
-		return nil, fmt.Errorf("%s: line %d: %s is a number or a truth value where a text is expected. Write it in quotes", origin, at.Line, at.Value)
 	}
 	m.Origin = origin
 	return &m, nil
@@ -138,73 +135,57 @@ func (c *choices) check() error {
 	return nil
 }
 
-// emptyMember finds a member, or an item of a list, that is null: written with nothing after
-// it, or as ~ or null. Go would read it as if it were not there, and a `when:` with nothing
-// after it would make a conditional call an unconditional one without a word. Inside the value
-// a condition compares with, null is data and is left alone. The value itself is not.
-func emptyMember(n *yaml.Node, free bool) *yaml.Node {
-	switch n.Kind {
-	case yaml.DocumentNode, yaml.SequenceNode:
-		for _, c := range n.Content {
-			if at := emptyMember(c, free); at != nil {
-				return at
-			}
-		}
-	case yaml.MappingNode:
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			key, value := n.Content[i], n.Content[i+1]
-			if !free && isNull(value) {
-				return value
-			}
-			if at := emptyMember(value, free || key.Value == "value"); at != nil {
-				return at
-			}
-		}
-	case yaml.AliasNode:
-		if n.Alias != nil {
-			return emptyMember(n.Alias, free)
-		}
-	case yaml.ScalarNode:
-		if !free && isNull(n) {
-			return n
-		}
-	}
-	return nil
-}
-
-// notText finds a scalar that YAML reads as a number, a truth value or a date where the format
-// has a text. The decoder would take its letters, and another reader would not: the version
-// 1.10 is the number 1.1 to most of them. What a condition compares with is data of any kind.
-func notText(n *yaml.Node, t reflect.Type) *yaml.Node {
+// misfit finds the first place where a manifest's text is not what the format has there, in the
+// ways the decoder passes over in silence:
+//
+//   - null where a value belongs: a member written with nothing after it, or as ~ or null. Go
+//     reads it as if it were not there, and a `when:` with nothing after it would make a
+//     conditional call an unconditional one without a word,
+//   - a number, a truth value or a date where the format has a text. The decoder takes its
+//     letters, and another reader does not: the version 1.10 is the number 1.1 to most of them.
+//
+// It follows the type. So it knows the value a condition compares with, which is data of any
+// kind and may hold null inside, from a member of a map that happens to be called value. day
+// says that this text is a day: a day without quotes is a text in YAML 1.2, which this format
+// is written in, and the reader here tags it as a time, as YAML 1.1 did.
+func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	for n.Kind == yaml.AliasNode && n.Alias != nil {
 		n = n.Alias
 	}
-	switch {
-	case n.Kind == yaml.DocumentNode:
+	if n.Kind == yaml.DocumentNode {
 		for _, c := range n.Content {
-			if at := notText(c, t); at != nil {
-				return at
+			if at, why := misfit(c, t, day); at != nil {
+				return at, why
 			}
 		}
+		return nil, ""
+	}
+	if isNull(n) {
+		return n, "a member is written with no value. Leave the member out, or give it one"
+	}
+	switch {
+	case t.Kind() == reflect.Interface:
+		// What a condition compares with: anything may stand inside it.
 	case n.Kind == yaml.ScalarNode && t.Kind() == reflect.String:
-		// A day without quotes is a text in YAML 1.2, which this format is written in. The
-		// reader here tags it as a time, as YAML 1.1 did, and takes it all the same.
-		if tag := n.ShortTag(); tag != "!!str" && tag != "!!timestamp" {
-			return n
+		if tag := n.ShortTag(); tag != "!!str" && !(day && tag == "!!timestamp") {
+			return n, n.Value + " is " + kindOf(tag) + " where a text is expected. Write it in quotes"
 		}
 	case n.Kind == yaml.SequenceNode && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array):
 		for _, c := range n.Content {
-			if at := notText(c, t.Elem()); at != nil {
-				return at
+			if at, why := misfit(c, t.Elem(), false); at != nil {
+				return at, why
 			}
 		}
 	case n.Kind == yaml.MappingNode && t.Kind() == reflect.Map:
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			if at := notText(n.Content[i+1], t.Elem()); at != nil {
-				return at
+			if key := n.Content[i]; key.Kind == yaml.ScalarNode && key.ShortTag() != "!!str" {
+				return key, "the name " + key.Value + " is " + kindOf(key.ShortTag()) + " where a text is expected. Write it in quotes"
+			}
+			if at, why := misfit(n.Content[i+1], t.Elem(), false); at != nil {
+				return at, why
 			}
 		}
 	case n.Kind == yaml.MappingNode && t.Kind() == reflect.Struct:
@@ -218,19 +199,33 @@ func notText(n *yaml.Node, t reflect.Type) *yaml.Node {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, value := n.Content[i], n.Content[i+1]
 			if key.Value == "<<" { // a merge key brings in the members of another mapping
-				if at := notText(value, t); at != nil {
-					return at
+				if at, why := misfit(value, t, false); at != nil {
+					return at, why
 				}
 				continue
 			}
+			// A member the format does not have is the decoder's to refuse.
 			if mt, ok := members[key.Value]; ok {
-				if at := notText(value, mt); at != nil {
-					return at
+				if at, why := misfit(value, mt, key.Value == "last_reviewed"); at != nil {
+					return at, why
 				}
 			}
 		}
 	}
-	return nil
+	return nil, ""
+}
+
+// kindOf says in words what YAML takes a scalar for.
+func kindOf(tag string) string {
+	switch tag {
+	case "!!int", "!!float":
+		return "a number"
+	case "!!bool":
+		return "a truth value"
+	case "!!timestamp":
+		return "a date"
+	}
+	return "no text (" + tag + ")"
 }
 
 func isNull(n *yaml.Node) bool {

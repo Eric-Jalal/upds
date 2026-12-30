@@ -176,12 +176,45 @@ func TestDeclarationsInTheConfiguration(t *testing.T) {
 		}
 	}
 	for name, text := range map[string]string{
-		"a provider and no path": "  - {provider: registry.terraform.io/hashicorp/google}\n",
-		"a member it has not":    "  - {path: /x, trust: always}\n",
-		"a list":                 "  - [/x, /y]\n",
+		"a provider and no path":          "  - {provider: registry.terraform.io/hashicorp/google}\n",
+		"a member it has not":             "  - {path: /x, trust: always}\n",
+		"a list":                          "  - [/x, /y]\n",
+		"an empty path":                   "  - \"\"\n",
+		"nothing":                         "  - ~\n",
+		"a path twice":                    "  - {path: /x, path: /y}\n",
+		"an empty path beside a provider": "  - {path: \"\", provider: registry.terraform.io/hashicorp/google}\n",
 	} {
 		if _, err := parse(text); err == nil || !strings.Contains(err.Error(), "declarations") {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The rule for a plan's reads does not rest on what is stored with a request alone. A risky
+// read is refused by upds' own rules as they are now, also when the request's list of usages
+// says nothing of it.
+func TestPlanReadsRuleAsksItsOwnRulesToo(t *testing.T) {
+	f := newFixture(t, strings.Replace(testConfig, "distinct_approver: true", "distinct_approver: true\n    plan_reads: auto", 1))
+	target := f.svc.Config.Target("prod")
+	if target == nil {
+		t.Fatal("no target prod")
+	}
+	plain := &Request{Phase: PhasePlan, Permissions: []string{"pubsub.topics.get", "storage.objects.get"},
+		Usages: []derive.Usage{{Permission: "pubsub.topics.get", Platform: "gcp"}}}
+	if !f.svc.autoGrantable(target, plain) {
+		t.Fatal("plain reads are not granted by the rule")
+	}
+	for name, r := range map[string]*Request{
+		"a risky read with no usage on record": {Phase: PhasePlan, Permissions: []string{"iam.serviceAccounts.getAccessToken", "pubsub.topics.get"}},
+		"a risky read whose usage lost its risk": {Phase: PhasePlan, Permissions: []string{"iam.serviceAccounts.getAccessToken"},
+			Usages: []derive.Usage{{Permission: "iam.serviceAccounts.getAccessToken", Platform: "gcp"}}},
+		"a read its manifest marks": {Phase: PhasePlan, Permissions: []string{"demo.ledgers.get"},
+			Usages: []derive.Usage{{Permission: "demo.ledgers.get", Platform: "gcp", Risk: derive.MarkedSensitive}}},
+		"a write":  {Phase: PhasePlan, Permissions: []string{"pubsub.topics.create"}},
+		"an apply": {Phase: PhaseApply, Permissions: []string{"pubsub.topics.get"}},
+	} {
+		if f.svc.autoGrantable(target, r) {
+			t.Errorf("%s is granted by the rule for a plan's reads", name)
 		}
 	}
 }

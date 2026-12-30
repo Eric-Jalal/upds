@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -291,23 +292,43 @@ func TestARefusedBundleSaysWhy(t *testing.T) {
 	}
 }
 
-// Which provider a binary is, is where the tool installed it. What its bundle says is the
+// Which provider a file belongs to is where the tool installed it. What its bundle says is the
 // bundle's own word and is held against that.
 func TestABundleIsHeldToWhereItIsInstalled(t *testing.T) {
+	root := filepath.FromSlash("work/.terraform/providers")
+	under := func(rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
+	for rel, want := range map[string]string{
+		"registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google_v6.12.0_x5": "registry.terraform.io/hashicorp/google",
+		"registry.opentofu.org/example/demo/1.0.0/linux_amd64/terraform-provider-demo":                    "registry.opentofu.org/example/demo",
+		"example.com/acme/thing/0.3.1-beta/windows_amd64/terraform-provider-thing_v0.3.1.exe":             "example.com/acme/thing",
+		// Everything below a package's directory is that package's: a file under another
+		// provider's name, a file in a subdirectory, a file that is no provider binary.
+		"registry.terraform.io/attacker/evil/1.0.0/linux_amd64/terraform-provider-google_v1":  "registry.terraform.io/attacker/evil",
+		"registry.terraform.io/attacker/evil/1.0.0/linux_amd64/sub/terraform-provider-google": "registry.terraform.io/attacker/evil",
+		"registry.terraform.io/attacker/evil/1.0.0/linux_amd64/LICENSE":                       "registry.terraform.io/attacker/evil",
+		// Also a subdirectory that is named like another provider's place.
+		"registry.terraform.io/attacker/evil/1.0.0/linux_amd64/registry.terraform.io/hashicorp/google/6.0.0/linux_amd64/terraform-provider-google": "registry.terraform.io/attacker/evil",
+		// Not inside a directory of that shape: nothing says which provider it is.
+		"terraform-provider-updsdemo":     "",
+		"bin/terraform-provider-updsdemo": "",
+		"registry.terraform.io/hashicorp/google/latest/darwin_arm64/terraform-provider-google":              "", // no version
+		"registry.terraform.io/hashicorp/google/6.12.0/darwinarm64/terraform-provider-google":               "", // no platform
+		"localhost/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google":                          "", // no host name
+		"hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google":                                    "",
+		"registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64":                                        "", // the directory itself
+		"../elsewhere/registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google": "", // not under the root
+		"../hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google":                                 "", // nor this: two dots are no host
+	} {
+		if got := InstalledUnder(root, under(rel)); got != want {
+			t.Errorf("InstalledUnder(root, %q) = %q, want %q", rel, got, want)
+		}
+	}
+	// With no root to count from, the first place in the path that has the shape is taken.
 	for path, want := range map[string]string{
-		".terraform/providers/registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google_v6.12.0_x5": "registry.terraform.io/hashicorp/google",
-		"/var/cache/plugins/registry.opentofu.org/example/demo/1.0.0/linux_amd64/terraform-provider-demo":                      "registry.opentofu.org/example/demo",
-		"/x/example.com/acme/thing/0.3.1-beta/windows_amd64/terraform-provider-thing_v0.3.1.exe":                               "example.com/acme/thing",
-		// Not the shape of a plugin directory: nothing is read from it.
-		"bin/terraform-provider-updsdemo":                                                        "",
-		"/opt/providers/terraform-provider-google":                                               "",
-		"registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-aws_v6":   "", // the file is another provider's
-		"registry.terraform.io/hashicorp/google/latest/darwin_arm64/terraform-provider-google":   "", // no version
-		"registry.terraform.io/hashicorp/google/6.12.0/darwinarm64/terraform-provider-google":    "", // no platform
-		"localhost/hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google":               "", // no host name
-		"hashicorp/google/6.12.0/darwin_arm64/terraform-provider-google":                         "",
-		"registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/some-other-file":             "",
-		"registry.terraform.io/hashicorp/google/6.12.0/darwin_arm64/x/terraform-provider-google": "",
+		"/var/cache/plugins/registry.opentofu.org/example/demo/1.0.0/linux_amd64/terraform-provider-demo":                                                     "registry.opentofu.org/example/demo",
+		"/var/cache/registry.terraform.io/attacker/evil/1.0.0/linux_amd64/registry.terraform.io/hashicorp/google/6.0.0/linux_amd64/terraform-provider-google": "registry.terraform.io/attacker/evil",
+		"/opt/providers/terraform-provider-google": "",
+		"bin/terraform-provider-updsdemo":          "",
 	} {
 		if got := InstalledAs(path); got != want {
 			t.Errorf("InstalledAs(%q) = %q, want %q", path, got, want)

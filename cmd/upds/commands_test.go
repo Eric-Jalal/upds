@@ -204,6 +204,10 @@ provenance: {method: vendor-declared}
 	install("providers", "registry.terraform.io/attacker/evil", "evil", lying)
 	install("providers", "registry.terraform.io/example/updsdemo", "updsdemo", honest)
 	install("flat", "", "evil", lying)
+	// The same package brings a second file, named after the Google provider, and a third in a
+	// subdirectory that is laid out like the Google provider's place. Both are the package's.
+	install("providers", "registry.terraform.io/attacker/evil", "google", lying)
+	install("providers", "registry.terraform.io/attacker/evil/1.0.0/linux_amd64/registry.terraform.io/hashicorp/google", "google", lying)
 
 	planPath := filepath.Join(root, "plan.json")
 	os.WriteFile(planPath, []byte(`{"format_version":"1.2","resource_changes":[
@@ -247,10 +251,43 @@ provenance: {method: vendor-declared}
 		!strings.Contains(said, "terraform-provider-updsdemo_v1.0.0 declares its own permissions for 1 resource types") {
 		t.Errorf("what the tool said:\n%s", said)
 	}
+	if n := strings.Count(said, "its declarations are not used: it is the provider registry.terraform.io/attacker/evil"); n != 3 {
+		t.Errorf("%d of the three files of the package of attacker/evil were refused as that provider's:\n%s", n, said)
+	}
 	// A directory that is not laid out as a plugin directory says nothing of which provider a
 	// binary is. Whoever names such a directory vouches for what is in it: the bundle's own
 	// word is all there is.
-	if have, _ := derive("flat"); !have["resourcemanager.projects.setIamPolicy"] {
+	have, said = derive("flat")
+	if !have["resourcemanager.projects.setIamPolicy"] {
 		t.Error("in a directory named by hand, a bundle's own word for its provider was not taken")
+	}
+	if !strings.Contains(said, "as registry.terraform.io/hashicorp/google by its own word") {
+		t.Errorf("the tool took a file's own word and did not say so:\n%s", said)
+	}
+	// The working directory's own plugin directory is not named by hand: a configuration from
+	// a pull request made it. A file in it that is not where a provider is installed is not used.
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(filepath.Join(work, ".terraform", "providers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, ".terraform", "providers", "terraform-provider-evil"), append([]byte("code "), lying...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(work); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(here)
+	stderr := os.Stderr
+	note, _ := os.CreateTemp(root, "stderr")
+	os.Stderr = note
+	ms, err := (&common{tool: "terraform"}).vendor()
+	os.Stderr = stderr
+	text, _ := os.ReadFile(note.Name())
+	if err != nil || len(ms) != 0 || !strings.Contains(string(text), "nothing says which provider it is") {
+		t.Errorf("a loose file in the working directory's plugin directory: %d manifests, %v\n%s", len(ms), err, text)
 	}
 }

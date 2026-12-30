@@ -352,9 +352,13 @@ registries, `registry.terraform.io` and `registry.opentofu.org`, publish the sam
 under the same namespace and name, so an address at one names the same provider as that
 namespace and name at the other. A provider at any other host is another provider.
 
-Where a deriver knows only type names, as before a plan exists (document 2, R-5), it uses a
-shipped manifest for the names it lists. An operator SHOULD then give the deriver only the
-bundles of the providers the configuration uses.
+Where a deriver knows only a type name and not the provider, as before a plan exists
+(document 2, R-5), a shipped manifest counts for that name only if the name begins with the
+provider's own name and an underscore, or is the provider's name: `google_storage_bucket` for a
+provider whose address ends in `/google`. The provider's name is the last part of its address,
+and case does not matter. This is how Terraform and OpenTofu find the provider of a resource
+that names none. A provider whose types do not begin with its name is heard only where the
+plan names it.
 
 ## 1.9 Security considerations
 

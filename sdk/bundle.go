@@ -175,28 +175,53 @@ func Provider(ms []*manifest.Manifest) string {
 	return ms[0].Provider.Source
 }
 
-// InstalledAs reads the address a provider binary is installed under from its path, where the
-// path has the shape Terraform and OpenTofu give their plugin directories:
+// InstalledUnder reads the provider a file belongs to from its place under a plugin directory.
+// Terraform and OpenTofu install a provider under
 //
-//	<host>/<namespace>/<name>/<version>/<os>_<arch>/terraform-provider-<name>...
+//	<root>/<host>/<namespace>/<name>/<version>/<os>_<arch>/
 //
-// It returns the address <host>/<namespace>/<name>, or nothing where the path is not of that
-// shape. The address is where the tool installed the binary, so it is not the binary's own word.
-func InstalledAs(path string) string {
-	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
-	if len(parts) < 6 {
+// and everything below that directory is that provider's package: its binary, and whatever
+// else the package brought. It returns the address <host>/<namespace>/<name>, or nothing where
+// the file is not inside a directory of that shape, counted from root.
+//
+// The address is where the tool put the file, so it is not the file's own word. It is read from
+// the directories right below root and never from further down: a package can name its own
+// subdirectories as it likes, also after another provider.
+func InstalledUnder(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
 		return ""
 	}
-	p := parts[len(parts)-6:]
-	host, namespace, name, version, platform, file := p[0], p[1], p[2], p[3], p[4], p[5]
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) < 6 || parts[0] == ".." {
+		return ""
+	}
+	return packageOf(parts)
+}
+
+// InstalledAs is InstalledUnder for a path whose plugin directory is not known: it finds the
+// first place in the path, from the left, where the directories have that shape. It returns
+// nothing where there is none.
+func InstalledAs(path string) string {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
+	for i := 0; i+6 <= len(parts); i++ {
+		if address := packageOf(parts[i:]); address != "" {
+			return address
+		}
+	}
+	return ""
+}
+
+// packageOf returns host/namespace/name where parts begin with host, namespace, name, version
+// and platform, as a plugin directory has them.
+func packageOf(parts []string) string {
+	host, namespace, name, version, platform := parts[0], parts[1], parts[2], parts[3], parts[4]
 	switch {
 	case !strings.Contains(host, ".") || namespace == "" || name == "":
 		return ""
 	case version == "" || version[0] < '0' || version[0] > '9':
 		return ""
 	case strings.Count(platform, "_") != 1:
-		return ""
-	case !strings.HasPrefix(file, "terraform-provider-"+name):
 		return ""
 	}
 	return host + "/" + namespace + "/" + name

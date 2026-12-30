@@ -53,17 +53,54 @@ type Declaration struct {
 	Provider string `yaml:"provider"`
 }
 
+// emptyDeclaration returns the line of an entry of declarations that is written as nothing
+// (a dash with nothing after it, ~ or null), or 0. The decoder drops such an entry.
+func emptyDeclaration(raw []byte) int {
+	var doc yaml.Node
+	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return 0
+	}
+	root := doc.Content[0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "declarations" {
+			continue
+		}
+		list := root.Content[i+1]
+		if list.Kind == yaml.ScalarNode && list.Tag == "!!null" {
+			return 0 // declarations with nothing under it: no declarations
+		}
+		for _, item := range list.Content {
+			if item.Kind == yaml.ScalarNode && item.Tag == "!!null" {
+				return item.Line
+			}
+		}
+	}
+	return 0
+}
+
 // UnmarshalYAML reads a declaration: a path, or a mapping of path and provider.
 func (d *Declaration) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind == yaml.ScalarNode {
-		return n.Decode(&d.Path)
+		if err := n.Decode(&d.Path); err != nil {
+			return err
+		}
+		if d.Path == "" {
+			return fmt.Errorf("declarations: line %d: no path", n.Line)
+		}
+		return nil
 	}
 	var p Declaration
 	if n.Kind != yaml.MappingNode {
 		return fmt.Errorf("declarations: line %d: a path, or path and provider", n.Line)
 	}
+	seen := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		switch key, value := n.Content[i].Value, n.Content[i+1]; key {
+		key, value := n.Content[i].Value, n.Content[i+1]
+		if seen[key] {
+			return fmt.Errorf("declarations: line %d: %s stands twice", n.Line, key)
+		}
+		seen[key] = true
+		switch key {
 		case "path":
 			if err := value.Decode(&p.Path); err != nil {
 				return err
@@ -329,6 +366,9 @@ func ParseConfig(raw []byte) (*Config, error) {
 	if name, found := nullKey(raw, "grantor"); found {
 		return nil, fmt.Errorf("config: target %s: %w", name, errEmptyGrantor)
 	}
+	if line := emptyDeclaration(raw); line > 0 {
+		return nil, fmt.Errorf("config: declarations: line %d: an entry with nothing in it. The decoder would pass it over, and a source of declarations someone meant to list would be missing without a word", line)
+	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -346,6 +386,11 @@ func (c *Config) check() error {
 	c.PublicURL = strings.TrimSuffix(c.PublicURL, "/")
 	if c.Store == "" {
 		return fmt.Errorf("store is required")
+	}
+	for i, d := range c.Declarations {
+		if d.Path == "" {
+			return fmt.Errorf("declarations: entry %d has no path", i+1)
+		}
 	}
 	if c.ApprovalWindow == 0 {
 		c.ApprovalWindow = Duration(30 * time.Minute)

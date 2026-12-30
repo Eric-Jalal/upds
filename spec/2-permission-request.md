@@ -84,7 +84,9 @@ types and the data source types of the configuration and its modules:
   decided (R-8),
 * a type that is both a resource type and a data source type is read once,
 * a resource type with no manifest is reported (R-3), and a data source type with no manifest is
-  reported apart, as in R-4.
+  reported apart, as in R-4,
+* nothing says which provider a type belongs to, so a manifest that ships inside a provider
+  counts only for the type names that begin with its provider's name (document 1, M-21).
 
 ## 2.4 Conditions
 

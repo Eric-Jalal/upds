@@ -17,8 +17,9 @@ import (
 
 // Registry maps IaC type names to merged manifests.
 type Registry struct {
-	// byType holds every manifest under "<tool>|<type>", with what every provider ships. It is
-	// what a caller sees that does not know which provider a resource belongs to.
+	// byType holds every manifest under "<tool>|<type>". It is what a caller sees that does not
+	// know which provider a resource belongs to: what a provider ships is in it for the type
+	// names that begin with that provider's own name, and for no other.
 	byType map[string]*manifest.Manifest
 	// shipped holds, for each provider that ships declarations of its own, the manifests as a
 	// resource of that provider sees them: with that provider's declarations and no other's.
@@ -112,7 +113,7 @@ func FromLayers(l Layers) *Registry {
 		}
 		return view.byType
 	}
-	r := &Registry{byType: index(l.Shipped)}
+	r := &Registry{byType: index(implied(l.Shipped))}
 	if len(l.Shipped) == 0 {
 		r.plain = r.byType
 		return r
@@ -124,7 +125,7 @@ func FromLayers(l Layers) *Registry {
 	byProvider := map[string][]*manifest.Manifest{}
 	for _, m := range l.Shipped {
 		if m.Provider == nil || m.Provider.Source == "" {
-			continue // it says for no provider that it speaks: only a caller that knows no provider sees it
+			continue // it says for no provider that it speaks, so it speaks for none
 		}
 		key := ProviderKey(m.Provider.Source)
 		byProvider[key] = append(byProvider[key], m)
@@ -133,6 +134,38 @@ func FromLayers(l Layers) *Registry {
 		r.shipped[key] = index(ms)
 	}
 	return r
+}
+
+// implied returns the shipped manifests as a caller sees them that does not know which provider
+// a resource belongs to: each for the type names that begin with its provider's own name and an
+// underscore. That is how Terraform and OpenTofu find the provider of a resource that names
+// none: google_storage_bucket belongs to the provider called google. Without it, a provider's
+// bundle could list another provider's type names and be heard wherever only a name is known,
+// as before a plan exists.
+func implied(shipped []*manifest.Manifest) []*manifest.Manifest {
+	var out []*manifest.Manifest
+	for _, m := range shipped {
+		if m.Provider == nil || m.Provider.Source == "" {
+			continue
+		}
+		key := ProviderKey(m.Provider.Source)
+		name := key[strings.LastIndex(key, "/")+1:]
+		own := map[string][]string{}
+		for tool, names := range m.Aliases {
+			for _, n := range names {
+				if lower := strings.ToLower(n); lower == name || strings.HasPrefix(lower, name+"_") {
+					own[tool] = append(own[tool], n)
+				}
+			}
+		}
+		if len(own) == 0 {
+			continue
+		}
+		view := *m
+		view.Aliases = own
+		out = append(out, &view)
+	}
+	return out
 }
 
 // ProviderKey is the form in which two addresses of a provider are compared. Addresses are not
@@ -213,8 +246,9 @@ func (r *Registry) add(m *manifest.Manifest) {
 }
 
 // Lookup returns the manifest for a type name of an IaC tool. OpenTofu shares Terraform's names.
-// It is for a caller that does not know which provider the resource belongs to: what every
-// provider ships for the name is in the manifest. A caller that knows the provider uses For.
+// It is for a caller that does not know which provider the resource belongs to. What a provider
+// ships is in the manifest only if the type name begins with that provider's own name, the way
+// the tools themselves find a resource's provider. A caller that knows the provider uses For.
 func (r *Registry) Lookup(tool, typeName string) *manifest.Manifest {
 	return lookup(r.byType, tool, typeName)
 }

@@ -354,7 +354,9 @@ func (s *Service) autoGrantable(t *Target, r *Request) bool {
 		if extra[p] {
 			continue
 		}
-		if !derive.IsReadPermission(t.Platform, p) || risky[p] {
+		// Risky by what the request was derived with, or by upds' own rules as they are now:
+		// the second does not rest on what is stored with the request.
+		if !derive.IsReadPermission(t.Platform, p) || risky[p] || risk.Classify(t.Platform, p) != "" {
 			return false
 		}
 	}
