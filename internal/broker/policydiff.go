@@ -38,7 +38,7 @@ func policyNotes(old, next *Policy) []PolicyNote {
 			delete(oldT, t.Name)
 			continue
 		}
-		n.add(true, "target %s added: %s, %d approval(s), claims %s%s", t.Name, where(t), t.Approvals, claimsText(t.Claims), repeatText(t))
+		n.add(true, "target %s added: %s, %d approval(s), claims %s%s%s", t.Name, where(t), t.Approvals, claimsText(t.Claims), repeatText(t), gateText(t))
 	}
 	for _, name := range slices.Sorted(maps.Keys(oldT)) {
 		n.add(false, "target %s removed; grants it made are still taken away when they end", name)
@@ -172,6 +172,11 @@ func targetNotes(n *notes, o, t *Target) {
 	if t.RepeatWithin != o.RepeatWithin {
 		// A longer time lets more requests through without a person.
 		n.add(t.RepeatWithin > o.RepeatWithin, "%s: repeat_within %s → %s", name, orOff(o.RepeatWithin), orOff(t.RepeatWithin))
+	}
+	// A gate decides where the job waits, not what is granted or who approves: with it GitHub
+	// holds the job, without it the job waits on a runner. Neither loosens the policy.
+	if was, now := gateOf(o), gateOf(t); was != now {
+		n.add(false, "%s: gate %s → %s", name, was, now)
 	}
 	if t.Tool != o.Tool {
 		n.add(false, "%s: tool %s → %s", name, o.Tool, t.Tool)
@@ -430,4 +435,20 @@ func grantorNotes(n *notes, name string, old, next *GrantorRef) {
 	if removed := minus(old.texts(), next.texts()); len(removed) > 0 {
 		n.add(false, "%s: a key of the grantor is no longer trusted (%s)", name, labels(removed))
 	}
+}
+
+// gateText says where the job that applies waits, for the note of a new target with a gate.
+func gateText(t *Target) string {
+	if t.Gate == nil {
+		return ""
+	}
+	return ", its job held at the GitHub environment " + t.Gate.Environment
+}
+
+// gateOf names a target's gate for a note.
+func gateOf(t *Target) string {
+	if t.Gate == nil {
+		return "none"
+	}
+	return "the GitHub environment " + t.Gate.Environment
 }

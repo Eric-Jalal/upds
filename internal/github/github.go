@@ -536,17 +536,24 @@ func (a *App) retryWait() time.Duration {
 
 // Permissions returns the permissions of the app's installation, to check its setup.
 func (a *App) Permissions(ctx context.Context) (map[string]string, error) {
+	perms, _, err := a.Setup(ctx)
+	return perms, err
+}
+
+// Setup returns the permissions of the app's installation and the events it is subscribed to.
+func (a *App) Setup(ctx context.Context) (permissions map[string]string, events []string, err error) {
 	j, err := a.jwt()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var inst struct {
 		Permissions map[string]string `json:"permissions"`
+		Events      []string          `json:"events"`
 	}
 	if err := a.do(ctx, http.MethodGet, fmt.Sprintf("%s/app/installations/%d", a.api(), a.InstallationID), "Bearer "+j, nil, &inst); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return inst.Permissions, nil
+	return inst.Permissions, inst.Events, nil
 }
 
 func cleanPath(p string) bool {

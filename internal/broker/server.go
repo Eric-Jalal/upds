@@ -22,6 +22,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/github"
 	"github.com/Eric-Jalal/upds/internal/policy"
 	"github.com/Eric-Jalal/upds/internal/totp"
 )
@@ -35,8 +36,11 @@ type Server struct {
 	Keys *Keys
 	// SignIn, when set, lets approvers enroll by signing in with GitHub.
 	SignIn SignIn
-	wa     *webauthn.WebAuthn
-	tmpl   *template.Template
+	// WebhookSecret is the secret GitHub signs the events of the broker's GitHub App with.
+	// Without it the service takes no events, and no target can have a gate.
+	WebhookSecret []byte
+	wa            *webauthn.WebAuthn
+	tmpl          *template.Template
 }
 
 // NewServer prepares the HTTP side of a service.
@@ -139,6 +143,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/requests", s.apiCreate)
 	mux.HandleFunc("GET /api/v1/requests/{id}", s.apiStatus)
 	mux.HandleFunc("POST /api/v1/requests/{id}/done", s.apiDone)
+	mux.HandleFunc("POST /api/v1/gate/claim", s.apiClaim)
+	mux.HandleFunc("POST /api/v1/github/webhook", s.apiGitHubWebhook)
 	mux.HandleFunc("POST /api/v1/policy/proposals", s.apiPropose)
 	mux.HandleFunc("POST /api/v1/grantor/orders", s.apiGrantorOrders)
 	mux.HandleFunc("POST /api/v1/grantor/receipts", s.apiGrantorReceipt)
@@ -235,6 +241,106 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	doc := statusDoc(s.Svc, req)
 	doc["poll_token"] = poll
 	writeJSON(w, http.StatusCreated, doc)
+}
+
+// apiClaim hands a run's request to the job that applies, for a target with a gate.
+func (s *Server) apiClaim(w http.ResponseWriter, r *http.Request) {
+	tok := bearer(r)
+	if tok == "" {
+		writeError(w, refuse(401, "an OIDC token from the CI system is required (Authorization: Bearer)"))
+		return
+	}
+	var in ClaimInput
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeError(w, refuse(400, "request body: %v", err))
+		return
+	}
+	req, poll, err := s.Svc.Claim(r.Context(), tok, in)
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	doc := statusDoc(s.Svc, req)
+	doc["poll_token"] = poll
+	writeJSON(w, http.StatusOK, doc)
+}
+
+// maxEventBody is the largest event of GitHub the service reads. An event that asks about a
+// job is a few kilobytes: it carries the repository, the deployment and the pull requests.
+const maxEventBody = 1 << 20
+
+// apiGitHubWebhook takes the events of the broker's GitHub App. It acts on one of them,
+// deployment_protection_rule, by which GitHub asks about a job it holds at an environment.
+//
+// An event is taken only when GitHub's secret signed it. Even then it decides nothing: it says
+// that a job waits, and the answer is read off the request of that run.
+func (s *Server) apiGitHubWebhook(w http.ResponseWriter, r *http.Request) {
+	if len(s.WebhookSecret) == 0 {
+		writeError(w, refuse(404, "this approval service takes no events from GitHub"))
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxEventBody))
+	if err != nil {
+		writeError(w, &Error{413, "the event is too large"})
+		return
+	}
+	delivery := eventText(r.Header.Get("X-GitHub-Delivery"), 64)
+	if !github.Signed(s.WebhookSecret, body, r.Header.Get("X-Hub-Signature-256")) {
+		s.Svc.Log.Warn("an event that the webhook's secret did not sign", "event", "gate.unsigned", "delivery", delivery)
+		writeError(w, refuse(401, "the event is not signed with the webhook's secret (X-Hub-Signature-256)"))
+		return
+	}
+	ignored := func(why string) { writeJSON(w, http.StatusOK, map[string]string{"result": "ignored", "why": why}) }
+	if kind := r.Header.Get("X-GitHub-Event"); kind != "deployment_protection_rule" {
+		ignored("this service acts on the event deployment_protection_rule only")
+		return
+	}
+	var ev struct {
+		Action      string `json:"action"`
+		Environment string `json:"environment"`
+		Event       string `json:"event"`
+		SHA         string `json:"sha"`
+		Ref         string `json:"ref"`
+		Callback    string `json:"deployment_callback_url"`
+		Deployment  *struct {
+			ID int64 `json:"id"`
+		} `json:"deployment"`
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+		Installation struct {
+			ID int64 `json:"id"`
+		} `json:"installation"`
+	}
+	if err := json.Unmarshal(body, &ev); err != nil {
+		writeError(w, refuse(400, "the event is not JSON (the webhook's content type is application/json): %v", err))
+		return
+	}
+	if ev.Action != "requested" {
+		ignored("this service acts on the action requested only")
+		return
+	}
+	asked := GateEvent{
+		Delivery: delivery, Installation: ev.Installation.ID, Repository: ev.Repository.FullName, Environment: ev.Environment,
+		Callback: ev.Callback, SHA: ev.SHA, Ref: ev.Ref, Event: ev.Event,
+	}
+	if ev.Deployment != nil {
+		asked.Deployment = ev.Deployment.ID
+	}
+	// GitHub waits ten seconds for the answer to an event. What is not done by then is done by
+	// the sweep, and what was begun is finished even if GitHub hangs up.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
+	defer cancel()
+	answer, err := s.Svc.GateAsked(ctx, asked)
+	if err != nil {
+		s.logError(r, err)
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"result": answer})
 }
 
 func (s *Server) logError(r *http.Request, err error) {
@@ -404,6 +510,10 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	}
 	if r.PR > 0 {
 		doc["pr"] = r.PR
+	}
+	if r.Gate != nil {
+		// The job that applies waits at this GitHub environment, and takes the request over.
+		doc["gate"] = map[string]any{"environment": r.Gate.Environment, "claimed": !r.Gate.Claimed.IsZero()}
 	}
 	approvals := []map[string]any{}
 	for _, d := range r.Approvals {

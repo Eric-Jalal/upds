@@ -49,6 +49,8 @@ type Service struct {
 	Teams TeamDirectory
 	// Changes looks up who changed the policy file for a proposal, so they cannot approve it.
 	Changes ChangeLookup
+	// Deployments answers GitHub about the jobs it holds, for targets with a gate (gate.go).
+	Deployments Deployments
 
 	// The parsed policy of the store version policyVer (policy: store).
 	policyMu  sync.Mutex
@@ -66,6 +68,9 @@ type Service struct {
 	// When the approvals kept for the repeat rule were last cleared of old ones.
 	forgetMu  sync.Mutex
 	forgotten time.Time
+
+	// One gate is written and answered at a time.
+	gateMu sync.Mutex
 }
 
 // knownPermissions returns every permission the registry's declarations name for a platform.
@@ -226,6 +231,14 @@ const maxTypes = 2000
 // Create verifies the pipeline's token, derives the permissions of its plan and stores a pending
 // request. It returns the request and the poll token, which only the pipeline learns.
 func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Request, string, error) {
+	r, poll, err := s.create(ctx, token, in)
+	// GitHub may hold the job that applies already, and a rule of the policy may have decided
+	// the request at once.
+	s.settleRequest(ctx, r)
+	return r, poll, err
+}
+
+func (s *Service) create(ctx context.Context, token string, in CreateInput) (*Request, string, error) {
 	claims, err := s.Verifiers.Verify(ctx, token)
 	if err != nil {
 		return nil, "", refuse(401, "%v", err)
@@ -294,6 +307,9 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	r.Hash = hash
 	r.event(now, fmt.Sprintf("asked for %d permissions on %s", len(r.Permissions), r.Grantee))
 	if err := s.link(ctx, in.Previous, r); err != nil {
+		return nil, "", err
+	}
+	if err := s.joinRun(ctx, t, r); err != nil {
 		return nil, "", err
 	}
 	if _, err := putJSON(ctx, s.Store, "requests/"+r.ID+".json", r, ""); err != nil {
@@ -660,6 +676,18 @@ func (s *Service) ForPipeline(ctx context.Context, id, poll string) (*Request, e
 // The policy in force at the moment of the decision applies: an approver removed since the
 // request was made may not decide, and their earlier approvals stop counting.
 func (s *Service) Decide(ctx context.Context, id string, d Decision, approve bool, hash string) (*Request, error) {
+	r, err := s.decide(ctx, id, d, approve, hash)
+	// Whatever the decision came to, a job GitHub holds for this request is told. After an
+	// error the request is read as it is stored: a grant may have failed on the way.
+	if cur := r; cur != nil {
+		s.settleRequest(ctx, cur)
+	} else if cur, gerr := s.Get(context.WithoutCancel(ctx), id); gerr == nil {
+		s.settleRequest(ctx, cur)
+	}
+	return r, err
+}
+
+func (s *Service) decide(ctx context.Context, id string, d Decision, approve bool, hash string) (*Request, error) {
 	p, err := s.Policy(ctx)
 	if err != nil {
 		return nil, err
@@ -986,14 +1014,27 @@ func (s *Service) fail(ctx context.Context, id string, cause error) (*Request, e
 // the job's earlier requests are taken away, an undecided request is withdrawn, and a grant being
 // made right now is taken away as soon as it exists.
 func (s *Service) Done(ctx context.Context, id, poll string) (*Request, error) {
-	r, err := s.ForPipeline(ctx, id, poll)
-	if err != nil {
+	if _, err := s.ForPipeline(ctx, id, poll); err != nil {
 		return nil, err
 	}
-	r, err = update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+	r, err := s.leave(ctx, id, StatusWithdrawn, "withdrawn by the run", "the run is done")
+	if cur := r; cur != nil {
+		s.settleRequest(ctx, cur)
+	} else if cur, gerr := s.Get(context.WithoutCancel(ctx), id); gerr == nil {
+		s.settleRequest(ctx, cur) // a job GitHub holds for a request that was withdrawn is told
+	}
+	return r, err
+}
+
+// leave ends a request its run has no use for any more. An undecided request gets the given
+// status, with what as its last line. A grant that is being made is taken away as soon as it
+// exists, and a grant that exists is taken away now, for the reason why. The grants of the job's
+// earlier requests go with it.
+func (s *Service) leave(ctx context.Context, id, status, what, why string) (*Request, error) {
+	r, err := update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
 		switch x.Status {
 		case StatusPending:
-			x.end(s.now(), StatusWithdrawn, "withdrawn by the run")
+			x.end(s.now(), status, what)
 		case StatusGranting:
 			x.EndRequested = true
 			x.event(s.now(), "the run ended while the grant was being made")
@@ -1005,9 +1046,9 @@ func (s *Service) Done(ctx context.Context, id, poll string) (*Request, error) {
 	}
 	var errs []error
 	if r.Status == StatusGranted {
-		errs = append(errs, s.revokeRequest(ctx, id, "the run is done"))
+		errs = append(errs, s.revokeRequest(ctx, id, why))
 	}
-	errs = append(errs, s.endPrevious(ctx, r, "the run is done"))
+	errs = append(errs, s.endPrevious(ctx, r, why))
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -1093,6 +1134,11 @@ func (s *Service) Sweep(ctx context.Context) error {
 		}
 	}
 	if err := s.sweepOrders(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	// After the requests, so that a request that ended just now is told to GitHub in the same
+	// round.
+	if err := s.sweepGates(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	// Once an hour is often enough to clear out approvals that no rule may rest on any more.

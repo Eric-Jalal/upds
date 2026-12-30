@@ -130,6 +130,8 @@ type Request struct {
 	ReportedDropped []string `json:"reported_dropped,omitempty"`
 	// Policy is the proposed policy of a request of kind "policy".
 	Policy *PolicyChange `json:"policy,omitempty"`
+	// Gate is set on a request whose job is held by GitHub until the grant is made (gate.go).
+	Gate *RequestGate `json:"gate,omitempty"`
 }
 
 // Decision is an approver's yes or no.
