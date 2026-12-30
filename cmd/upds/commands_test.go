@@ -790,3 +790,48 @@ func TestTheSameDeclarationsReadTwiceChangeNothing(t *testing.T) {
 		t.Errorf("read twice, the permissions are %s, and read once %s", twice, once)
 	}
 }
+
+// What upds explain writes as YAML can be saved and read back, whatever the file is called that
+// the manifest came from: the first line names it in a comment.
+func TestExplainWritesYAMLThatIsReadBack(t *testing.T) {
+	dir := t.TempDir()
+	name := "odd\u2028name\u0085and\ufeffmore.yaml"
+	text := `upds: "1.1"
+resource: gcp/demo/thing
+platform: gcp
+permission_model: gcp-iam
+aliases: {terraform: [example_odd_thing]}
+provider: {name: example/example}
+actions:
+  read:
+    operations:
+      - call: demo.things.get
+        purpose: "a line separator \u2028 a byte order mark \uFEFF and the word no"
+        permissions: [demo.things.get]
+        when: {attr: mode, op: in, value: ["no", "2026-12-30", 80]}
+provenance:
+  method: documentation
+`
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+		t.Skipf("this system does not take the file's name: %v", err)
+	}
+	var out bytes.Buffer
+	if err := cmdExplain([]string{"example_odd_thing", "--manifests", dir, "--format", "yaml"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(out.String(), "\n")
+	if !strings.HasPrefix(first, "# ") || !strings.Contains(first, "odd?name?and?more.yaml") {
+		t.Errorf("the first line: %q", first)
+	}
+	m, err := manifest.ParseYAML(out.Bytes(), "what explain wrote")
+	if err != nil {
+		t.Fatalf("what upds explain wrote, the reader of manifests refuses: %v\n%s", err, out.String())
+	}
+	op := m.Operations("read")[0]
+	if op.Purpose != "a line separator \u2028 a byte order mark \ufeff and the word no" || len(op.When.Value.([]any)) != 3 {
+		t.Errorf("read back: %+v", op)
+	}
+	if got := inAComment("a\nb\rc\td\x7fe"); got != "a?b?c?d?e" {
+		t.Errorf("a text for a comment: %q", got)
+	}
+}

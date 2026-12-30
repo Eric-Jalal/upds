@@ -35,7 +35,7 @@ grantor.
 ## What the documents share
 
 * **Text.** Manifests are YAML 1.2 or JSON. Requests, orders, receipts and polls are JSON
-  (RFC 8259) in UTF-8.
+  (RFC 8259). All of them are UTF-8 with no byte order mark.
 * **Time.** A moment is written as a date and time of RFC 3339. A writer SHOULD write it in UTC
   with a `Z`: `2027-01-12T10:05:00Z`. A reader takes every RFC 3339 time, with an offset and
   with fractions of a second.
@@ -49,9 +49,10 @@ grantor.
 * **Order.** Where a list is sorted, it is sorted by code point.
 * **Strictness.** Every one of these documents is read strictly. A reader MUST refuse a document
   that carries a member this specification does not define for the version the document names, a
-  member under another spelling, a member twice, null where a value belongs, or more than 100
-  levels of nesting. A document that is only half understood must not be acted on: it is about
-  permissions.
+  member under another spelling, a member twice, null where a value belongs, more than 100
+  levels of nesting, or a text that is not whole characters of UTF-8. A manifest in YAML holds
+  what JSON can hold and nothing else, in words that every reader of YAML reads alike. A document
+  that is only half understood must not be acted on: it is about permissions.
 
 ## Versions
 

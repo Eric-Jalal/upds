@@ -58,7 +58,9 @@ provenance:
 
 ## 1.2 The text
 
-**M-1.** A manifest is one document in YAML 1.2 or in JSON. A reader MUST refuse a text in which:
+**M-1.** A manifest is one document in YAML 1.2 or in JSON, written in UTF-8 with no byte order
+mark. In YAML it holds what JSON can hold and nothing else: mappings, lists, texts, numbers and
+truth values. A reader MUST refuse a text in which:
 
 * a second document follows the first,
 * a name stands twice in one mapping, also in two spellings that differ only in the case of
@@ -66,18 +68,88 @@ provenance:
 * a member has no value: it is null, or in YAML it is written with nothing after it. A member is
   left out or it has a value. The one place where null may stand is inside the value a condition
   compares with, where it is data,
-* a text is written as something else. `upds: 1.1` without quotes is a number to YAML, and the
-  number 1.10 is the number 1.1. Where this format has a text, the manifest has a text,
+* a text is written as something else, or a truth value as a text. `upds: 1.1` without quotes is
+  a number, and the number 1.10 is the number 1.1. Where this format has a text, the manifest
+  has a text. Where it has a truth value, the manifest has `true` or `false`, without quotes,
 * mappings and lists are nested deeper than 100 levels, where the manifest itself is the first.
-  No manifest needs that, and a text of nothing but opening brackets must not harm its reader.
+  No manifest needs that, and a text of nothing but opening brackets must not harm its reader,
+* something stands that YAML has and JSON has not: an anchor (`&a`), an alias (`*a`), a tag
+  (`!!str`, `!mine`, or `!` alone), a merge key (`<<` as a name), a directive (`%YAML`), or a
+  name that is a list or a mapping. A manifest is written out in full. Readers differ on what a
+  merge key brings in, and some do not know it at all. A few lines of aliases can stand for a
+  document too large to read. A directive that names an older YAML makes some readers change
+  how they read every word after it,
+* one of three line breaks of Unicode's own stands, anywhere: U+0085, U+2028 or U+2029. YAML 1.1
+  ends a line there and YAML 1.2 does not. After a `#` the rest of the line is a comment, so
+  what follows such a character is content to one reader and a comment to the other, and a
+  permission can stand there that only one of them sees. Inside double quotes the character is
+  written as an escape,
+* a byte order mark (U+FEFF) stands, at the beginning or anywhere else. In the middle of a text
+  one reader takes it for a character of a word, another passes it over, and YAML 1.2 has no
+  place for it. Before a `#` it decides whether a comment begins there,
+* a word without quotes is one that readers of YAML do not all read alike (see below),
+* a number is too large for 64-bit floating point,
+* bytes stand that are not UTF-8, or in JSON an escape names half a character: a surrogate with
+  no partner, as `\ud800` alone. One reader puts a replacement character there, another keeps
+  the half, a third refuses.
+
+**What a word without quotes is.** Readers of YAML differ here more than anywhere. To YAML 1.1
+`no` is a truth value and `010` is eight. To YAML 1.2 `no` is a text and `010` is ten. Of three
+common libraries, each reads `1:30` in a way of its own: as 90, as 5400, and as a text. One of
+them takes `tRUE` for a truth value and `:create` for a name of a kind of its own. Inside the
+value a condition compares with, each such difference changes which permissions are derived. So
+a manifest holds only words that every reader reads alike:
+
+| Written without quotes | Is |
+|---|---|
+| `null`, `Null`, `NULL`, `~`, or nothing at all | null |
+| `true`, `True`, `TRUE`, `false`, `False`, `FALSE` | a truth value |
+| a whole number in base ten with no leading zero (`7`, `-12`), or a number with digits on both sides of a point, whose exponent, if it has one, carries its sign (`3.5`, `1.0e+3`) | a number |
+| a word of the next table | refused. In quotes it is a text |
+| anything else | a text |
+
+The words that are refused without quotes are those that some reader of YAML takes for
+something else than a text, or may, and that are not in the first three rows:
+
+| Refused without quotes | Some reader takes it for |
+|---|---|
+| `y`, `yes`, `n`, `no`, `on`, `off`, `true`, `false` and `null`, in any mix of capitals and small letters but for the nine spellings of the table above: `no`, `Yes`, `OFF`, `tRUE`, `nULL` | a truth value, or null. YAML 1.1 takes the first six in three spellings each, and one library takes all but `y` and `n` in any spelling |
+| a word that begins with a colon: `:create`, `::1` | a name of a kind of its own (a symbol), in one library |
+| a word that begins with a digit or a point, after a sign or without one, and holds nothing but digits, the letters `a` to `f`, `x` and `o`, in either case, and the marks `_ , . : + -`. So: `010`, `+1`, `0x1f`, `0o17`, `0b101`, `1_000`, `1,000`, `.5`, `1.`, `1e3`, `1.5e3`, `.e+5`, `1:30`, `8.12.0`, `10.0.0.1` | a number: in base eight or ten, sixteen, two or sixty, with a point or an exponent that others do not know. By the letter of YAML 1.1, a point and any run of digits and points after it is one |
+| `.inf` and `.nan`, with a sign or without, in any mix of capitals and small letters | infinity, and not-a-number |
+| a day, written as four digits, a dash, one or two digits, a dash, one or two digits, alone or with a `T`, a `t` or a blank and anything after it, and also with a minus sign before it: `2026-12-30`, `2001-12-14T21:59:43Z`, `2026-12-30 1:2:3` | a date, with or without a time |
+| `<<` and `=` | a merge key, and a mark of YAML's own |
+
+The second row is wide on purpose. It asks for quotes around a version such as `8.12.0`, an
+address such as `10.0.0.1` and a word such as `.deb`, which most readers take for texts, so
+that nobody has to know which reader takes which run of digits for which number.
+
+As patterns, of which the first says what a number is and the other three what is refused.
+The words of the first two rows of the table above are looked for first, so `true` and `null`
+are not refused by the third pattern:
+
+```
+number          ^-?(0|[1-9][0-9]*)(\.[0-9]+([eE][-+][0-9]+)?)?$
+refused number  ^([-+]?[0-9.][0-9a-fA-FxXoO_,.:+-]*|(?i:[-+]?\.(inf|nan)))$
+refused word    ^((?i:y|yes|n|no|on|off|true|false|null)|:.*|<<|=)$
+refused date    ^-?[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt \t].*)?$
+```
+
+A valid manifest therefore reads the same to a reader of YAML 1.1, to a reader of YAML 1.2
+(the core schema, section 10.3.2 of YAML 1.2.2) and to the libraries that follow neither. The
+reader that conforms to this document decides what a word is by these two tables itself. It
+MUST NOT leave it to a YAML library, because the libraries are where the readings differ.
+Whatever stands in quotes, or as a block of text, is a text. A name is read by the same tables,
+and a name is a text: `on:` without quotes is refused.
 
 A member's name is exact: `Permissions` is not `permissions`. These points matter because readers
 differ on them when nobody says. One takes the last of two members and another the first. One
 reads an empty `when:` as no condition, which turns a conditional call into an unconditional one
-without a word.
+without a word. One reads `value: no` as a text and another as a truth value, and the two then
+derive different permissions from one manifest.
 
-A producer SHOULD also write every text inside a condition's `value` in quotes. YAML readers of
-different ages disagree on words such as `no` and `off`.
+A producer SHOULD write every text of a condition's `value` in quotes, also where this document
+does not ask for it. It costs nothing.
 
 ## 1.3 The members
 
@@ -122,10 +194,10 @@ Each action has the member `operations`, a list, which may be empty.
 | `observed` | from the calls a provider was seen to make |
 | `hybrid` | by more than one of these |
 
-`provenance.last_reviewed` is a day that exists, written as `2026-12-30`: the day a person or a
-program last held the manifest against what it was made from. A producer SHOULD give it, in quotes, because an
-older YAML reads a day without quotes as a date and not as a text. A producer SHOULD also give
-`sources`. A deriver SHOULD show the method with everything it derives, so that a reader can tell
+`provenance.last_reviewed` is a day that exists, written as `"2026-12-30"`: the day a person or a
+program last held the manifest against what it was made from. In YAML it stands in quotes,
+because older YAML reads a day without quotes as a date and not as a text (M-1). A producer
+SHOULD give it, and SHOULD also give `sources`. A deriver SHOULD show the method with everything it derives, so that a reader can tell
 a claim by the provider's authors from a guess.
 
 ## 1.4 Actions and operations
@@ -216,8 +288,11 @@ beside `not` is two forms.
 * **Counts as true.** The truth value true, a number other than 0, a text other than the empty
   text, `false` and `False`, and a list or a mapping that is not empty.
 * **Equal.** Two values are equal when they are the same value: a number equals a number of the
-  same amount, a text the same text, a list a list of equal items in the same order. A number
-  never equals a text, so `3` is not `"3"`.
+  same amount, a text the same text, a list a list of equal items in the same order, a mapping a
+  mapping with the same names and equal values. A number never equals a text, so `3` is not
+  `"3"`. Numbers are compared as 64-bit floating point numbers (IEEE 754), which is how most
+  readers of JSON hold them. So it does not matter how a number is written: `1000`, `1000.0`
+  and `1.0e+3` are one number, in a manifest as in a plan.
 * **Written.** The author wrote the attribute in the configuration: the attribute itself, a part
   of it, or a block it stands in. A value that a platform fills in by itself is not written.
 * **Open.** The plan says that the attribute's value is known only after the apply. An attribute
@@ -388,5 +463,12 @@ provider.
   manifest.
 * **Strict reading** (M-1, M-2). A manifest that is only half understood is refused. A condition
   the reader cannot decide is not read as "does not hold" (M-15).
+* **YAML is read one way** (M-1). YAML has more than a manifest needs, and its readers differ on
+  much of it: what a merge key brings in, whether `no` is a truth value, whether `010` is eight.
+  Each of these could make two readers derive different permissions from one manifest. So a
+  manifest has nothing of the first kind, and a word of the second kind stands in quotes or is
+  refused. A reader that is careless about its YAML library still reads a valid manifest as
+  every other reader does. Aliases are refused before anything is made of them: thirty lines of
+  them can stand for more items than a reader has memory for.
 * **A mark of sensitivity can only add care** (M-16). A manifest cannot take a permission out of
   what a deriver's own rules call risky. It can only add to it.

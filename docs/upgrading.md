@@ -30,8 +30,76 @@ that is refused aloud.
 | `last_reviewed` is no day | write it as `"2026-12-30"` |
 | a permission holds white space of any kind | one permission in one entry |
 | it is nested deeper than 100 levels | no manifest needs that |
+| it uses an anchor (`&a`), an alias (`*a`), a merge key (`<<`) or a tag (`!!str`) | write the manifest out in full |
+| a truth value is written `yes`, `on` or in quotes (`destructive: yes`) | write `true` or `false` |
+| a word without quotes is one that readers of YAML do not all read alike: `no`, `on`, `2026-12-30`, `010`, `0x1f`, `1_000`, `1e3`, `1:30` (see below) | put it in quotes if it is a text: `"no"`, `last_reviewed: "2026-12-30"`. Write a number as a whole number in base ten or with digits on both sides of a point: `8`, `31`, `1000`, `0.5` |
+| it begins with a byte order mark or a `%YAML` line, it is not UTF-8, or it holds one of Unicode's own line breaks (U+0085, U+2028, U+2029) | save it as UTF-8 with no mark, remove the line, and end lines with a line feed |
 
 All manifests that come with upds pass. Run the newer `upds validate <dir>` on yours first.
+
+### A word that readers of YAML read differently stands in quotes
+
+What a word without quotes is in a manifest's YAML no longer depends on the YAML library upds
+is built on. Readers of YAML differ on a good many words. Read on one machine by three common
+libraries:
+
+| Written | Python (PyYAML) | Ruby (Psych) | Go (yaml.v3) |
+|---|---|---|---|
+| `no`, `on` | a truth value | a truth value | a text |
+| `010` | 8 | 8 | 8 |
+| `0o17` | a text | a text | 15 |
+| `1e3` | a text | a text | 1000 |
+| `1:30` | 90 | 5400 | a text |
+| `2026-12-30` | a date | a date | a time |
+| `1_000`, `0b101` | 1000, 5 | 1000, 5 | 1000, 5 |
+| `tRUE`, `nULL` | texts | true, null | texts |
+| `:create` | a text | a symbol | a text |
+
+YAML 1.2 itself says that `no`, `on`, `1:30`, `2026-12-30`, `1_000` and `0b101` are texts, and
+that `010` is ten, `0o17` fifteen and `1e3` a thousand.
+Inside the value a condition compares with, such a difference changes which permissions are
+derived. So the specification refuses these words without quotes (document 1, M-1), wherever
+they stand, and upds does too: it names the line and says to use quotes. A manifest that is
+valid then reads the same to every one of these readers.
+
+What was taken in v1.0.0 and is refused now, without quotes:
+
+* `no`, `yes`, `on`, `off`, `y`, `n`, in any spelling, as a text or as a name, and `true`, `false`
+  and `null` in a spelling that is none of their own three (`tRUE`),
+* a word that begins with a colon (`:create`),
+* a day: write `last_reviewed: "2026-12-30"`,
+* a number in a condition's `value` that is not a whole number in base ten or a number with
+  digits on both sides of a point: `010`, `0x1f`, `1_000`, `1e3`, `.5`. Write `8`, `31`, `1000`,
+  `0.5`,
+* whatever else begins like a number: `1:30`, a version such as `8.12.0`, an address such as
+  `10.0.0.1`. Write `"8.12.0"`,
+* `<<` and `=` as texts.
+
+What is derived differently:
+
+* **A number inside a list or a mapping** in a condition's `value` equals the same number in a
+  plan. In v1.0.0 it did not: a condition such as `{attr: ports, op: eq, value: [80, 443]}` in a
+  manifest written in YAML never held, and the call it guards was left out of every request.
+  Under a `not` it always held, and its call was asked for where it should not have been. The
+  same manifest written in JSON was read rightly. If you have such a condition, what is asked
+  for changes with this version.
+
+Nothing of this is about a manifest in JSON, and the manifests that come with upds read as
+before. `upds explain <type> --format yaml` writes YAML that the reader takes.
+
+### A text is whole characters
+
+In YAML and in JSON, in a manifest, a bundle, an order, a receipt and a poll:
+
+| A text is refused when | Before |
+|---|---|
+| it holds bytes that are not UTF-8 | in JSON, a replacement character was put there without a word |
+| in JSON, an escape names half a character: `\ud800` with no partner after it | the same |
+| in YAML, it holds a byte order mark, at its beginning or in its middle | it was taken |
+| in YAML, it holds U+0085, U+2028 or U+2029 as such | the YAML library ended a line there, also inside a comment |
+
+A provider's bundle whose manifest holds such an escape loaded under v1.0.0 and is refused
+now. Pack it again from manifests that hold whole characters.
 
 ### A provider's bundle is packed again if it has a call with no known permissions
 

@@ -1,0 +1,16 @@
+upds: "1.1"
+resource: gcp/demo/thing
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+actions:
+  read:
+    operations:
+      - call: demo.things.get
+        permissions: &get [demo.things.get]
+  update:
+    operations:
+      - call: demo.things.patch
+        permissions: *get
+provenance:
+  method: documentation

@@ -248,6 +248,18 @@ func leadsNowhere(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) || errors.Is(err, cannotResolve)
 }
 
+// inAComment makes a text fit for one line of comment in YAML: it holds nothing that would end
+// the line early, and nothing the reader of manifests refuses. A manifest's origin is a file's
+// path, and a file can be named anything.
+func inAComment(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 || r == 0xFEFF {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
 // derive reads the plan and derives the report.
 func (c *common) derive(planPath string) (*derive.Report, error) {
 	if c.tool != "terraform" && c.tool != "opentofu" {
@@ -573,11 +585,15 @@ func cmdExplain(args []string, stdout io.Writer) error {
 		enc.SetEscapeHTML(false)
 		return enc.Encode(m)
 	case "yaml":
-		fmt.Fprintf(stdout, "# %s\n", m.Origin)
-		enc := yaml.NewEncoder(stdout)
-		enc.SetIndent(2)
-		defer enc.Close()
-		return enc.Encode(m)
+		// Written so that it can be saved and read back: the reader of manifests refuses a word
+		// that readers of YAML do not all read alike, unless it stands in quotes.
+		raw, err := manifest.YAML(m)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "# %s\n", inAComment(m.Origin))
+		_, err = stdout.Write(raw)
+		return err
 	}
 	return exitCode{exitUsage, fmt.Sprintf("--format %q: want yaml or json", *format)}
 }

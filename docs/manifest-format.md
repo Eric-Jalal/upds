@@ -69,7 +69,29 @@ permissions:
 * a member with no value. A `when:` with nothing after it would make a conditional call an
   unconditional one, so it is refused and not read as absent,
 * a number or a truth value where the format has a text. `upds: 1.1` without quotes is a number,
+* a text where the format has a truth value: `destructive: yes`. Write `true` or `false`,
+* what YAML has and JSON has not: an anchor, an alias, a tag, a merge key (`<<`), a `%YAML`
+  line. A manifest is written out in full,
+* a word without quotes that readers of YAML do not all read alike: `no`, `010`, `2026-12-30`,
 * a permission with white space of any kind in it.
+
+## How the YAML is read
+
+Readers of YAML differ on what a word without quotes is. To one, `no` is a truth value and
+`010` is eight. To another, `no` is a text and `010` is ten. Inside a condition's `value` that
+would change which permissions are derived. So a manifest holds only words that every reader
+reads alike:
+
+| Written without quotes | Is |
+|---|---|
+| `null`, `Null`, `NULL`, `~`, or nothing | null |
+| `true`, `false` (also `True`, `TRUE`, `False`, `FALSE`) | a truth value |
+| a whole number in base ten, or a number with digits on both sides of a point: `7`, `-12`, `3.5`, `1.0e+3` | a number |
+| `no`, `yes`, `on`, `off`, `y`, `n` in any spelling, `tRUE` and `nULL`, a day (`2026-12-30`), a word that begins with a colon (`:create`), and whatever begins with a digit or a point and is none of the row above: `010`, `0x1f`, `1_000`, `1e3`, `+1`, `.5`, `1:30`, `8.12.0`, `.inf` | refused. In quotes it is a text |
+| anything else | a text |
+
+Whatever stands in quotes is a text. When in doubt, use quotes. The whole rule, with the
+patterns, is in [document 1](../spec/1-permission-manifest.md), M-1.
 
 ## Operations
 

@@ -1,0 +1,21 @@
+upds: "1.1"
+resource: gcp/demo/thing
+platform: gcp
+permission_model: gcp-iam
+aliases:
+  terraform: ["on"]
+  "2026-12-30": ["yes", 'no', "off", "y", "n"]
+  "<<": ["<<", "="]
+  "no": [nope, yesterday, online, none]
+provider: {name: example/example, versions: v8.12.0}
+actions:
+  read:
+    operations:
+      - call: "no"
+        purpose: "1_000"
+        evidence: "1:30"
+        permissions: ["0b101", s3:CreateBucket, v1, 1.2.3-beta, "8.12.0"]
+        when: {attr: mode, op: in, value: ["no", "on", "2026-12-30", "1_000", "0b101", "010", "0x1f", "1e3", "+1", ".5", "1,000"]}
+provenance:
+  method: documentation
+  last_reviewed: "2026-12-30"

@@ -75,6 +75,7 @@ func receiptCases() (any, error) {
 	no("O-4", "a member this version does not define", "A receipt is read as strictly as an order.", grant, base.add("granted_also", list("iam:*")))
 	no("O-4", "the same member twice", "Readers differ on which of the two wins.", grant, base.set("status", str("failed")).add("status", str("granted")))
 	no("O-4", "a member in another case", "status is not Status.", grant, base.rename("status", "Status"))
+	no("O-4", "half a character in the detail", "The escape \\udc00 names a surrogate with no partner. A receipt is read as strictly as an order.", grant, base.set("detail", `"the grant was written\udc00"`))
 	no("README", "a version the reader does not know", "A reader refuses a version it does not know.", grant, base.set("upds_receipt", str("2")))
 	put(false, "O-1", "signed as an order", "The payload type is not a receipt's.", now, grant, text, sign(orderType, text, grantorProd))
 

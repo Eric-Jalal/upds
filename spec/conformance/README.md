@@ -31,7 +31,12 @@ go test ./spec/conformance/
 A reader takes every valid file and refuses every invalid one. The JSON Schema in
 `schema/upds-1.1.schema.json` gives the same verdict on every case, except the ones marked
 `"schema": false`. Those are about the text and not about the value: a member that stands twice,
-and a second document.
+a second document, what YAML has and JSON has not, and a text that is not whole characters.
+
+A schema judges a value, and which value a text in YAML is depends on who reads it. The schema
+agrees with the cases when the text is read as document 1 says (M-1): a date without quotes is a
+text, and `yes` is a text and no truth value. A YAML library that reads such words its own way
+hands the schema another value.
 
 ### bundle/
 

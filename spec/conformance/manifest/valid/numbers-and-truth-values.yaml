@@ -1,0 +1,16 @@
+upds: "1.1"
+resource: gcp/demo/thing
+platform: gcp
+permission_model: gcp-iam
+provider: {name: example/example}
+lifecycle: {update_strategy: replace, data_loss_on_replace: True}
+actions:
+  delete:
+    operations:
+      - call: demo.things.delete
+        permissions: [demo.things.delete]
+        destructive: TRUE
+        cross_service: false
+        when: {attr: size, op: in, value: [7, -12, 3.5, 1.0e+3, 2.5E-2, 0, -0, 0.0, true, False, null, ~, "010", '0x1f', ".inf"]}
+provenance:
+  method: documentation

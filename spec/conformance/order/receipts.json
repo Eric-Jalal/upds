@@ -669,6 +669,35 @@
    }
   },
   {
+   "name": "half a character in the detail",
+   "rule": "O-4",
+   "why": "The escape \\udc00 names a surrogate with no partner. A receipt is read as strictly as an order.",
+   "now": "2027-01-12T10:05:10Z",
+   "accept": false,
+   "order_payload_text": "{\"upds_order\":\"1\",\"id\":\"r-7f3c2a9e\",\"action\":\"grant\",\"issuer\":\"https://approve.example.com\",\"target\":\"prod\",\"platform\":\"aws\",\"grantee\":\"terraform-apply\",\"permissions\":[\"ec2:RunInstances\",\"s3:CreateBucket\"],\"issued\":\"2027-01-12T10:05:00Z\",\"not_after\":\"2027-01-12T10:15:00Z\",\"expires\":\"2027-01-12T10:35:00Z\",\"plan_sha256\":\"aab8f06fecd1c041e9a3d5a86114f9e522b546918db8503a045fe4a423b3642a\",\"request_hash\":\"60d315e3ffa9316372056b10306ed7f205c4d7b8638e45e6164be7d8d1820744\",\"run\":{\"repository\":\"acme/infra\",\"run_id\":\"9001\"},\"approvals\":[{\"approver\":\"alex\",\"method\":\"passkey\",\"at\":\"2027-01-12T10:04:00Z\"}]}",
+   "order": {
+    "payloadType": "application/vnd.upds.grant-order+json",
+    "payload": "eyJ1cGRzX29yZGVyIjoiMSIsImlkIjoici03ZjNjMmE5ZSIsImFjdGlvbiI6ImdyYW50IiwiaXNzdWVyIjoiaHR0cHM6Ly9hcHByb3ZlLmV4YW1wbGUuY29tIiwidGFyZ2V0IjoicHJvZCIsInBsYXRmb3JtIjoiYXdzIiwiZ3JhbnRlZSI6InRlcnJhZm9ybS1hcHBseSIsInBlcm1pc3Npb25zIjpbImVjMjpSdW5JbnN0YW5jZXMiLCJzMzpDcmVhdGVCdWNrZXQiXSwiaXNzdWVkIjoiMjAyNy0wMS0xMlQxMDowNTowMFoiLCJub3RfYWZ0ZXIiOiIyMDI3LTAxLTEyVDEwOjE1OjAwWiIsImV4cGlyZXMiOiIyMDI3LTAxLTEyVDEwOjM1OjAwWiIsInBsYW5fc2hhMjU2IjoiYWFiOGYwNmZlY2QxYzA0MWU5YTNkNWE4NjExNGY5ZTUyMmI1NDY5MThkYjg1MDNhMDQ1ZmU0YTQyM2IzNjQyYSIsInJlcXVlc3RfaGFzaCI6IjYwZDMxNWUzZmZhOTMxNjM3MjA1NmIxMDMwNmVkN2YyMDVjNGQ3Yjg2MzhlNDVlNjE2NGJlN2Q4ZDE4MjA3NDQiLCJydW4iOnsicmVwb3NpdG9yeSI6ImFjbWUvaW5mcmEiLCJydW5faWQiOiI5MDAxIn0sImFwcHJvdmFscyI6W3siYXBwcm92ZXIiOiJhbGV4IiwibWV0aG9kIjoicGFzc2tleSIsImF0IjoiMjAyNy0wMS0xMlQxMDowNDowMFoifV19",
+    "signatures": [
+     {
+      "keyid": "af0453a7b8431585",
+      "sig": "/4UoehL9MKbJCw0H1/lQulUsd5+KkxSFcghez1caMXduq9hPH4nEOJl743/VwUSP8qnV4M+9j8IFUUR5XHHoCw=="
+     }
+    ]
+   },
+   "receipt_payload_text": "{\"upds_receipt\":\"1\",\"order\":\"r-7f3c2a9e\",\"order_sha256\":\"cc61cdc2d4054287ed69b4b97ac6efa6afebdc0fbe79941cc865204d41f680be\",\"target\":\"prod\",\"platform\":\"aws\",\"status\":\"granted\",\"detail\":\"the grant was written\\udc00\",\"at\":\"2027-01-12T10:05:07Z\"}",
+   "receipt": {
+    "payloadType": "application/vnd.upds.grant-receipt+json",
+    "payload": "eyJ1cGRzX3JlY2VpcHQiOiIxIiwib3JkZXIiOiJyLTdmM2MyYTllIiwib3JkZXJfc2hhMjU2IjoiY2M2MWNkYzJkNDA1NDI4N2VkNjliNGI5N2FjNmVmYTZhZmViZGMwZmJlNzk5NDFjYzg2NTIwNGQ0MWY2ODBiZSIsInRhcmdldCI6InByb2QiLCJwbGF0Zm9ybSI6ImF3cyIsInN0YXR1cyI6ImdyYW50ZWQiLCJkZXRhaWwiOiJ0aGUgZ3JhbnQgd2FzIHdyaXR0ZW5cdWRjMDAiLCJhdCI6IjIwMjctMDEtMTJUMTA6MDU6MDdaIn0=",
+    "signatures": [
+     {
+      "keyid": "ee30b8b4d19ae4f6",
+      "sig": "MMaYiWuGHhPnDYoY0WWg1f2OMvLwwQHIaoCprEe7Zw76shNuWflkSIAljRnaoYA42/71tiQvIW4b0X8E/pyTBA=="
+     }
+    ]
+   }
+  },
+  {
    "name": "a version the reader does not know",
    "rule": "README",
    "why": "A reader refuses a version it does not know.",
