@@ -1,6 +1,7 @@
 package grant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -288,5 +289,35 @@ func TestAWSGrantWithAFixedEnd(t *testing.T) {
 		if _, err := a2.Grant(context.Background(), AWSRequest{Role: "terraform-apply", PolicyName: "upds-prod", Actions: []string{"sqs:CreateQueue"}, Expires: bad}); err == nil {
 			t.Errorf("%s: granted", name)
 		}
+	}
+}
+
+// The size the approval service works out when a request arrives is the size of the policy a
+// grant is written as, with the longer of the two marks a grant's statements can carry.
+func TestAWSPolicySizeIsTheSizeOfTheGrantsPolicy(t *testing.T) {
+	actions := []string{"s3:CreateBucket", "s3:GetBucketPolicy", "dynamodb:CreateTable", "iam:PassRole"}
+	size, err := AWSPolicySize(actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := time.Date(2027, 1, 12, 10, 35, 0, 0, time.UTC)
+	for mark, want := range map[string]bool{grantMark("o-" + strings.Repeat("a", 24)): true, grantMark(newID()): false} {
+		doc, _, err := policyDocument(sorted(actions), policy.AWSOptions{Expires: end, SidSuffix: mark}, policy.AWSInlineRoleLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(doc)); err != nil {
+			t.Fatal(err)
+		}
+		if got := compact.Len(); (got == size) != want || got > size {
+			t.Errorf("a grant with the mark %s is %d characters, the size worked out is %d", mark, got, size)
+		}
+	}
+	if _, err := AWSPolicySize([]string{"not an action"}); err == nil {
+		t.Error("something that is no action has a size")
+	}
+	if _, err := AWSPolicySize(nil); err == nil {
+		t.Error("no actions have a size")
 	}
 }

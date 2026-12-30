@@ -22,6 +22,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/policy"
 	"github.com/Eric-Jalal/upds/internal/totp"
 )
 
@@ -101,6 +102,21 @@ func span(d time.Duration) string {
 		return fmt.Sprintf("%d days", h/24)
 	}
 	return human(d)
+}
+
+// policySpace is what the page says where an AWS grant takes more than its share.
+type policySpace struct {
+	Chars, Limit string
+	Slots        int
+}
+
+// thousands writes a count with a comma between its thousands: 10,240.
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 // human writes a duration for people: "30 min", "1 h 15 min".
@@ -382,6 +398,9 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	}
 	if len(r.AboveProject) > 0 {
 		doc["above_project"] = r.AboveProject
+	}
+	if r.PolicyChars > 0 {
+		doc["policy_chars"] = r.PolicyChars
 	}
 	if r.PR > 0 {
 		doc["pr"] = r.PR
@@ -786,6 +805,9 @@ type pageView struct {
 	Standing string
 	// Listed is the day Google's table of permissions was read, for the request's unlisted names.
 	Listed string
+	// Space is set where an AWS grant takes more than its share of the room a role has for
+	// inline policies.
+	Space *policySpace
 	// Reported is what the runner said about the run, in a fixed order.
 	Reported []reportedDetail
 }
@@ -869,6 +891,14 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 		}
 	}
 	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req), Listed: req.UnlistedRead}
+	if perr == nil && v.Pending {
+		// On AWS the grants that runs of one target hold at the same time share the room a
+		// role has for inline policies. Where this one takes more than an even share, the
+		// approver is told: another run's grant may then not fit.
+		if t := p.Target(req.Target); t != nil && req.PolicyChars*t.Slots > policy.AWSInlineRoleLimit {
+			v.Space = &policySpace{Chars: thousands(req.PolicyChars), Limit: thousands(policy.AWSInlineRoleLimit), Slots: t.Slots}
+		}
+	}
 	if perr == nil && v.Pending {
 		// The approver is told before deciding that a yes stands for later requests too, and
 		// for how long at most: what the request wrote down when it was made. Every approver

@@ -22,6 +22,7 @@ import (
 	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/oidc"
 	"github.com/Eric-Jalal/upds/internal/plan"
+	"github.com/Eric-Jalal/upds/internal/policy"
 	"github.com/Eric-Jalal/upds/internal/redact"
 	"github.com/Eric-Jalal/upds/internal/registry"
 	"github.com/Eric-Jalal/upds/internal/risk"
@@ -521,6 +522,19 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 			TTL: time.Duration(r.TTL) * time.Second}).Validate(); err != nil {
 			return refuse(422, "%v", err)
 		}
+		// A grant on AWS is an inline policy of the role, and AWS takes at most 10,240
+		// characters for all inline policies of a role together. A grant that is larger than
+		// that by itself can never be made. That is said now, when the request arrives, and
+		// not after people approved.
+		size, err := grant.AWSPolicySize(r.Permissions)
+		if err != nil {
+			return refuse(422, "%v", err)
+		}
+		if size > policy.AWSInlineRoleLimit {
+			return refuse(422, "the grant for this change would be a policy of %d characters, and AWS takes at most %d for all inline policies of a role: it can never be granted to role %s in one piece. Split the change into smaller ones",
+				size, policy.AWSInlineRoleLimit, t.AWS.Role)
+		}
+		r.PolicyChars = size
 	case "kubernetes":
 		subject, err := t.Kubernetes.SubjectFor(r.Run)
 		if err != nil {
