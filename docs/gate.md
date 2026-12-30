@@ -62,7 +62,9 @@ came. Where the service runs all the time, its own clock does that. Cloud Run by
 service CPU only while it answers a request, so there something outside has to call
 `POST /api/v1/sweep` once a minute. In the Cloud Run example `sweep_by_scheduler = true` adds a
 Cloud Scheduler job that does. Anyone can call that address: it makes the service do what it does
-by itself, at most once in half a minute, and the answer tells nothing.
+by itself, at most once in half a minute, and the answer tells nothing. One sweep runs at a time.
+A call that finds a sweep under way waits for it and then returns, so that the service keeps its
+CPU until that sweep is over.
 
 **3. The environment.** In the repository: Settings, Environments, the environment, and under
 "Deployment protection rules" the box beside the app, then "Save protection rules"
@@ -154,7 +156,9 @@ approval link, and returns at once. Two things differ from a request that waits.
   approval page shows. A saved plan holds sensitive values in the clear, so it should not travel
   as an artifact of the run: GitHub lets anyone with read access to a repository download its
   artifacts. If the service cannot keep the plan, the request is withdrawn and the step fails.
-  GitHub is told to start the job only once the plan is kept.
+  If the request cannot be withdrawn either, the step says so: it then still stands until
+  somebody denies it or its time runs out. GitHub is told to start the job only once the plan is
+  kept.
 * It keeps nothing of the request in the job. The request belongs to the job that applies. So a
   later `upds done` in the same job ends the plan's reads and leaves the new request alone.
 
@@ -176,8 +180,14 @@ one. Then:
 * If `tf.plan` is there, its SHA-256 is sent, and the service hands nothing over for another
   plan than the approved one.
 
-If the job made a request of its own before, such as for the reads of a plan, the claim ends
-that one first: its record gives way to the record of the request that is taken.
+A job that takes its request over a second time holds the same request as before: a step that
+is run again, or `upds run --claim` after `upds request --claim`. The tool sends the claim once
+more with the poll token in its record, and nothing is ended.
+
+A job that still holds a request it made itself, such as for the reads of a plan, ends that one
+first with `upds done`. The claim does not write over its record, because its grant would stay
+with nobody left to end it, and the claim does not end it either: a claim that is refused has
+changed nothing.
 
 The job makes a poll token of its own up and sends the service its digest. The token of the job
 that asked stops working, and a request is taken once. If the answer to the claim is lost on its
@@ -246,7 +256,8 @@ repository is public. So it says the state in plain words and names no person an
 | was taken by another job of the same attempt | rejected at once: one job of a run goes through a gate |
 
 A question about an environment that is no target's gate is answered with a rejection, so that
-its job does not wait for good.
+its job does not wait for good. A run that waits at several such environments is answered for
+each.
 
 The service asks GitHub which attempt of the run a held job is of. If GitHub does not say, a
 request that ended or was taken before GitHub asked is treated as an earlier attempt's, and

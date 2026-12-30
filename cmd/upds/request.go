@@ -32,6 +32,9 @@ type requestRecord struct {
 	Broker    string `json:"broker"`
 	ID        string `json:"id"`
 	PollToken string `json:"poll_token"`
+	// Claimed is the target a request was taken over for at its gate (--claim). Empty: the
+	// job made the request itself.
+	Claimed string `json:"claimed,omitempty"`
 }
 
 // requestFlags are what `upds request` and `upds run` take to ask the broker.
@@ -369,8 +372,7 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	}
 	rec = requestRecord{Broker: base, ID: str(created["id"]), PollToken: str(created["poll_token"])}
 	if ctx.Err() != nil {
-		withdraw(rec)
-		return rec, exitCode{exitDenied, "stopped before the request was sent on; it was withdrawn"}
+		return rec, exitCode{exitDenied, "stopped before the request was sent on; " + withdraw(rec, "it")}
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
@@ -382,8 +384,7 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	if *f.gate && environment == "" {
 		// An approval service from before gates: it made a request that waits for this job,
 		// and nothing would ever start the job that applies. Said now, and the request taken back.
-		withdraw(rec)
-		return requestRecord{}, exitCode{1, "the approval service made no request for the gate, so no job is held for it. The request was withdrawn. Is the service older than this upds?"}
+		return requestRecord{}, exitCode{1, "the approval service made no request for the gate, so no job is held for it. " + withdraw(rec, "The request") + ". Is the service older than this upds?"}
 	}
 	if !*f.gate {
 		// With --gate the request is not kept here. It belongs to the job that applies, which
@@ -419,8 +420,9 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 		// The saved plan goes to the approval service, which keeps it sealed and hands it to
 		// the job that applies and to nobody else. It is not left as an artifact of the run.
 		if err := keepPlan(ctx, rec, *planFile); err != nil {
-			withdraw(rec)
-			return requestRecord{}, fmt.Errorf("the approval service did not take the saved plan, so the request was withdrawn: %w", err)
+			// Said as it went: a request that could not be withdrawn still stands, and can
+			// still be approved.
+			return requestRecord{}, fmt.Errorf("the approval service did not take the saved plan, and %s: %w", withdraw(rec, "the request"), err)
 		}
 		fmt.Fprintf(stdout, "upds: the approval service keeps the plan %.12s, sealed, for the job that applies\n", f.approvedSum)
 	}
@@ -462,22 +464,28 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 	case !errors.Is(err, os.ErrNotExist):
 		return rec, err
 	}
-	// The job's earlier request, if it made one: the reads of a plan, say. It is ended before
-	// its record gives way to the record of the request that is taken over. Written over, its
-	// grant would stay behind with nobody left who could end it.
+	// What the job holds already, by its record.
+	//
+	// A request it took over for this target: the step is run again, or upds run follows upds
+	// request. The claim is sent once more with the same poll token, and the service answers
+	// as it did the first time. The request is not ended and taken anew: ended, it is gone.
+	//
+	// Any other request, such as one for the reads of a plan: its record is not written over,
+	// because its grant would stay behind with nobody left who could end it. And it is not
+	// ended here either: a claim that is refused has changed nothing.
+	var earlier requestRecord
 	if raw, err := os.ReadFile(f.record()); err == nil {
-		var earlier requestRecord
-		if json.Unmarshal(raw, &earlier) == nil && earlier.ID != "" {
-			if earlier.Broker != base {
-				return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds a request of another approval service (%s). End it with upds done, or keep this one elsewhere with -o", f.record(), earlier.Broker)}
-			}
-			status, err := endRequest(earlier)
-			if err != nil {
-				return rec, fmt.Errorf("this job's earlier request %s could not be ended, so its record is not replaced: %w", earlier.ID, err)
-			}
-			fmt.Fprintf(stdout, "upds: this job's earlier request %s is %s\n", earlier.ID, status)
-			forgetRecord(f.record(), earlier)
+		if json.Unmarshal(raw, &earlier) != nil || earlier.ID == "" {
+			earlier = requestRecord{}
 		}
+	}
+	again := earlier.ID != "" && earlier.Broker == base && earlier.Claimed == *f.target && earlier.PollToken != ""
+	switch {
+	case earlier.ID == "" || again:
+	case earlier.Broker != base:
+		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds a request of another approval service (%s). End it with upds done, or keep this one elsewhere with -o", f.record(), earlier.Broker)}
+	default:
+		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds request %s, which this job made before. End it with upds done, or keep the one that is taken over elsewhere with -o", f.record(), earlier.ID)}
 	}
 	aud := *f.audience
 	if aud == "" {
@@ -490,9 +498,11 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 	// The job makes its own poll token up and sends its digest. So if the service takes the
 	// claim and its answer is lost on the way, asking again with the same digest gets the same
 	// answer: the request is this job's, and this job knows its token.
-	poll, err := newPollToken()
-	if err != nil {
-		return rec, err
+	poll := earlier.PollToken
+	if !again {
+		if poll, err = newPollToken(); err != nil {
+			return rec, err
+		}
 	}
 	digest := sha256.Sum256([]byte(poll))
 	body["poll_hash"] = hex.EncodeToString(digest[:])
@@ -502,12 +512,21 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 	if err := claim(context.WithoutCancel(ctx), base+"/api/v1/gate/claim", token, body, &taken); err != nil {
 		return rec, err
 	}
-	rec = requestRecord{Broker: base, ID: str(taken["id"]), PollToken: poll}
+	rec = requestRecord{Broker: base, ID: str(taken["id"]), PollToken: poll, Claimed: *f.target}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
 	}
 	if err := writeRequestRecord(f.record(), rec); err != nil {
 		return rec, err
+	}
+	if again && earlier.ID != rec.ID {
+		// The record was of a request another run took over, left behind by a job that never
+		// ended it. Its token is here and its job is gone, so it is ended now.
+		if status, err := endRequest(earlier); err != nil {
+			fmt.Fprintf(os.Stderr, "upds: request %s, which an earlier run left in %s, could not be ended: %v. Its grant runs out by itself\n", earlier.ID, f.record(), err)
+		} else {
+			fmt.Fprintf(stdout, "upds: request %s, which an earlier run left in %s, is %s\n", earlier.ID, f.record(), status)
+		}
 	}
 	perms, _ := taken["permissions"].([]any)
 	fmt.Fprintf(stdout, "upds: took over request %s of this run: %d %s permissions on target %s, granted to %s\n",
@@ -606,8 +625,7 @@ func (f *requestFlags) await(ctx context.Context, rec requestRecord, stdout io.W
 	wait, waitIAM := f.wait, f.waitIAM
 	doc, err := poll(ctx, rec, *wait, stdout)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		withdraw(rec)
-		return exitCode{exitDenied, "stopped waiting; the request was withdrawn"}
+		return exitCode{exitDenied, "stopped waiting; " + withdraw(rec, "the request")}
 	}
 	if err != nil {
 		return err
@@ -699,13 +717,17 @@ func waitInEffect(ctx context.Context, project string, perms []string, timeout t
 	return nil
 }
 
-func withdraw(rec requestRecord) {
+// withdraw takes a request back, and says what became of that in words that go into the message
+// of whoever called: "<what> was withdrawn", or that it could not be, and why. A request that
+// could not be withdrawn still stands.
+func withdraw(rec requestRecord, what string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var doc map[string]any
 	if err := call(ctx, http.MethodPost, rec.Broker+"/api/v1/requests/"+rec.ID+"/done", rec.PollToken, nil, &doc); err != nil {
-		fmt.Fprintln(os.Stderr, "upds: could not withdraw the request:", err)
+		return fmt.Sprintf("%s could not be withdrawn (%v)", what, err)
 	}
+	return what + " was withdrawn"
 }
 
 func cmdDone(args []string, stdout io.Writer) error {

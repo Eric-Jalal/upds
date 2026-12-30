@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -393,7 +394,7 @@ func TestGateWithAServiceThatKnowsNoGates(t *testing.T) {
 	var out bytes.Buffer
 	err := cmdRequest([]string{"../../internal/derive/testdata/kubernetes-plan.json", "--plan-file", planFile, "--gate", "--broker", b.srv.URL, "--target", "prod",
 		"--token-file", token, "-o", filepath.Join(dir, "request.json")}, &out)
-	if err == nil || !strings.Contains(err.Error(), "made no request for the gate") || !strings.Contains(err.Error(), "withdrawn") {
+	if err == nil || !strings.Contains(err.Error(), "made no request for the gate") || !strings.Contains(err.Error(), "The request was withdrawn. ") {
 		t.Fatalf("upds request --gate with a service that knows no gates: %v\n%s", err, out.String())
 	}
 	if b.done != 1 {
@@ -414,11 +415,23 @@ func TestGateThePlanOnItsWay(t *testing.T) {
 	g := newGateLoop(t)
 	g.svc.Store = &refusingPlans{Store: g.svc.Store}
 	out, err := g.asks("prod")
-	if err == nil || !strings.Contains(err.Error(), "did not take the saved plan") || !strings.Contains(err.Error(), "withdrawn") {
+	if err == nil || !strings.Contains(err.Error(), "did not take the saved plan, and the request was withdrawn") {
 		t.Fatalf("upds request --gate when the plan cannot be kept: %v\n%s", err, out)
 	}
 	if r := g.theRequest(); r.Status != broker.StatusWithdrawn {
 		t.Fatalf("the request whose plan could not be kept is %s", r.Status)
+	}
+
+	// The request cannot be taken back either. The step says so: the request still stands,
+	// and somebody could still approve it.
+	g = newGateLoop(t)
+	g.svc.Store = &refusingPlans{Store: g.svc.Store, thenRequests: true}
+	out, err = g.asks("prod")
+	if err == nil || !strings.Contains(err.Error(), "did not take the saved plan, and the request could not be withdrawn (") || strings.Contains(err.Error(), "was withdrawn") {
+		t.Fatalf("upds request --gate when the plan cannot be kept and the request not withdrawn: %v\n%s", err, out)
+	}
+	if r := g.theRequest(); r.Status != broker.StatusPending {
+		t.Fatalf("the request that could not be withdrawn is %s", r.Status)
 	}
 
 	// The job that applies holds no plan and the service keeps none: nothing is handed over.
@@ -444,11 +457,20 @@ func TestGateThePlanOnItsWay(t *testing.T) {
 	}
 }
 
-// refusingPlans is a store that keeps no plan.
-type refusingPlans struct{ broker.Store }
+// refusingPlans is a store that keeps no plan. With thenRequests it writes no request either,
+// once it has refused a plan.
+type refusingPlans struct {
+	broker.Store
+	thenRequests bool
+	refused      atomic.Bool
+}
 
 func (s *refusingPlans) Put(ctx context.Context, key string, value []byte, ifVersion string) (string, error) {
 	if strings.HasPrefix(key, "plans/") {
+		s.refused.Store(true)
+		return "", errors.New("the store is full")
+	}
+	if s.thenRequests && s.refused.Load() && strings.HasPrefix(key, "requests/") {
 		return "", errors.New("the store is full")
 	}
 	return s.Store.Put(ctx, key, value, ifVersion)
@@ -747,10 +769,15 @@ func TestGateJobOfALaterAttemptTakesTheRequest(t *testing.T) {
 	}
 }
 
-// A job may have made a request of its own before it takes its run's request over: the reads of
-// a plan, say. Its record gives way to the record of the request that is taken. The earlier
-// request is ended first: written over, its grant would stay with nobody left to end it.
-func TestGateClaimEndsTheJobsEarlierRequest(t *testing.T) {
+// What a claim does with the record the job already has.
+//
+// A request the job made itself, such as for the reads of a plan, is not written over: its grant
+// would stay with nobody left to end it. And it is not ended by the claim: a claim that is
+// refused has changed nothing. The job ends it with upds done.
+//
+// A request the job took over before is taken again, not ended: a step that is run again, or
+// upds run after upds request, holds the same request with the same poll token.
+func TestGateClaimAndTheRecordTheJobHolds(t *testing.T) {
 	g := newGateLoop(t)
 	if out, err := g.asks("prod"); err != nil {
 		t.Fatalf("upds request --gate: %v\n%s", err, out)
@@ -772,30 +799,73 @@ func TestGateClaimEndsTheJobsEarlierRequest(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("the reads of a plan: %v\n%s", err, out.String())
 	}
-	var reads requestRecord
-	raw, _ := os.ReadFile(record)
-	json.Unmarshal(raw, &reads)
-	if reads.ID == "" || reads.ID == gated.ID || g.granter.granted != 2 {
+	read := func() (rec requestRecord, raw []byte) {
+		t.Helper()
+		raw, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			t.Fatal(err)
+		}
+		return rec, raw
+	}
+	reads, readsRaw := read()
+	if reads.ID == "" || reads.ID == gated.ID || reads.Claimed != "" || g.granter.granted != 2 {
 		t.Fatalf("the record of the reads: %+v, %d grants", reads, g.granter.granted)
 	}
+	claim := func() error {
+		out.Reset()
+		return cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", record}, &out)
+	}
 
-	// It takes its run's request over, under the same record.
+	// A claim does not write over the record of the reads, and ends nothing.
+	err := claim()
+	var ec exitCode
+	if !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(err.Error(), "holds request "+reads.ID) || !strings.Contains(err.Error(), "upds done") {
+		t.Fatalf("a claim over the record of the job's own request: %v", err)
+	}
+	if _, raw := read(); !bytes.Equal(raw, readsRaw) || g.granter.revoked != 0 {
+		t.Fatalf("the refused claim changed something: %d grants taken away, record\n%s", g.granter.revoked, raw)
+	}
+	if cur, _ := g.svc.Get(context.Background(), gated.ID); !cur.Gate.Claimed.IsZero() {
+		t.Fatal("the refused claim took the request of the run")
+	}
+	// The job ends its reads, and then takes the request of the run over.
 	out.Reset()
-	if err := cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", record}, &out); err != nil {
+	if err := cmdDone([]string{"--record", record}, &out); err != nil || g.granter.revoked != 1 {
+		t.Fatalf("upds done for the reads: %v, %d revoked\n%s", err, g.granter.revoked, out.String())
+	}
+	if err := claim(); err != nil {
 		t.Fatalf("upds request --claim: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "this job's earlier request "+reads.ID+" is revoked") || g.granter.revoked != 1 {
-		t.Fatalf("the earlier request was not ended (%d revoked):\n%s", g.granter.revoked, out.String())
+	taken, _ := read()
+	if taken.ID != gated.ID || taken.Claimed != "prod" || taken.PollToken == "" {
+		t.Fatalf("the record after the claim: %+v", taken)
 	}
-	var taken requestRecord
-	raw, _ = os.ReadFile(record)
-	json.Unmarshal(raw, &taken)
-	if taken.ID != gated.ID {
-		t.Fatalf("the record after the claim names %q", taken.ID)
+
+	// The step is run again: the same request, the same token, and nothing was ended.
+	if err := claim(); err != nil {
+		t.Fatalf("the claim a second time: %v\n%s", err, out.String())
 	}
+	again, _ := read()
+	if again != taken || g.granter.revoked != 1 {
+		t.Fatalf("the claim a second time: record %+v, was %+v, %d grants taken away", again, taken, g.granter.revoked)
+	}
+	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusGranted {
+		t.Fatalf("after the claim a second time the request is %s", cur.Status)
+	}
+	// And upds run after upds request runs its command under that same request, and ends it.
+	marker := g.command()
 	out.Reset()
-	if err := cmdDone([]string{"--record", record}, &out); err != nil || g.granter.revoked != 2 {
-		t.Fatalf("upds done: %v, %d revoked\n%s", err, g.granter.revoked, out.String())
+	if err := cmdRun([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", record, "--", os.Args[0]}, &out); err != nil {
+		t.Fatalf("upds run --claim after upds request --claim: %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(marker); err != nil || g.granter.revoked != 2 {
+		t.Fatalf("the command ran: %v, %d grants taken away\n%s", err == nil, g.granter.revoked, out.String())
+	}
+	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusRevoked {
+		t.Fatalf("after upds run the request is %s", cur.Status)
 	}
 
 	// A record of another approval service is not written over, and not ended from here.
@@ -803,13 +873,65 @@ func TestGateClaimEndsTheJobsEarlierRequest(t *testing.T) {
 	if err := os.WriteFile(record, []byte(other), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "-o", record}, &out)
-	var ec exitCode
+	err = claim()
 	if !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(err.Error(), "another approval service") {
 		t.Fatalf("a claim over the record of another approval service: %v", err)
 	}
 	if raw, _ := os.ReadFile(record); string(raw) != other {
 		t.Fatalf("the record of another approval service was changed:\n%s", raw)
+	}
+}
+
+// A record of a request that an earlier run took over may lie where this job keeps its own: a
+// machine that runs jobs one after another, and a job that never ended its request. The claim
+// takes this run's request, and ends the one that was left: its token is here and its job gone.
+func TestGateClaimEndsWhatAnEarlierRunLeft(t *testing.T) {
+	g := newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	g.decide("approve", make(chan error))
+	gated := g.theGatedRequest()
+	g.job.Store(&jobThatApplies)
+	work := t.TempDir()
+	record, planFile := filepath.Join(work, "request.json"), filepath.Join(work, "tf.plan")
+	var out bytes.Buffer
+	// What was left: a granted request of this approval service, marked as taken over for
+	// the target. A request for a plan's reads stands in for it here.
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRequest([]string{"--phase", "plan", "--types-from", "../../examples/gcp-app", "--broker", g.ts.URL, "--target", "prod",
+			"--wait", "1m", "--wait-iam", "0", "-o", record}, &out)
+	}()
+	g.decide("approve", done)
+	if err := <-done; err != nil {
+		t.Fatalf("the request that stands in for the one left: %v\n%s", err, out.String())
+	}
+	var left requestRecord
+	raw, _ := os.ReadFile(record)
+	json.Unmarshal(raw, &left)
+	left.Claimed = "prod"
+	if err := writeRequestRecord(record, left); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", record}, &out); err != nil {
+		t.Fatalf("upds request --claim: %v\n%s", err, out.String())
+	}
+	var taken requestRecord
+	raw, _ = os.ReadFile(record)
+	json.Unmarshal(raw, &taken)
+	if taken.ID != gated.ID || taken.Claimed != "prod" {
+		t.Fatalf("the record after the claim: %+v", taken)
+	}
+	if !strings.Contains(out.String(), "request "+left.ID+", which an earlier run left") || g.granter.revoked != 1 {
+		t.Fatalf("the request that was left was not ended (%d grants taken away):\n%s", g.granter.revoked, out.String())
+	}
+	if cur, _ := g.svc.Get(context.Background(), left.ID); cur.Status != broker.StatusRevoked {
+		t.Fatalf("the request that was left is %s", cur.Status)
+	}
+	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusGranted {
+		t.Fatalf("the request that was taken over is %s", cur.Status)
 	}
 }
 

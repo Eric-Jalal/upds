@@ -73,9 +73,11 @@ type Service struct {
 	gateOnce  sync.Once
 	gateSlots [32]chan struct{}
 
-	// When the sweep began last, for SweepIfDue.
-	sweepMu sync.Mutex
-	swept   time.Time
+	// One sweep at a time: sweeping is the turn, held for the length of a sweep. swept is when
+	// the last sweep began, read and written by whoever holds the turn.
+	sweepOnce sync.Once
+	sweeping  chan struct{}
+	swept     time.Time
 }
 
 // knownPermissions returns every permission the registry's declarations name for a platform.
@@ -331,10 +333,10 @@ func (s *Service) create(ctx context.Context, token string, in CreateInput) (*Re
 	if r.Gate != nil {
 		// Now that the request is stored it becomes the request of its run. If it cannot, it
 		// is taken back, so that nobody is asked to approve a request no job can take over.
+		// Taken back, and no more: the grant of the job's earlier request, which this one
+		// would have replaced once it was granted, stays as it is.
 		if err := s.gateJoin(ctx, t, r); err != nil {
-			if _, lerr := s.leave(context.WithoutCancel(ctx), r.ID, StatusWithdrawn, "withdrawn: it could not be made the request of its run", "it could not be made the request of its run"); lerr != nil {
-				s.Log.Error("a request that could not go through its gate could not be taken back", "event", "gate.left", "request", r.ID, "error", lerr.Error())
-			}
+			s.takeBack(context.WithoutCancel(ctx), r.ID, "withdrawn: it could not be made the request of its run")
 			return nil, "", err
 		}
 	}
@@ -1039,6 +1041,20 @@ func (s *Service) Done(ctx context.Context, id, poll string) (*Request, error) {
 	return r, err
 }
 
+// takeBack withdraws a request that was stored a moment ago and could not be made whole. It
+// touches nothing else: not the grant of the job's earlier request, which a request that ends
+// in any other way takes with it.
+func (s *Service) takeBack(ctx context.Context, id, what string) {
+	if _, err := update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+		if x.Status == StatusPending {
+			x.end(s.now(), StatusWithdrawn, what)
+		}
+		return nil
+	}); err != nil {
+		s.Log.Error("a request that could not be made whole could not be taken back", "event", "request.left", "request", id, "error", err.Error())
+	}
+}
+
 // leave ends a request its run has no use for any more. An undecided request gets the given
 // status, with what as its last line. A grant that is being made is taken away as soon as it
 // exists, and a grant that exists is taken away now, for the reason why. The grants of the job's
@@ -1100,9 +1116,35 @@ func (s *Service) revokeRequest(ctx context.Context, id, why string) error {
 // Sweep expires undecided requests past their deadline and cleans up expired grants. The IAM
 // condition already makes an expired grant useless; the sweep removes its traces.
 func (s *Service) Sweep(ctx context.Context) error {
-	s.sweepMu.Lock()
+	release, err := s.sweepTurn(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.sweepNow(ctx)
+}
+
+// sweepLimit is the longest one sweep takes. A sweep holds the turn, and a call that never
+// came back would hold it for good: what a sweep did not get to is done by the next.
+const sweepLimit = 10 * time.Minute
+
+// sweepTurn waits for the sweep that is under way, if one is, and takes the next turn. It
+// gives up when the caller's time is over.
+func (s *Service) sweepTurn(ctx context.Context) (release func(), err error) {
+	s.sweepOnce.Do(func() { s.sweeping = make(chan struct{}, 1) })
+	select {
+	case s.sweeping <- struct{}{}:
+		return func() { <-s.sweeping }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// sweepNow is a sweep, by whoever holds the turn.
+func (s *Service) sweepNow(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, sweepLimit)
+	defer cancel()
 	s.swept = s.now()
-	s.sweepMu.Unlock()
 	keys, err := s.Store.List(ctx, "open/")
 	if err != nil {
 		return err
@@ -1177,19 +1219,21 @@ func (s *Service) Sweep(ctx context.Context) error {
 // SweepIfDue sweeps if the last sweep began at least so long ago, and says whether it did. It is
 // for a host that gives the service no time of its own between requests, where something
 // outside has to call the sweep: whoever calls it more often than that gets nothing done twice.
+//
+// It waits for a sweep that is under way. Of many callers at one moment one sweeps, and the
+// others return when it is done. And where the service began a sweep by its own clock the
+// moment this call woke it, the call does not return before that sweep is over: on such a host
+// the sweep would stop half-way when the call was answered.
 func (s *Service) SweepIfDue(ctx context.Context, every time.Duration) (bool, error) {
-	// Decided and written down in one step: of many callers at one moment, one sweeps.
-	s.sweepMu.Lock()
-	now := s.now()
-	due := s.swept.IsZero() || now.Sub(s.swept) >= every
-	if due {
-		s.swept = now
+	release, err := s.sweepTurn(ctx)
+	if err != nil {
+		return false, nil // the caller's time is over, and the sweep under way goes on
 	}
-	s.sweepMu.Unlock()
-	if !due {
+	defer release()
+	if !s.swept.IsZero() && s.now().Sub(s.swept) < every {
 		return false, nil
 	}
-	return true, s.Sweep(ctx)
+	return true, s.sweepNow(ctx)
 }
 
 // announce is the notification text for a new request.

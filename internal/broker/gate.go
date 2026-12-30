@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -152,8 +153,24 @@ type runLink struct {
 	Attempt string `json:"attempt"`
 }
 
-func gateKey(target string, run int64) string     { return fmt.Sprintf("gate/%s/%d.json", target, run) }
-func gateOpenKey(target string, run int64) string { return fmt.Sprintf("gate-open/%s/%d", target, run) }
+// gateID names a gate among those kept under its target: the workflow run. Questions about
+// environments that are no target's gate are all kept under one name, so theirs carries the
+// environment too: a run may wait at several such environments at once.
+func gateID(target string, run int64, environment string) string {
+	if target != noTarget {
+		return strconv.FormatInt(run, 10)
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(environment)))
+	return fmt.Sprintf("%d.%x", run, sum[:6])
+}
+
+// gateIDPattern is what gateID writes.
+var gateIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,17}(\.[0-9a-f]{12})?$`)
+
+func (g *Gate) id() string { return gateID(g.Target, g.Run, g.Environment) }
+
+func gateKey(target, id string) string     { return "gate/" + target + "/" + id + ".json" }
+func gateOpenKey(target, id string) string { return "gate-open/" + target + "/" + id }
 func gateRunKey(target string, run int64) string {
 	return fmt.Sprintf("gate-run/%s/%d.json", target, run)
 }
@@ -376,9 +393,9 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 	// tried more than once: the service's own store may be away for a moment.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	var target string
+	var target, id string
 	for try := 0; ; try++ {
-		if target, err = s.writeAsking(wctx, ev, run, attempt); err == nil || try+1 >= eventTries {
+		if target, id, err = s.writeAsking(wctx, ev, run, attempt); err == nil || try+1 >= eventTries {
 			break
 		}
 		s.Log.Warn("an event could not be written down, trying again", "event", "gate.unwritten", "repository", ev.Repository, "run", run, "error", err.Error())
@@ -389,7 +406,7 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 			"environment", eventText(ev.Environment, 255), "run", run, "delivery", eventText(ev.Delivery, 64), "error", err.Error())
 		return "", err
 	}
-	answer, err := s.settleGate(ctx, target, run)
+	answer, err := s.settleGate(ctx, target, id)
 	if err != nil {
 		// The question is written down, and the sweep tries the answer again: GitHub's event
 		// has arrived, whatever became of the answer.
@@ -400,11 +417,12 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 }
 
 // writeAsking writes GitHub's question down, and marks it for the sweep. It returns the target
-// the question is kept under: the target whose gate the environment is, or noTarget.
-func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, attempt int) (string, error) {
+// the question is kept under, which is the target whose gate the environment is, or noTarget,
+// and the gate's name there.
+func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, attempt int) (string, string, error) {
 	p, err := s.Policy(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	target := noTarget
 	if t := gateTarget(p, ev.Repository, ev.Environment); t != nil {
@@ -421,9 +439,10 @@ func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, atte
 		Deployment: ev.Deployment, Delivery: eventText(ev.Delivery, 64),
 		SHA: eventText(ev.SHA, 64), Ref: eventText(ev.Ref, 255), Event: eventText(ev.Event, 64),
 	}
-	key := gateKey(target, run)
+	id := asked.id()
+	key := gateKey(target, id)
 	again := false
-	_, err = update(ctx, s.Store, key, func(g *Gate) error {
+	write := func(g *Gate) error {
 		// The same asking, delivered again: what is written stays, and so does its answer.
 		// It is the same when GitHub's own marks are the same and the attempt is: nothing
 		// here says that GitHub gives a job that is run again a deployment of its own.
@@ -442,30 +461,59 @@ func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, atte
 			g.Attempt = asked.Attempt
 		}
 		return nil
-	})
-	if errors.Is(err, ErrNotFound) {
-		_, err = putJSON(ctx, s.Store, key, asked, "")
-		if errors.Is(err, ErrConflict) {
-			err = nil // the same event, taken twice at one moment: one of the two wrote it
+	}
+	for try := 0; try < 8; try++ {
+		if _, err = update(ctx, s.Store, key, write); !errors.Is(err, ErrNotFound) {
+			break
+		}
+		// The gate's first question. If another event of the same gate writes it at this very
+		// moment, that one is no stand-in for this one: the gate is looked at again, as one
+		// that is there, and this question is held against what the other wrote.
+		if _, err = putJSON(ctx, s.Store, key, asked, ""); !errors.Is(err, ErrConflict) {
+			break
 		}
 	}
 	if err == nil {
 		// Marked as open for the sweep, also when the event comes again: the mark may be
 		// missing if the service stopped between the two writes the first time. The mark of a
 		// gate that has its answer is taken away again where the gate is settled.
-		_, err = s.Store.Put(ctx, gateOpenKey(target, run), []byte("{}"), "")
+		_, err = s.Store.Put(ctx, gateOpenKey(target, id), []byte("{}"), "")
 		if errors.Is(err, ErrConflict) {
 			err = nil // open already
 		}
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !again {
 		s.Log.Info("GitHub holds a job and asks", "event", "gate.asked", "target", target, "repository", ev.Repository, "environment", asked.Environment,
 			"run", run, "attempt", attempt, "deployment", ev.Deployment, "delivery", asked.Delivery)
 	}
-	return target, nil
+	return target, id, nil
+}
+
+// closeGate takes away the mark that keeps a gate open for the sweep, when the gate has its
+// answer for an asking (or when a mark has no gate: then with no asking). GitHub may ask anew
+// at that very moment, and the mark of the new asking is the same mark. So the gate is read once
+// more after the mark is gone, and the mark is put back if the gate is of another asking by
+// then, or has no answer. A question is written down before its mark, so one of the two, the
+// writer or this, sees what the other did.
+func (s *Service) closeGate(ctx context.Context, target, id, asking string) {
+	ctx = context.WithoutCancel(ctx)
+	mark := gateOpenKey(target, id)
+	if err := s.Store.Delete(ctx, mark); err != nil {
+		return // the mark stays: a later sweep comes by again
+	}
+	var g Gate
+	_, err := getJSON(ctx, s.Store, gateKey(target, id), &g)
+	if errors.Is(err, ErrNotFound) || (err == nil && g.Asking == asking && g.Answer != "") {
+		return
+	}
+	// Another asking, no answer, or a gate that could not be read: marked again, and the
+	// sweep looks at it.
+	if _, err := s.Store.Put(ctx, mark, []byte("{}"), ""); err != nil && !errors.Is(err, ErrConflict) {
+		s.Log.Error("a gate could not be marked for the sweep again", "event", "gate.unmarked", "target", target, "gate", id, "error", err.Error())
+	}
 }
 
 // settleRequest answers the gate a request goes through, if GitHub has asked, and deletes the
@@ -480,8 +528,15 @@ func (s *Service) settleRequest(ctx context.Context, r *Request) {
 	// The caller's page or run may be gone by now. The answer is given all the same.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateInline)
 	defer cancel()
-	if _, err := s.settleGate(ctx, r.Target, r.Gate.Run); err != nil {
-		s.Log.Error("a gate could not be answered now; the sweep tries again", "event", "gate.failed", "request", r.ID, "target", r.Target, "run", r.Gate.Run, "error", err.Error())
+	if _, err := s.settleGate(ctx, r.Target, strconv.FormatInt(r.Gate.Run, 10)); err != nil {
+		// GitHub not taking an answer, and no time left to give one, are written down or
+		// made up for by the sweep: expected states. Anything else is the service's own.
+		level := slog.LevelError
+		var waiting *notTold
+		if errors.As(err, &waiting) || errors.Is(err, context.DeadlineExceeded) {
+			level = slog.LevelWarn
+		}
+		s.Log.Log(ctx, level, "a gate could not be answered now; the sweep tries again", "event", "gate.failed", "request", r.ID, "target", r.Target, "run", r.Gate.Run, "error", err.Error())
 	}
 }
 
@@ -490,24 +545,24 @@ func (s *Service) settleRequest(ctx context.Context, r *Request) {
 // slot, and a caller waits for one no longer than its own time allows. Nothing rests on the
 // slots for being right: what is written is written on the condition that it is still the
 // same asking, and several instances of the service have no slot in common at all.
-func (s *Service) gateSlot(target string, run int64) chan struct{} {
+func (s *Service) gateSlot(target, id string) chan struct{} {
 	s.gateOnce.Do(func() {
 		for i := range s.gateSlots {
 			s.gateSlots[i] = make(chan struct{}, 1)
 		}
 	})
 	h := fnv.New32a()
-	fmt.Fprintf(h, "%s/%d", target, run)
+	fmt.Fprintf(h, "%s/%s", target, id)
 	return s.gateSlots[h.Sum32()%uint32(len(s.gateSlots))]
 }
 
 // settleGate answers GitHub's question about a run, if it has asked and has no answer yet, and
 // if the request of the run is decided.
-func (s *Service) settleGate(ctx context.Context, target string, run int64) (string, error) {
+func (s *Service) settleGate(ctx context.Context, target, id string) (string, error) {
 	if s.Deployments == nil {
 		return "", nil
 	}
-	slot := s.gateSlot(target, run)
+	slot := s.gateSlot(target, id)
 	select {
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
@@ -515,13 +570,13 @@ func (s *Service) settleGate(ctx context.Context, target string, run int64) (str
 		return "", fmt.Errorf("another gate is being answered: %w", ctx.Err())
 	}
 	var g Gate
-	if _, err := getJSON(ctx, s.Store, gateKey(target, run), &g); errors.Is(err, ErrNotFound) {
+	if _, err := getJSON(ctx, s.Store, gateKey(target, id), &g); errors.Is(err, ErrNotFound) {
 		return "", nil // GitHub has not asked about this run
 	} else if err != nil {
 		return "", err
 	}
 	if g.Answer != "" {
-		_ = s.Store.Delete(context.WithoutCancel(ctx), gateOpenKey(target, run))
+		s.closeGate(ctx, target, id, g.Asking)
 		return g.Answer, nil
 	}
 	p, err := s.Policy(ctx)
@@ -666,7 +721,7 @@ func (s *Service) noteGate(ctx context.Context, g *Gate, v gateVerdict) {
 	}
 	err := s.Deployments.ReviewDeployment(ctx, g.Repository, g.Run, g.Environment, "", v.comment)
 	wctx := context.WithoutCancel(ctx)
-	if _, uerr := update(wctx, s.Store, gateKey(g.Target, g.Run), func(x *Gate) error {
+	if _, uerr := update(wctx, s.Store, gateKey(g.Target, g.id()), func(x *Gate) error {
 		switch {
 		case x.Asking != g.Asking:
 			// GitHub has asked anew in the meantime: this report was not for that asking.
@@ -732,7 +787,7 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 		patience = gateRejectionPatience
 	}
 	dropped, told := false, ""
-	if _, uerr := update(wctx, s.Store, gateKey(g.Target, g.Run), func(x *Gate) error {
+	if _, uerr := update(wctx, s.Store, gateKey(g.Target, g.id()), func(x *Gate) error {
 		dropped, told = false, ""
 		if x.Asking != g.Asking {
 			return nil // GitHub has asked anew in the meantime: this try is not that asking's
@@ -760,7 +815,7 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 		return told, nil
 	}
 	if dropped {
-		_ = s.Store.Delete(wctx, gateOpenKey(g.Target, g.Run))
+		s.closeGate(wctx, g.Target, g.id(), g.Asking)
 		level := slog.LevelError
 		if v.state == GateRejected {
 			level = slog.LevelWarn
@@ -799,7 +854,7 @@ func (s *Service) writeAnswer(ctx context.Context, g *Gate, v gateVerdict) (stri
 		}
 	}
 	same := false
-	if _, err := update(ctx, s.Store, gateKey(g.Target, g.Run), func(x *Gate) error {
+	if _, err := update(ctx, s.Store, gateKey(g.Target, g.id()), func(x *Gate) error {
 		if same = x.Asking == g.Asking; same {
 			x.Answer, x.Why, x.Answered, x.Request, x.Error = v.state, v.comment, now, id, ""
 		}
@@ -810,7 +865,7 @@ func (s *Service) writeAnswer(ctx context.Context, g *Gate, v gateVerdict) (stri
 	if !same {
 		return GateWaiting, nil // GitHub has asked anew: that asking is looked at by itself
 	}
-	_ = s.Store.Delete(ctx, gateOpenKey(g.Target, g.Run))
+	s.closeGate(ctx, g.Target, g.id(), g.Asking)
 	s.Log.Info("a gate has its answer", "event", "gate."+v.state, "target", g.Target, "repository", g.Repository, "environment", g.Environment,
 		"run", g.Run, "request", id, "why", v.comment, "told_before", v.told)
 	return v.state, nil
@@ -829,26 +884,25 @@ func (s *Service) sweepGates(ctx context.Context) error {
 	var errs []error
 	for _, key := range keys {
 		target, id, ok := strings.Cut(strings.TrimPrefix(key, "gate-open/"), "/")
-		run, perr := strconv.ParseInt(id, 10, 64)
-		if !ok || perr != nil {
+		if !ok || !gateIDPattern.MatchString(id) {
 			_ = s.Store.Delete(ctx, key) // no mark of a gate: nothing would ever take it away
 			continue
 		}
 		// Each gate gets its own time: GitHub being slow for one does not hold up the rest
 		// for long.
 		one, cancel := context.WithTimeout(ctx, 15*time.Second)
-		answer, err := s.settleGate(one, target, run)
+		answer, err := s.settleGate(one, target, id)
 		cancel()
 		var waiting *notTold
 		switch {
 		case errors.As(err, &waiting):
 			// GitHub did not take an answer. That is written down in the gate and tried
 			// again next time: an expected state, and no failure of the sweep.
-			s.Log.Warn("GitHub did not take a gate's answer; the sweep tries again", "event", "gate.retry", "target", target, "run", run, "error", err.Error())
+			s.Log.Warn("GitHub did not take a gate's answer; the sweep tries again", "event", "gate.retry", "target", target, "gate", id, "error", err.Error())
 		case err != nil:
-			errs = append(errs, fmt.Errorf("gate %s of run %d: %w", target, run, err))
+			errs = append(errs, fmt.Errorf("gate %s of %s: %w", id, target, err))
 		case answer == "":
-			_ = s.Store.Delete(ctx, key) // a mark whose gate is not there
+			s.closeGate(ctx, target, id, "") // a mark whose gate is not there
 		}
 	}
 	return errors.Join(errs...)
@@ -912,11 +966,9 @@ func (s *Service) KeepPlan(ctx context.Context, keys *Keys, id, poll string, pla
 		return nil
 	})
 	if err != nil {
-		// The plan is in the store and the request does not say so: nothing would ever
-		// delete it. It is taken out again, and the job that sent it is told that it failed.
-		if derr := s.Store.Delete(context.WithoutCancel(ctx), gatePlanKey(r.Target, r.ID)); derr != nil {
-			s.Log.Warn("a kept plan could not be deleted", "event", "gate.plan_left", "request", r.ID, "error", derr.Error())
-		}
+		// The plan may be in the store while the request does not say so, or says so from
+		// an earlier call. It is left where it is: nobody is handed a plan the request does
+		// not own up to, and the request's end takes its plan with it whatever it says.
 		return nil, err
 	}
 	if ended {
