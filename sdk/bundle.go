@@ -227,16 +227,30 @@ func InstalledAs(path string) string {
 // packageOf returns host/namespace/name where parts begin with host, namespace, name, version
 // and platform, as a plugin directory has them.
 func packageOf(parts []string) string {
-	host, namespace, name, version, platform := parts[0], parts[1], parts[2], parts[3], parts[4]
-	switch {
-	case !strings.Contains(host, ".") || namespace == "" || name == "":
-		return ""
-	case version == "" || version[0] < '0' || version[0] > '9':
-		return ""
-	case strings.Count(platform, "_") != 1:
+	if !PlaceInPackage(parts[:5]) {
 		return ""
 	}
-	return host + "/" + namespace + "/" + name
+	return parts[0] + "/" + parts[1] + "/" + parts[2]
+}
+
+// PlaceInPackage reports whether names, the directories from a plugin directory down, are the
+// place of a provider's package as far as they go: a host, a namespace, a name, a version and a
+// platform, at most these five. The host has a dot in it, the version begins with a digit, and
+// the platform is an operating system and an architecture with one underscore between them.
+func PlaceInPackage(names []string) bool {
+	for i, name := range names {
+		switch {
+		case name == "":
+			return false
+		case i == 0 && !strings.Contains(name, "."):
+			return false
+		case i == 3 && (name[0] < '0' || name[0] > '9'):
+			return false
+		case i == 4 && strings.Count(name, "_") != 1:
+			return false
+		}
+	}
+	return len(names) <= 5
 }
 
 // SpeaksFor holds the provider a bundle names against the provider it is known to belong to: the

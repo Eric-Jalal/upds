@@ -6,9 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -117,9 +117,9 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 	return out, nil
 }
 
-// providerEntries is how many entries the walk reads behind links before it gives up. A cache
-// or a mirror of many providers in many versions has thousands. A link that leads to the root
-// of a disk has more.
+// providerEntries is how many entries the walk reads behind links before it gives up. A plugin
+// directory of many providers has a few for each. A link that leads to the root of a disk has
+// more.
 var providerEntries = 200000
 
 // providerBinaries lists the files named terraform-provider-* under dir, in the order a walk
@@ -127,81 +127,97 @@ var providerEntries = 200000
 // provider are installed, because their declarations are merged in this order.
 //
 // Terraform and OpenTofu link a provider from a plugin cache or a mirror into the working
-// directory where they can, in place of copying it. So a link is followed, to a directory as to
-// a file. The path that is returned is the one under dir, the place the tool installed the
-// provider at, and not where a link leads. A directory that is reached twice, by a link and by
-// its own path, is walked twice: each path is a place of its own, and only one of them is where
-// the provider is installed.
+// directory where they can, in place of copying it. The link they make is the provider's
+// platform directory, the fifth below the plugin directory:
 //
-// What dir itself holds is walked whole, however large it is. Behind a link the walk has two
-// bounds. A link that leads back into a directory the walk is inside of is not followed, so no
-// path goes in a circle. And the entries read behind links are counted. A link that leads to the
-// root of a disk ends the walk with an error: half a walk would give a result that depends on
-// where it stopped.
+//	<dir>/<host>/<namespace>/<name>/<version>/<os>_<arch>  ->  the same place in the cache
 //
-// A directory below dir that cannot be read is passed over, and note is told. That dir itself
-// is missing, is no directory or cannot be read is an error.
+// So a link at that place is followed, and no other link to a directory is: the walk goes
+// through one link at most, and stays inside dir everywhere else, as it did before links were
+// followed at all. A link to a single file named terraform-provider-* is followed wherever it
+// stands. The path that is returned is the one under dir, the place the tool installed the
+// provider at, and not where a link leads.
+//
+// What dir itself holds is walked whole, however large it is. What lies behind links is
+// counted, and past providerEntries the walk ends with an error: half a walk would give a
+// result that depends on where it stopped.
+//
+// Nothing is passed over without a word. A link that leads nowhere, and a link to a directory
+// that stands above a platform directory and is not followed, are told to note. A directory
+// that cannot be read is an error, wherever it lies: passing it over would leave a provider's
+// declarations out.
 func providerBinaries(dir string, note func(string)) ([]string, error) {
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return nil, err
-	}
-	if st, err := os.Stat(root); err != nil {
+	if st, err := os.Stat(dir); err != nil {
 		return nil, err
 	} else if !st.IsDir() {
 		return nil, errors.New("it is not a directory")
 	}
 	var out []string
 	behindLinks := 0
-	// chain holds the real paths of the directories the walk is inside of, dir first. via is the
-	// link the walk went through to get here, or empty.
-	var walk func(path string, chain []string, via string) error
-	walk = func(path string, chain []string, via string) error {
+	// places are the names of the directories from dir down to path. via is the link the walk
+	// went through to get here, or empty.
+	var walk func(path string, places []string, via string) error
+	walk = func(path string, places []string, via string) error {
 		list, err := os.ReadDir(path)
 		if err != nil {
-			if len(chain) == 1 {
-				return err
-			}
-			note(fmt.Sprintf("%s cannot be read and is passed over: %v", path, err))
-			return nil
+			return err
 		}
 		for _, e := range list {
 			full := filepath.Join(path, e.Name())
 			if via != "" {
 				if behindLinks++; behindLinks > providerEntries {
-					return fmt.Errorf("the link %s leads to more than %d entries: this is no plugin directory. Remove the link, or name the plugin directory itself", via, providerEntries)
+					return fmt.Errorf("more than %d entries lie behind its links, the last of them %s: this is no plugin directory. Remove the link, or name the plugin directory itself", providerEntries, via)
 				}
 			}
-			info, err := os.Stat(full) // through a link, to what it leads to
-			if err != nil {
-				continue // a link to nowhere
-			}
+			here := append(places[:len(places):len(places)], e.Name())
+			binary := strings.HasPrefix(e.Name(), "terraform-provider-")
 			switch {
-			case info.IsDir():
-				// An entry that is no directory itself and leads to one is a link, of whatever
-				// kind the system has.
-				real, through := filepath.Join(chain[len(chain)-1], e.Name()), via
-				if !e.IsDir() {
-					if real, err = filepath.EvalSymlinks(full); err != nil {
-						continue
-					}
-					if through == "" {
-						through = full
-					}
-				}
-				if slices.Contains(chain, real) {
-					continue // it leads back into a directory the walk is inside of
-				}
-				if err := walk(full, append(chain, real), through); err != nil {
+			case e.IsDir():
+				if err := walk(full, here, via); err != nil {
 					return err
 				}
-			case info.Mode().IsRegular() && strings.HasPrefix(e.Name(), "terraform-provider-"):
-				out = append(out, full)
+			case e.Type().IsRegular():
+				if binary {
+					out = append(out, full)
+				}
+			default:
+				// A link, of whatever kind the system has. It matters in two places: where a
+				// provider's platform directory stands, or one of the four above it, and where
+				// its name is a provider binary's.
+				above := via == "" && len(here) <= 5 && sdk.PlaceInPackage(here)
+				platform := above && len(here) == 5
+				// The same five names further down: a directory was named that lies above the
+				// plugin directory.
+				misplaced := via == "" && len(here) > 5 && sdk.PlaceInPackage(here[len(here)-5:])
+				if !binary && !above && !misplaced {
+					continue
+				}
+				info, err := os.Stat(full) // through the link, to what it leads to
+				switch {
+				case errors.Is(err, fs.ErrNotExist):
+					if binary || platform {
+						note(full + " is a link that leads nowhere, so what is installed there cannot be read. It is passed over")
+					}
+				case err != nil:
+					if binary || platform {
+						return err
+					}
+				case info.IsDir() && platform:
+					if err := walk(full, here, full); err != nil {
+						return err
+					}
+				case info.IsDir() && above:
+					note(full + " is a link to a directory and is not followed: a link is followed only where Terraform and OpenTofu make one, at a provider's platform directory. Name the directory it leads to with --providers")
+				case info.IsDir() && misplaced:
+					note(full + " looks like a provider's platform directory, and it does not lie five directories below " + dir + ". It is not followed. Name the plugin directory itself with --providers (such as .terraform/providers)")
+				case info.Mode().IsRegular() && binary:
+					out = append(out, full)
+				}
 			}
 		}
 		return nil
 	}
-	if err := walk(dir, []string{root}, ""); err != nil {
+	if err := walk(dir, nil, ""); err != nil {
 		return nil, err
 	}
 	return out, nil
