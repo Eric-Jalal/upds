@@ -192,3 +192,35 @@ func TestCleanURLsStaysInsideTheSite(t *testing.T) {
 		}
 	}
 }
+
+// The Grants page shows the roles of the Kubernetes example as the tool writes them, and the Run
+// page the figure of how an apply on a Terraform server ends. Both come from the tool and the
+// facts when the site is built.
+func TestTheKubernetesRolesAndTheServerFigureAreBuilt(t *testing.T) {
+	roles, perms, err := kubeRoles(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"kind: Role", "namespace: shop", "namespace: billing", "verbs: [get, patch]", "resourceNames: [web]", "resourceNames: [old]", "verbs: [create, get]"} {
+		if !strings.Contains(roles, want) {
+			t.Errorf("the roles of the Kubernetes example lack %q:\n%s", want, roles)
+		}
+	}
+	if perms != 8 || strings.Contains(roles, "*") || strings.Contains(roles, "ClusterRole") {
+		t.Errorf("%d permissions, and the roles:\n%s", perms, roles)
+	}
+	out := t.TempDir()
+	if err := build(filepath.Join("..", ".."), filepath.Join("..", "..", "site"), out); err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := os.ReadFile(filepath.Join(out, "grant.html"))
+	if !strings.Contains(string(grant), "resourceNames: [web]") || !strings.Contains(string(grant), "8 permissions") {
+		t.Error("the Grants page does not show the roles of the Kubernetes example")
+	}
+	run, _ := os.ReadFile(filepath.Join(out, "run.html"))
+	for _, want := range []string{"Five strips on one time axis", "THE SERVER IS KILLED", "SIGTERM", "it ends by itself", "expiry after 30 minutes"} {
+		if !strings.Contains(string(run), want) {
+			t.Errorf("the Run page's figure of a server's applies lacks %q", want)
+		}
+	}
+}

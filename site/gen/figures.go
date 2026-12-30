@@ -50,6 +50,7 @@ type figures struct {
 	checkup    *checkup
 	passage    *passage
 	rasterRuns [][]float64 // per target, the minutes at which its runs start
+	kubeRoles  string      // the roles of the Kubernetes example, as YAML
 }
 
 // v returns a fact's number. An unknown key is a mistake in a page or in this program, never
@@ -88,6 +89,11 @@ func newFigures(repo, dataDir string) (f *figures, err error) {
 	f.facts["aws_example_actions"] = fact{Value: float64(len(f.ex.AWS.Permissions["aws"])), Source: "upds permissions examples/aws-localstack/plan-create.json, computed when the site is built"}
 	f.facts["aws_example_policy_chars"] = fact{Value: float64(f.ex.AWSPolicySize), Source: "the size of the exact policy for examples/aws-localstack/plan-create.json as the tool counts it for AWS's limits, computed when the site is built"}
 	f.facts["example_grant_expiry"] = fact{Text: exampleNow.Add(ttl).Format("15:04") + " UTC", Source: "the fixed time of the recorded example plus the grant length"}
+	var kubePerms int
+	if f.kubeRoles, kubePerms, err = kubeRoles(repo); err != nil {
+		return nil, fmt.Errorf("the Kubernetes example: %w", err)
+	}
+	f.facts["kube_example_permissions"] = fact{Value: float64(kubePerms), Source: "upds permissions examples/kubernetes/plan.json, computed when the site is built"}
 	if f.checkup, err = loadCheckup(repo); err != nil {
 		return nil, err
 	}
@@ -275,6 +281,9 @@ func (f *figures) funcs() template.FuncMap {
 		"figCeiling":  f.ceiling,
 		"figRaster":   f.raster,
 		"figPlanes":   f.planes,
+		"figEnds":     f.ends,
+		// The exact roles of the Kubernetes example, as the tool writes them.
+		"kubeRoles": func() string { return f.kubeRoles },
 		// The example, as the tool sees it.
 		"example": func() *example { return f.ex },
 		// What the doctor reports on a sound setup and on a loose one.

@@ -159,4 +159,26 @@ deletes it.</p>
   <li><div class="req"><b>call</b>{{.URL}}</div><div class="why">{{.Note}}</div></li>
   {{- end}}
 </ol>
+
+<h2>On a server that runs Terraform for others</h2>
+<div class="noted">
+  <p>A server such as Atlantis runs the plans and applies of many repositories. Its role is usually
+  given what all of them could ever need, and holds it at all times. With UPDS the server's role holds
+  nothing. An apply runs through a wrapper: it asks for the grant, runs Terraform once the grant is
+  given, and ends the grant whatever Terraform did.</p>
+  <aside class="note"><b>State</b>Built, after v1.0.0: <code>upds run</code> and a workflow for an
+  Atlantis server. A test runs the workflow's steps the way Atlantis runs them, against the real
+  approval service. It has not run on a real Atlantis server.</aside>
+</div>
+<figure class="fig wide">
+  <div class="scroll">{{figEnds}}</div>
+  <figcaption><b>FIG. 8</b>The role of a Terraform server today, and the same role through the wrapper.
+  An apply can end four ways. In three of them the wrapper ends the grant. In the fourth nothing is
+  left running, and the grant ends at its expiry after {{n "default_grant_minutes"}} minutes: the
+  platform ends it on AWS and Google Cloud, and the grantor removes it on Kubernetes. The minutes are
+  an example.</figcaption>
+</figure>
+<p>What such a server says about a run is its own word: which pull request, whose it is and who
+commented. No token proves it. The approval page shows it as reported by the runner, and no rule rests
+on it.</p>
 {{end}}
