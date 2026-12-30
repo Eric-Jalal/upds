@@ -476,6 +476,29 @@ func TestLedgerOutlivesARestart(t *testing.T) {
 
 // A grantor that was stopped after it wrote the grant and before it wrote that down finds the
 // grant it wrote and does not write a second one.
+// The grantor was stopped in the middle of an order, and its ledger says started. What comes
+// next under the same id has another content: it is not the order the grantor set out to carry
+// out, and it must not be finished in its place.
+func TestAnotherContentAfterAStopMidway(t *testing.T) {
+	x := newBench(t, nil)
+	o := x.b.order(nil)
+	x.b.queue(o, nil)
+	x.once(t)
+	first := x.iam.policies["terraform-apply/upds-prod"]
+	entry, _ := x.ledger.Get(o.Key())
+	entry.State, entry.Receipt = "started", nil
+	_ = x.ledger.Put(entry)
+	x.b.mu.Lock()
+	x.b.waiting, x.b.receipts = nil, nil
+	x.b.mu.Unlock()
+	x.b.queue(x.b.order(func(o *order.Order) { o.Permissions = []string{"iam:PassRole"} }), nil)
+	x.once(t)
+	if x.iam.puts != 1 || x.iam.policies["terraform-apply/upds-prod"] != first || len(x.b.receipts) != 0 {
+		t.Errorf("an order with another content was carried out in the place of the one that was started: %d put(s), %d receipt(s), policy %s",
+			x.iam.puts, len(x.b.receipts), x.iam.policies["terraform-apply/upds-prod"])
+	}
+}
+
 func TestStoppedMidway(t *testing.T) {
 	x := newBench(t, nil)
 	o := x.b.order(nil)

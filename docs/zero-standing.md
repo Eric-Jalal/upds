@@ -43,11 +43,13 @@ code from the repository.
 The approval page shows what a reviewer needs to decide: the repository, branch, commit and who
 started the run, what will be created, changed and destroyed, every permission with the API call
 that needs it and why, the risky ones first (those that edit access, act as another identity or
-read secrets), and resources upds has no declaration for.
+read secrets, and those a manifest's author marked as sensitive), and resources upds has no
+declaration for.
 
 The approver confirms with a **passkey** (Face ID, fingerprint or phone PIN). The passkey signs a
 challenge derived from the request's digest (every permission, the grantee, the plan's SHA-256,
-the grant length) and the decision. The signature is stored with the request, so an approval can
+the grant length) and the decision. The digest is taken over a plain text that any program
+writes the same way: [document 2 of the specification](../spec/2-permission-request.md) has it. The signature is stored with the request, so an approval can
 be shown later to cover exactly what was granted. A **one-time code** from an authenticator app
 is the fallback. Codes are accepted once. A code is looked at only for a pending request the
 approver may decide, so a stranger cannot spend an approver's attempts. Five wrong codes on one

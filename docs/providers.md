@@ -131,7 +131,9 @@ var permissions = &tfframework.Plan{Declarations: sdk.MustLoad(bundle)}
 The bundle is a small binary blob: the 14 bytes `UPDS-BUNDLE/1\n`, the payload length (4 bytes,
 big endian), the payload (gzip of JSON lines, one manifest per line) and the payload's SHA-256.
 Tools find it by scanning the provider binary, without running it. A provider written in another
-language can produce the same blob.
+language can produce the same blob: [document 1 of the specification](../spec/1-permission-manifest.md)
+has the format, and [`spec/conformance/bundle/`](../spec/conformance/bundle/) has files to test a
+reader with.
 
 Because the declaration is compiled into the release, it always matches the code of that
 release. There is nothing to publish separately and nothing to keep in sync.
@@ -194,6 +196,11 @@ declaration does not list. This is how the generated catalogs are checked, too.
   `.terraform/providers` (or `--providers DIR`). A provider's own declaration takes precedence
   over the catalogs upds generates from provider source, and a directory passed with
   `--manifests` refines both.
+* A declaration speaks for its own provider's resources and for no other's. upds matches the
+  `provider.source` of the declaration with the provider address the plan gives each resource.
+  `registry.terraform.io` and `registry.opentofu.org` name the same providers, and case does not
+  matter. So one provider cannot change what is asked for another provider's resources, whatever
+  type names it lists.
 * The [approval broker](zero-standing.md) derives permissions itself and never takes a list from
   the pipeline. Give it the provider binaries or bundles under `declarations:` in its
   configuration.

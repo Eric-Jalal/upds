@@ -8,6 +8,11 @@ It is the third document of UPDS. A permission manifest goes from a provider to 
 permission request goes from a run to an approver. A grant order goes from the approval service
 to the platform's grantor.
 
+The rules are in [document 3 of the specification](../spec/3-grant-order.md), and
+[`spec/conformance/order/`](../spec/conformance/order/) holds signed orders, receipts and polls
+that a grantor and an approval service in any language can be tested with. This page describes
+the reference implementation.
+
 ```
 approval service ──── grant order (signed by the service) ────▶ grantor ──▶ the platform's IAM
         ▲                                                          │

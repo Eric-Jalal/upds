@@ -1,15 +1,19 @@
 # The UPDS manifest format
 
 A manifest declares, for one cloud resource type, what a provider does on each lifecycle action:
-the API operations, the permissions each one needs, and when it runs. The JSON Schema is
-[`schema/upds-1.1.schema.json`](../schema/upds-1.1.schema.json); `upds validate <dir>` checks
+the API operations, the permissions each one needs, and when it runs.
+
+The rules of the format are in [document 1 of the specification](../spec/1-permission-manifest.md),
+with [conformance vectors](../spec/conformance/README.md). This page is the short version, and
+says how upds uses the format. The JSON Schema is
+[`schema/upds-1.1.schema.json`](../schema/upds-1.1.schema.json). `upds validate <dir>` checks
 manifests against the same rules.
 
 ```yaml
 upds: "1.1"
 resource: gcp/pubsub/topic            # <platform>/<service>/<type>, tool independent
 platform: gcp                         # aws | gcp | azure | kubernetes | other
-permission_model: gcp-iam             # aws-iam | gcp-iam | azure-rbac | kubernetes-rbac
+permission_model: gcp-iam             # aws-iam | gcp-iam | azure-rbac | kubernetes-rbac | other
 aliases:                              # how each IaC tool names it
   terraform: [google_pubsub_topic]
   pulumi: ["gcp:pubsub/topic:Topic"]
@@ -55,6 +59,18 @@ provenance:
 gaps: []                              # requests whose permissions are unknown
 ```
 
+## What is refused
+
+A manifest is read strictly, because a manifest that is half understood asks for the wrong
+permissions:
+
+* a member the format does not have, or one under another spelling (`Permissions`),
+* a member that stands twice, and a second document in the same file,
+* a member with no value. A `when:` with nothing after it would make a conditional call an
+  unconditional one, so it is refused and not read as absent,
+* a number or a truth value where the format has a text. `upds: 1.1` without quotes is a number,
+* a permission with white space of any kind in it.
+
 ## Operations
 
 | Field | |
@@ -66,7 +82,7 @@ gaps: []                              # requests whose permissions are unknown
 | `cross_service` | the permission belongs to another service than the resource |
 | `destructive` | the operation deletes or replaces data |
 | `evidence` | where the operation was found |
-| `permission_source` | `documented`, `convention`, `rule`, `curated`, `observed` or `none` |
+| `permission_source` | `documented`, `convention`, `rule`, `curated`, `observed` or `none`. With `none` the operation lists no permissions: they are not known, and `gaps` says so |
 
 On Kubernetes a permission is `group/resource:verb`, with `core` for the core group
 (`core/secrets:get`, `apps/deployments:patch`). A manifest declares it without a place. For a
@@ -84,12 +100,22 @@ stay in the permission set and are listed separately in the report.
 | `{attr: a, op: exists}` | the attribute is set (written in source, or has a non-empty planned value) |
 | `{attr: a, op: absent}` | it is not |
 | `{attr: a, op: truthy}` / `falsy` | its value is true, a non-empty string, map or list / the opposite |
-| `{attr: a, op: eq, value: v}` / `ne` | it equals / does not equal `v` |
-| `{attr: a, op: in, value: [v1, v2]}` | it is one of the values |
+| `{attr: a, op: eq, value: v}` | it equals `v` |
+| `{attr: a, op: ne, value: v}` | it has a value, and that is not `v` |
+| `{attr: a, op: in, value: [v1, v2]}` | it is one of the values of the list |
 | `{attr: a, op: changed}` | its planned value differs from the prior one |
 | `{all: [...]}`, `{any: [...]}`, `{not: {...}}` | combinations |
 
-Attribute paths use dots and ignore list indices: `network_interface.access_config.nat_ip`.
+Attribute paths use dots and ignore list indices: `network_interface.access_config.nat_ip`. Only
+`eq`, `ne` and `in` take a `value`. The specification has the exact order in which each operator
+is judged, and when it cannot be decided.
+
+## Risk
+
+`risk.sensitive_permissions` is the author's word to the people who approve. upds shows these
+permissions with the ones its own rules call risky, tagged `sensitive`, and the approval broker
+counts them as risky: `approvals_risky` applies, `deny_risky` refuses them, and no rule grants
+them without a person.
 
 Two details make conditions reliable on real plans:
 
@@ -109,11 +135,14 @@ Two details make conditions reliable on real plans:
 | delete | read, delete |
 | replace (delete and create) | read, delete, create |
 | no-op | read (refresh), unless `--changes-only` |
+| a data source the plan leaves to the apply | read, like the managed resource of the same type name |
 
 ## Combining manifests
 
-upds loads the generated catalog, then the curated manifests, then any `--manifests` directory.
-A later manifest for the same type refines the earlier one: it is authoritative for every
+upds loads the generated catalog, then the curated manifests, then what providers ship in their
+own binaries, then any `--manifests` directory. What a provider ships counts for the resources of
+that provider only, by the provider address in the plan. A later manifest for the same type
+refines the earlier one: it is authoritative for every
 permission it mentions, with its conditions, and the earlier one still contributes the calls and
 permissions the later one never mentions. Operations are matched by `call`; a curated manifest may
 list one call several times, for the call itself and for checks made inside it.

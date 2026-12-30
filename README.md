@@ -127,6 +127,17 @@ have succeeded with exactly that set. Precision below 100 % comes from declaring
 *may* do: calls that depend on remote state, checks made inside other calls, and code paths the
 configuration did not take. CI repeats this on every commit.
 
+## The specification
+
+UPDS is three documents: the permission manifest a provider ships, the permission request people
+approve, and the grant order a grantor carries out. [`spec/`](spec/README.md) has their rules,
+numbered, for an implementation in any language.
+
+[`spec/conformance/`](spec/conformance/README.md) holds the documents to test one with: manifests
+to take and to refuse, planned changes with the permissions they need, requests with their
+digests, and signed orders, receipts and polls. This implementation is run against all of them
+on every commit. How the specification changes is in [GOVERNANCE.md](GOVERNANCE.md).
+
 ## Speed
 
 Deriving the permissions adds little to a plan step. `go run ./scripts/bench` repeats the resource
