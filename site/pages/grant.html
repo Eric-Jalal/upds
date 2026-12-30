@@ -19,8 +19,9 @@
   <dd>It can write a grant under the ceiling. It cannot become the deploy identity, and it runs no code
   from any repository.</dd>
   <dt>A grant for one run that ends by itself</dt>
-  <dd>Exactly the approved permissions, with the end written into the grant. The platform enforces the
-  end, not a cleanup job.</dd>
+  <dd>Exactly the approved permissions, with the end written into the grant. On AWS and Google Cloud the
+  platform enforces the end, not a cleanup job. Kubernetes has no expiry on a binding, so there the
+  grantor removes the grant at that moment.</dd>
 </dl>
 
 <figure class="fig wide">
@@ -73,6 +74,21 @@
 </table>
 </div>
 
+<h2>A grant on Kubernetes, object by object</h2>
+<div class="noted">
+  <p>On Kubernetes a plan names every object it touches, so the grant can be exact down to the object.
+  These are the roles for one small change: two Secrets created, one Deployment updated and one deleted
+  in a namespace, and one Secret read in another. Each rule names one resource, the verbs the change
+  needs on it, and where a rule can carry a name, the object.</p>
+  <aside class="note"><b>The tool's own output</b>Written by <code>upds role</code> for the Kubernetes
+  example of the repository when this site is built: {{n "kube_example_permissions"}} permissions.
+  The plan of that example is written by hand. No cluster stands behind it.</aside>
+</div>
+<pre class="tape">{{kubeRoles}}</pre>
+<p>A new object cannot be named in a rule, because its name is not known when the request is
+authorized. So <code>create</code> stands without a name, and everything else names its object. The
+grantor writes these roles into the cluster for one run, binds them to the run, and removes them.</p>
+
 <h2>Three ceilings, one above the other</h2>
 <div class="noted">
   <p>The first ceiling is a rule of the approval service. Each target names the most it may ever be
@@ -86,7 +102,12 @@
 <pre class="tape">targets:
   - name: prod
     ceiling:
-      allow: ["compute.*", "storage.*", "pubsub.*", "run.*", "iam.serviceAccounts.actAs"]
+      allow:
+        - "compute.*"
+        - "storage.*"
+        - "pubsub.*"
+        - "run.*"
+        - "iam.serviceAccounts.actAs"
       deny: ["*.setIamPolicy", "iam.roles.*"]</pre>
 <p>The second is the grantor's own, in its configuration and in the same words. An order that reaches
 beyond it is not carried out, whoever signed it. The people who run the grantor set it, beside the
@@ -184,6 +205,8 @@ the way the platforms' APIs are documented to. It has not been run against a rea
   <tr><td>AWS</td><td>A denial can be tied to the boundary a role carries for {{n "aws_boundary_key_actions"}} IAM actions. Passing a role to a service is not among them.</td><td>A ceiling has to allow IAM by name and by path, never on everything.</td><td>The boundary as a condition on passing a role.</td></tr>
   <tr><td>Google Cloud</td><td>The right to edit a project's policy can be limited to certain roles. It cannot be limited to certain members.</td><td>The ceiling needs an organisation policy, so it needs an organisation.</td><td>A condition on who receives a role.</td></tr>
   <tr><td>Google Cloud</td><td>The conditions of that organisation policy have no "not", and hold at most {{n "gcp_constraint_condition_chars"}} characters. A new policy takes up to {{n "gcp_constraint_minutes"}} minutes to apply.</td><td>The rule has to list everything that may pass, and it suits a ceiling set once.</td><td>Negation in those conditions.</td></tr>
+  <tr><td>AWS</td><td>All inline policies of a role share {{n "aws_inline_policy_limit"}} characters. The grant for the seven-resource example takes {{n "aws_example_grant_chars"}}.</td><td>Runs that hold grants at the same time share that room. Three such runs fill it. A larger change is refused when it is asked for, or has to run alone.</td><td>Room per policy instead of per role.</td></tr>
+  <tr><td>Google Cloud</td><td>A custom role cannot hold every permission. Of the {{n "gcp_catalog_permissions"}} permissions the Google catalog names, {{n "gcp_custom_role_unsupported"}} are not supported in custom roles.</td><td>A change that needs one of them cannot be granted exactly. It is refused when it is asked for, not after the approval.</td><td>Every permission in custom roles.</td></tr>
   <tr><td>Google Cloud</td><td>A policy change takes effect in typically {{n "gcp_propagation_typical_minutes"}} minutes.</td><td>Every run waits before it can apply.</td><td>Faster effect for time-bound bindings.</td></tr>
   <tr><td>Kubernetes</td><td>A RoleBinding has no expiry.</td><td>The grantor has to delete it. While the grantor is down, a grant that has ended stays in place.</td><td>An expiry on the binding.</td></tr>
   </tbody>
