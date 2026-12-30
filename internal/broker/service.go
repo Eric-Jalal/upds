@@ -260,7 +260,7 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	r := &Request{
 		ID: newToken(16), Target: t.Name, Platform: t.Platform, Status: StatusPending,
 		Created: now, Deadline: now.Add(time.Duration(s.Config.ApprovalWindow)), TTL: int64(ttl / time.Second),
-		Run: run, Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(), Reported: said, ReportedDropped: notShown,
+		Run: run, RunDigest: claimsDigest(claims), Tool: t.Tool, PlanSHA256: in.PlanSHA256, TargetDigest: t.Digest(), Reported: said, ReportedDropped: notShown,
 	}
 	if t.RequireLock {
 		r.PR = in.PR // checked against the lock above; otherwise a number nobody checked is not shown
@@ -660,16 +660,25 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		}
 		if !approve {
 			if d.Approver != "policy" {
-				// What the pipeline was approved for before stops standing, and that comes
-				// first: a denial that is recorded has taken hold. If it cannot be done, the
-				// denial is not recorded and the approver is told to try again, in words they
-				// can read. The cause is the store's and goes to the log.
-				if err := s.forgetPipeline(ctx, t, r); err != nil {
-					s.Log.Warn("a denial could not take back what stood for the pipeline", "event", "denial.unrecorded", "request", r.ID,
+				// What stood for the target ends, and that comes first: a denial that is
+				// recorded has taken hold. If it cannot be done on a target with the rule,
+				// the denial is not recorded and the approver is told to try again, in words
+				// they can read. The cause is the store's and goes to the log.
+				//
+				// On a target without the rule nothing stands, and a denial is not held up
+				// by the rule's own record: it is recorded, and the log says what could not
+				// be written.
+				switch err := s.forgetTarget(ctx, t); {
+				case err == nil:
+					tookBack = true
+				case t.RepeatWithin > 0:
+					s.Log.Warn("a denial could not take back what stood for the target", "event", "denial.unrecorded", "request", r.ID,
 						"target", t.Name, "approver", d.Approver, "error", err.Error())
 					return refuse(503, "the denial could not be recorded, try again")
+				default:
+					s.Log.Warn("a denial on a target without the repeat rule could not write down its time", "event", "denial.unmarked", "request", r.ID,
+						"target", t.Name, "approver", d.Approver, "error", err.Error())
 				}
-				tookBack = true
 			}
 			r.Denial = &d
 			r.end(now, StatusDenied, d.Approver+" denied with "+d.Method)
@@ -710,12 +719,12 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		// The take-back comes first, so that a denial that is recorded has taken hold. This
 		// one was not recorded after all: another decision on the request came in at the same
 		// moment, or the request could not be written. A person did try to deny, and what stood
-		// for the pipeline has ended. No request shows it, so it is said here.
+		// for the target has ended. No request shows it, so it is said here.
 		why := "the request was decided otherwise at the same moment"
 		if err != nil {
 			why = err.Error()
 		}
-		s.Log.Warn("a denial was not recorded, and what stood for the pipeline has ended all the same", "event", "denial.lost", "request", id,
+		s.Log.Warn("a denial was not recorded, and what stood for the target has ended all the same", "event", "denial.lost", "request", id,
 			"approver", d.Approver, "reason", why)
 	}
 	if err != nil {

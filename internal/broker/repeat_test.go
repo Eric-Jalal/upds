@@ -289,7 +289,7 @@ func TestRepeatRuleHoldsAnApprovalToTodaysRules(t *testing.T) {
 		sort.Strings(perms)
 		set := keptSet{Digest: setDigest(perms), Permissions: perms, Approvals: []keptApproval{{
 			Request: "earlier", At: f.now.Add(-time.Hour), Decided: f.now.Add(-time.Hour), Starter: starterOf(probe), Target: probe.TargetDigest,
-			Who: pipelineOf(target, probe).All, Proven: pipelineOf(target, probe).Proven, TTL: probe.TTL, Approvers: []string{"bob"},
+			Who: pipelineOf(target, probe), TTL: probe.TTL, Approvers: []string{"bob"},
 			Enrolled: map[string]string{"bob": ""}, Within: 168 * 3600}}}
 		change(&set)
 		_ = f.svc.Store.Delete(ctx, keptKey("prod"))
@@ -311,7 +311,7 @@ func TestRepeatRuleHoldsAnApprovalToTodaysRules(t *testing.T) {
 			other.Run[k] = v
 		}
 		other.Run[claim] = value
-		return pipelineOf(target, &other).All
+		return pipelineOf(target, &other)
 	}
 	for name, change := range map[string]func(*keptSet){
 		"the target changed since":               func(set *keptSet) { first1(set).Target = "another" },
@@ -572,21 +572,32 @@ func TestADenialTakesStandingApprovalsBack(t *testing.T) {
 	if r := f.ask(t, "4", "carol", planOf(t, topic, bucket)); r.Status != StatusPending || r.RepeatOf != "" {
 		t.Errorf("after a denial the same permissions are %s, repeat of %q", r.Status, r.RepeatOf)
 	}
-	// What a runner reports about a run is its own choice, and may come from the pull request.
-	// It does not get a pipeline out of a denial: approved while reporting the branch main,
-	// denied while reporting another, the pipeline is asked for again whatever it reports.
+	// A denial ends what stands for the whole target. What it says about other runs the service
+	// cannot tell, so every pipeline of the target is asked for once more: another branch,
+	// a run that was started another way, a run that reports another branch.
 	h := newFixture(t, repeatConfig)
 	onMain := planOf(t, topic, bucket)
 	onMain.Reported = map[string]string{"branch": "main"}
 	h.approved(t, "1", "carol", onMain, "bob")
-	elsewhere := planOf(t, topic, bucket, network)
-	elsewhere.Reported = map[string]string{"branch": "feature-x"}
-	denied := h.ask(t, "2", "carol", elsewhere)
+	h.approved(t, "2", "carol", planOf(t, topic, bucket), "bob")
+	feature := func(run string, in CreateInput) *Request {
+		t.Helper()
+		r, _, err := h.svc.Create(ctx, h.token(map[string]any{"run_id": run, "actor": "carol", "ref": "refs/heads/feature", "sub": "repo:acme/infra:ref:refs/heads/feature",
+			"event_name": "workflow_dispatch"}), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	denied := feature("3", planOf(t, topic, network))
 	if _, err := h.svc.Decide(ctx, denied.ID, Decision{Approver: "bob", Method: "passkey", At: h.now}, false, denied.Hash); err != nil {
 		t.Fatal(err)
 	}
-	if r := h.ask(t, "3", "carol", onMain); r.Status != StatusPending {
-		t.Errorf("after a denial of a run that reported another branch, the pipeline's repeat is %s", r.Status)
+	if r := h.ask(t, "4", "carol", onMain); r.Status != StatusPending {
+		t.Errorf("after a denial on another branch, the repeat of the run that reports main is %s", r.Status)
+	}
+	if r := h.ask(t, "5", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
+		t.Errorf("after a denial on another branch, the main branch's repeat is %s", r.Status)
 	}
 
 	// A denial that is recorded has taken hold. If the approvals cannot be taken back, the
@@ -618,18 +629,18 @@ func TestADenialTakesStandingApprovalsBack(t *testing.T) {
 		t.Errorf("after the denial took hold the repeat is %s", r.Status)
 	}
 
-	// Another pipeline's approvals are its own: a denial for one branch leaves another's.
-	g := newFixture(t, repeatConfig)
-	g.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
-	other, _, err := g.svc.Create(ctx, g.token(map[string]any{"run_id": "2", "actor": "carol", "ref": "refs/heads/feature", "sub": "repo:acme/infra:ref:refs/heads/feature"}), planOf(t, topic, network))
-	if err != nil {
-		t.Fatal(err)
+	// On a target without the rule nothing stands, and a denial is not held up by the rule's own
+	// record: it is recorded although its time could not be written down, and the log says so.
+	off := newFixture(t, testConfig)
+	var offLog bytes.Buffer
+	off.svc.Log = slog.New(slog.NewTextHandler(&offLog, nil))
+	waiting := off.ask(t, "1", "carol", planOf(t, topic, bucket))
+	off.svc.Store = &failingStore{Store: off.svc.Store, putPrefix: "approved/", putSkip: 0}
+	if got, err := off.svc.Decide(ctx, waiting.ID, Decision{Approver: "bob", Method: "passkey", At: off.now}, false, waiting.Hash); err != nil || got.Status != StatusDenied {
+		t.Fatalf("a denial on a target without the rule, with the rule's record out of reach: %v", err)
 	}
-	if _, err := g.svc.Decide(ctx, other.ID, Decision{Approver: "bob", Method: "passkey", At: g.now}, false, other.Hash); err != nil {
-		t.Fatal(err)
-	}
-	if r := g.ask(t, "3", "carol", planOf(t, topic, bucket)); r.Status != StatusGranted {
-		t.Errorf("after a denial for another branch the main branch's repeat is %s", r.Status)
+	if !strings.Contains(offLog.String(), "event=denial.unmarked") {
+		t.Errorf("the log does not say that the denial's time could not be written:\n%s", offLog.String())
 	}
 }
 
@@ -825,7 +836,7 @@ func TestRepeatRuleIsForTheSamePullRequest(t *testing.T) {
 	// The pull request is part of which pipeline asked, and no part of what its token proves.
 	p, _ := f.svc.Policy(ctx)
 	who12, who13 := pipelineOf(p.Target("prod"), first), pipelineOf(p.Target("prod"), other)
-	if pipelineItems(p.Target("prod"), first)["lock:pr"] != "12" || who12.All == who13.All || who12.Proven != who13.Proven {
+	if pipelineItems(p.Target("prod"), first)["lock:pr"] != "12" || who12 == who13 {
 		t.Errorf("which pipeline asked: %v and %v", who12, who13)
 	}
 	// Every claim of the token is part of the pipeline, also one this code has never heard of,
@@ -842,15 +853,35 @@ func TestRepeatRuleIsForTheSamePullRequest(t *testing.T) {
 	// other: what it said is not known.
 	odd := &Request{ID: "r1", Run: run.Run, ReportedDropped: []string{"branch", "commit"}}
 	odder := &Request{ID: "r2", Run: run.Run, ReportedDropped: []string{"branch"}}
-	if pipelineOf(p.Target("prod"), odd).All == pipelineOf(p.Target("prod"), odder).All || pipelineOf(p.Target("prod"), odd).All == pipelineOf(p.Target("prod"), run).All {
+	if pipelineOf(p.Target("prod"), odd) == pipelineOf(p.Target("prod"), odder) || pipelineOf(p.Target("prod"), odd) == pipelineOf(p.Target("prod"), run) {
 		t.Error("two runs whose reported branch was not taken count as one pipeline")
 	}
 	if items := pipelineItems(p.Target("prod"), odd); items["reported:branch"] == "" || items["reported:commit"] != "" {
 		t.Errorf("what was not taken: %v", items)
 	}
-	// By the token alone they are the same pipeline: a denial ends what stands for both.
-	if pipelineOf(p.Target("prod"), odd).Proven != pipelineOf(p.Target("prod"), run).Proven {
-		t.Error("what a runner reported is part of what its token proves")
+	// A claim is kept as a text of bounded length, and a claim that is an object is not kept at
+	// all. The digest of the claims as they came still tells two such tokens apart.
+	nested := func(branch string) map[string]any {
+		return map[string]any{"iss": "https://issuer.example", "sub": "s", "run_id": "1", "actor": "carol", "source": map[string]any{"branch": branch, "n": 1.0}}
+	}
+	if flatten(nested("main"))["source"] != "" {
+		t.Fatal("a claim that is an object is kept after all: this test no longer shows what the digest is for")
+	}
+	a := &Request{ID: "a", Run: flatten(nested("main")), RunDigest: claimsDigest(nested("main"))}
+	b := &Request{ID: "b", Run: flatten(nested("unreviewed")), RunDigest: claimsDigest(nested("unreviewed"))}
+	if pipelineOf(p.Target("prod"), a) == pipelineOf(p.Target("prod"), b) {
+		t.Error("two tokens that differ in a claim that is an object are one pipeline")
+	}
+	// The digest leaves out what numbers a run and who started it, and nothing else.
+	again := nested("main")
+	again["run_id"], again["actor"], again["sha"] = "2", "dave", "abc"
+	if claimsDigest(again) != claimsDigest(nested("main")) {
+		t.Error("the run's number or its starter is part of the digest of the claims")
+	}
+	unheard := nested("main")
+	unheard["some_new_claim"] = "v"
+	if claimsDigest(unheard) == claimsDigest(nested("main")) {
+		t.Error("a claim nobody has heard of is no part of the digest of the claims")
 	}
 }
 
@@ -887,7 +918,7 @@ func TestADenialEndsAnApprovalWhoseGrantIsStillBeingMade(t *testing.T) {
 		t.Fatalf("the approval: %v", err)
 	}
 	var k kept
-	if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &k); err != nil || len(k.Sets) != 0 || len(k.Denials) != 1 {
+	if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &k); err != nil || len(k.Sets) != 0 || k.Denied.IsZero() {
 		t.Errorf("after a grant that was made after a denial: %+v, %v", k, err)
 	}
 	if r := f.ask(t, "3", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
@@ -902,14 +933,12 @@ func TestADenialEndsAnApprovalWhoseGrantIsStillBeingMade(t *testing.T) {
 
 	// The same holds for what is already kept, should a record ever hold both: the look goes
 	// by the time the approval was decided.
-	p, _ := f.svc.Policy(ctx)
-	who := pipelineOf(p.Target("prod"), later).Proven
 	var held kept
 	ver, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &held)
-	if err != nil || len(held.Sets) != 1 || len(held.Denials) != 1 {
+	if err != nil || len(held.Sets) != 1 {
 		t.Fatalf("what is kept: %+v, %v", held, err)
 	}
-	held.Denials[0].At = f.now.Add(time.Second) // a denial after the approval was decided
+	held.Denied = f.now.Add(time.Second) // a denial after the approval was decided
 	if _, err := putJSON(ctx, f.svc.Store, keptKey("prod"), &held, ver); err != nil {
 		t.Fatal(err)
 	}
@@ -917,26 +946,15 @@ func TestADenialEndsAnApprovalWhoseGrantIsStillBeingMade(t *testing.T) {
 	if r := f.ask(t, "6", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
 		t.Errorf("a kept approval that a later denial ended: the next request is %s", r.Status)
 	}
-	// A second denial of the pipeline takes the place of the first: one time per pipeline.
-	for _, run := range []string{"7", "8"} {
-		f.now = f.now.Add(time.Minute)
-		bad := f.ask(t, run, "carol", planOf(t, topic, bucket, network))
-		if _, err := f.svc.Decide(ctx, bad.ID, Decision{Approver: "bob", Method: "passkey", At: f.now}, false, bad.Hash); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &held); err != nil || len(held.Denials) != 1 || !held.Denials[0].At.Equal(f.now) {
-		t.Errorf("after two more denials of the pipeline: %+v, %v", held.Denials, err)
-	}
-	both := &kept{Denials: []keptDenial{{Who: who, At: f.now}}}
-	if !deniedSince(both, who, f.now.Add(-time.Second)) || deniedSince(both, who, f.now) || deniedSince(both, who, f.now.Add(time.Second)) {
+	both := &kept{Denied: f.now}
+	if !deniedSince(both, f.now.Add(-time.Second)) || deniedSince(both, f.now) || deniedSince(both, f.now.Add(time.Second)) {
 		t.Error("an approval is ended by a denial after it, and by no other")
 	}
-	if !deniedSince(both, who, time.Time{}) {
+	if !deniedSince(both, time.Time{}) {
 		t.Error("an approval with no time of decision is taken for one decided after a denial")
 	}
-	if deniedSince(both, "another pipeline", f.now.Add(-time.Hour)) {
-		t.Error("a denial of one pipeline ends an approval of another")
+	if deniedSince(&kept{}, f.now) || deniedSince(&kept{}, time.Time{}) {
+		t.Error("an approval is ended where nobody denied")
 	}
 	// Of two approvers, the first counts: one of them decided before the denial.
 	two := &Request{Approvals: []Decision{{Approver: "bob", At: f.now.Add(-time.Minute)}, {Approver: "policy", At: f.now.Add(-time.Hour)}, {Approver: "alice", At: f.now}}}
@@ -1057,6 +1075,30 @@ func TestRepeatRuleRestsOnTheEnrolmentThatApproved(t *testing.T) {
 	}
 }
 
+// An issuer names the branch inside a claim that is an object, which the request does not keep
+// as a text. The digest of the claims as they came is made when the request is made, and two
+// runs whose tokens differ there are two pipelines.
+func TestRepeatRuleComparesTheClaimsAsTheyCame(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, repeatConfig)
+	token := func(run, branch string) string {
+		return f.token(map[string]any{"run_id": run, "actor": "carol", "source": map[string]any{"branch": branch}})
+	}
+	first, _, err := f.svc.Create(ctx, token("1", "main"), planOf(t, topic, bucket))
+	if err != nil || first.RunDigest == "" || first.Run["source"] != "" {
+		t.Fatalf("a request from a token with a claim that is an object: %v, digest %q, kept %q", err, first.RunDigest, first.Run["source"])
+	}
+	if _, err := f.svc.Decide(ctx, first.ID, Decision{Approver: "bob", Method: "passkey", At: f.now}, true, first.Hash); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := f.svc.Create(ctx, token("2", "main"), planOf(t, topic, bucket)); err != nil || again.Status != StatusGranted || again.RunDigest != first.RunDigest {
+		t.Errorf("the same token but for the run's number: %v", err)
+	}
+	if other, _, err := f.svc.Create(ctx, token("3", "unreviewed"), planOf(t, topic, bucket)); err != nil || other.Status != StatusPending || other.RunDigest == first.RunDigest {
+		t.Errorf("a token that names another branch inside an object: %v", err)
+	}
+}
+
 // A runner with one token for every pull request, such as an Atlantis server, reports which
 // pull request a run is for. What people approved for one does not stand for another.
 func TestRepeatRuleIsForTheReportedPullRequest(t *testing.T) {
@@ -1108,7 +1150,7 @@ func TestARecordThatCannotBeReadIsReplaced(t *testing.T) {
 	if got, err := f.svc.Decide(ctx, r.ID, Decision{Approver: "bob", Method: "passkey", At: f.now}, false, r.Hash); err != nil || got.Status != StatusDenied {
 		t.Fatalf("a denial over an unreadable record: %v", err)
 	}
-	if k := readable(); len(k.Sets) != 0 || len(k.Denials) != 1 {
+	if k := readable(); len(k.Sets) != 0 || k.Denied.IsZero() {
 		t.Errorf("after the denial: %+v", k)
 	}
 	if !strings.Contains(log.String(), "event=repeat.unreadable") {
@@ -1163,8 +1205,10 @@ func TestRepeatRuleDoesNotRestOnTheStartersOwnApproval(t *testing.T) {
 		t.Errorf("a repeat of a run someone else approved: %s", r.Status)
 	}
 	// Who started a run, as it is kept: the claims that say so, with their issuer.
-	starter := starterOf(&Request{Run: map[string]string{"iss": "https://issuer.example", "actor": "bob-gh", "actor_id": "7", "run_id": "1", "sha": "abc"}})
-	if !maps.Equal(starter, map[string]string{"iss": "https://issuer.example", "actor": "bob-gh", "actor_id": "7"}) {
+	// Only what such a check compares, and nothing else about the person: no address, no groups.
+	starter := starterOf(&Request{Run: map[string]string{"iss": "https://issuer.example", "actor": "bob-gh", "actor_id": "7", "run_id": "1", "sha": "abc",
+		"user_login": "bob", "user_email": "bob@example.com", "groups_direct": "admins,devs", "user_access_level": "owner", "user_identities": "x"}})
+	if !maps.Equal(starter, map[string]string{"iss": "https://issuer.example", "actor": "bob-gh", "actor_id": "7", "user_login": "bob"}) {
 		t.Errorf("who started a run: %v", starter)
 	}
 	if got := starterOf(&Request{Run: map[string]string{"iss": "https://issuer.example", "run_id": "1"}}); len(got) != 0 {
@@ -1201,8 +1245,8 @@ func TestLookingForARepeatLooksEachApproverUpOnce(t *testing.T) {
 		set := keptSet{Digest: setDigest(perms), Permissions: perms}
 		for j := 0; j < 2; j++ {
 			set.Approvals = append(set.Approvals, keptApproval{Request: fmt.Sprintf("r%02d-%d", i, j), At: f.now.Add(-time.Duration(i*2+j+1) * time.Minute),
-				Decided: f.now.Add(-time.Hour), Starter: map[string]string{"actor": "carol"}, Target: probe.TargetDigest, Who: pipelineOf(target, probe).All,
-				Proven: pipelineOf(target, probe).Proven, TTL: probe.TTL, Approvers: []string{"bob"}, Enrolled: map[string]string{"bob": ""}, Within: 168 * 3600})
+				Decided: f.now.Add(-time.Hour), Starter: map[string]string{"actor": "carol"}, Target: probe.TargetDigest, Who: pipelineOf(target, probe),
+				TTL: probe.TTL, Approvers: []string{"bob"}, Enrolled: map[string]string{"bob": ""}, Within: 168 * 3600})
 		}
 		k.Sets = append(k.Sets, set)
 	}
@@ -1224,7 +1268,7 @@ func TestLookingForARepeatLooksEachApproverUpOnce(t *testing.T) {
 	other.Run["actor"] = "carol"
 	for i := range k.Sets {
 		for j := range k.Sets[i].Approvals {
-			k.Sets[i].Approvals[j].Who = pipelineOf(target, &other).All
+			k.Sets[i].Approvals[j].Who = pipelineOf(target, &other)
 		}
 	}
 	_ = f.svc.Store.Delete(ctx, keptKey("prod"))
@@ -1249,7 +1293,7 @@ func TestThePageSaysThatAnApprovalStands(t *testing.T) {
 		return string(b)
 	}
 	plain := f.ask(t, "1", "carol", planOf(t, topic, bucket))
-	if text := page(plain); !strings.Contains(text, "An approval here stands for 7 days") || !strings.Contains(text, "A denial of any request of this pipeline ends it") {
+	if text := page(plain); !strings.Contains(text, "An approval here stands for 7 days") || !strings.Contains(text, "A denial of any request of this target ends it") {
 		t.Error("the page of a request whose approval would stand does not say so")
 	}
 	// A risky request or one that destroys is never repeated, so its page does not say it.
@@ -1305,7 +1349,7 @@ func TestRepeatCleanupLeavesWhatDidNotChange(t *testing.T) {
 	}
 
 	// What is kept for a target that is no longer in the policy is removed.
-	if _, err := putJSON(ctx, f.svc.Store, keptKey("gone"), kept{Denials: []keptDenial{{Who: "x", At: f.now}}}, ""); err != nil {
+	if _, err := putJSON(ctx, f.svc.Store, keptKey("gone"), kept{Denied: f.now}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.svc.forgetApprovals(ctx); err != nil {
@@ -1318,21 +1362,12 @@ func TestRepeatCleanupLeavesWhatDidNotChange(t *testing.T) {
 		t.Errorf("the record of a target that is there: %v", err)
 	}
 
-	// Denials are kept within bounds too: the latest of each pipeline, for as long as an
-	// approval could stand, and no more than a fixed number of them.
-	var many kept
-	for i := 0; i < maxKeptDenials+50; i++ {
-		many.Denials = append(many.Denials, keptDenial{Who: fmt.Sprint("p", i), At: f.now.Add(-time.Duration(i) * time.Minute)})
-	}
-	many.Denials = append(many.Denials, keptDenial{Who: "old", At: f.now.Add(-MaxRepeat - time.Hour)})
-	f.svc.trim(&many)
-	few := kept{Denials: []keptDenial{{Who: "old", At: f.now.Add(-MaxRepeat - time.Hour)}, {Who: "new", At: f.now.Add(-MaxRepeat + time.Hour)}}}
-	f.svc.trim(&few)
-	if len(few.Denials) != 1 || few.Denials[0].Who != "new" {
-		t.Errorf("a denial older than any approval may stand: %+v", few.Denials)
-	}
-	if len(many.Denials) != maxKeptDenials || many.Denials[0].Who != "p0" || many.Denials[maxKeptDenials-1].Who != fmt.Sprint("p", maxKeptDenials-1) {
-		t.Errorf("%d denials kept, the first of %v", len(many.Denials), many.Denials[0].Who)
+	// The time of the last denial is kept for as long as an approval could stand, and no longer.
+	recent, old := kept{Denied: f.now.Add(-MaxRepeat + time.Hour)}, kept{Denied: f.now.Add(-MaxRepeat - time.Hour)}
+	f.svc.trim(&recent)
+	f.svc.trim(&old)
+	if recent.Denied.IsZero() || !old.Denied.IsZero() {
+		t.Errorf("the time of a denial: recent %v, old %v", recent.Denied, old.Denied)
 	}
 }
 

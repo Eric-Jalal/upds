@@ -97,6 +97,11 @@ type Request struct {
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
+	// RunDigest is a digest of the claims of the run's token as they came, without the ones
+	// that number a run and the ones that say who started it. Run holds each claim as a text
+	// of bounded length and leaves out a claim that is an object. This digest leaves nothing
+	// out, so that two runs are the same pipeline only when their tokens say the same.
+	RunDigest string `json:"run_digest,omitempty"`
 	// StandsFor is how long, in seconds, an approval of this request stands for later requests
 	// of its pipeline: the target's repeat_within when the request was made. It is zero when
 	// the rule was off then, and for a request the rule never decides. The approval page says

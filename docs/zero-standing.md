@@ -91,7 +91,8 @@ days. With it, an apply is granted without a person when all of this holds:
   say who started it. That is the issuer and the subject, the repository, branch, environment
   and workflow where the token names them, how the run was started (a push, by hand, on a
   schedule), and also any claim that upds has never heard of: an unknown claim narrows what
-  counts as the same pipeline, and never widens it. A target that lets several repositories or
+  counts as the same pipeline, and never widens it. The claims are compared as they came, also
+  where one is too long or of a shape that the request does not keep. A target that lets several repositories or
   branches ask does not let one of them rest on an approval given to another. On a target that takes requests from pull request comments
   (`require_lock`), the run of every comment has the same token, so the pull request that
   holds the target's lock is part of it: what people approved for one pull request does not
@@ -110,13 +111,14 @@ days. With it, an apply is granted without a person when all of this holds:
   whatever the policy says at that moment. A rule that is turned on or made longer while a
   request waits changes nothing for that request: nobody was told. A rule that is made shorter
   or turned off does, at once: an approval stands for the shorter of the two;
-* nobody has denied a request of that pipeline since. A person who denies has seen something
-  they did not like, and what the pipeline was approved for before is then asked for again. The
-  denial is recorded only once that has taken hold, and it goes by the pipeline's token alone,
-  whatever the runner reports about the run and whichever pull request it was for. An approval
-  that was decided before a denial does not come to stand afterwards either, when its grant
-  was still being made. A denial that loses to an approval given at the very same moment is
-  not recorded on the request, and ends what stood all the same: the log says so;
+* nobody has denied a request of the target since. A person who denies has seen something they
+  did not like. Which other runs that says something about, the service cannot tell, so
+  everything that stood for the target ends: every pipeline of it is asked for once more,
+  whichever branch, pull request or way of starting the denied run had. The denial is recorded
+  only once that has taken hold. An approval that was decided before a denial does not come to
+  stand afterwards either, when its grant was still being made. A denial that loses to an
+  approval given at the very same moment is not recorded on the request, and ends what stood
+  all the same: the log says so;
 * as many of those people as the target asks for today are still approvers of the target, each
   under the same enrolment as then: a name that was reset or given to someone else since is not
   the person who approved. On a
@@ -140,7 +142,10 @@ change that turns it on or makes it longer is marked as one that lets more throu
 
 Off is off. On a target without the rule, making a request looks nothing up for it, and an
 approval keeps nothing. Only a denial still does something there: it ends what may stand from a
-time when the rule was on, and writes down when it was.
+time when the rule was on, and writes down when it was. If that cannot be written, the denial
+is recorded all the same and the log says so. On a target with the rule it is the other way
+round: a denial that cannot take back what stands is not recorded, and the approver is told to
+try again.
 
 The rule needs a token that stays the same from one commit to the next, apart from the claims
 that number a run. Where an issuer puts the commit into the subject of its tokens, or something
@@ -150,8 +155,9 @@ nothing, and lets nothing through.
 
 What the broker keeps for the rule is one small document per target: the sets of permissions
 people approved, at most 200 of them, of each the latest two approvals per pipeline, at most
-64, and the time of the last denial of each pipeline, at most 200. A pipeline is kept as a
-digest, and an approver as a name with a digest of their enrolment. Nothing older than thirty
+64, and the time of the last denial. A pipeline is kept as a digest, an approver as a name with
+a digest of their enrolment, and of who started a run the login and the id that such a check
+compares, no address and no groups. Nothing older than thirty
 days stays, and nothing of a target that has left the policy. A document that cannot be read
 is replaced by an empty one: nothing of it stands. Looking for a repeat reads that document
 once and each approver it names once, however many applies a target has had.

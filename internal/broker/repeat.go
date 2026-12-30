@@ -29,14 +29,22 @@ import (
 // It is off unless a target turns it on, and it is narrow on purpose:
 //
 //   - only for an apply whose permissions hold nothing risky and whose plan destroys nothing,
+//     and only on an earlier approval of such a request,
 //   - only when all of its permissions were in one earlier request, not gathered from several,
-//   - only for the same pipeline that people approved for: the same issuer and subject, the
-//     same repository and branch, the same of every claim the target restricts, and on a
-//     target that works by pull request comments the same pull request,
+//   - only for the same pipeline that people approved for: every claim of the run's token is
+//     the same, except the ones that number a run and the ones that say who started it, the
+//     grant goes to the same identity, what the runner reports about repository, branch and
+//     pull request is the same, and on a target that works by pull request comments it is the
+//     same pull request (see pipelineItems),
 //   - only for a grant that lasts no longer than the one they approved,
-//   - only when people approved that request, as many of them as the target asks for today and
-//     each of them still an approver of the target,
+//   - only when people approved that request and its grant was made, within the time the
+//     target sets today and within the time the request's own page told them, counted from
+//     when the first of them decided,
+//   - only when as many of them as the target asks for today are still approvers of the
+//     target, each under the same enrolment, and none of them the starter of this run or of
+//     that one where the target asks for an approver other than the starter,
 //   - only while the target is what it was when they approved,
+//   - only while no person has denied a request of the target since they decided,
 //   - and a grant made by this rule is not itself something to repeat: after the window, a
 //     person is asked again.
 //
@@ -52,25 +60,17 @@ const MaxRepeat = 30 * 24 * time.Hour
 // different sets of permissions, and of each set only the latest approvals matter.
 const (
 	maxKeptSets        = 200
-	maxKeptApprovals   = 64  // of one set, over all pipelines
-	maxKeptPerPipeline = 2   // of one set, for one pipeline of one state of the target
-	maxKeptDenials     = 200 // the latest denial of each pipeline
+	maxKeptApprovals   = 64 // of one set, over all pipelines
+	maxKeptPerPipeline = 2  // of one set, for one pipeline of one state of the target
 )
 
 // kept is what the service keeps of the approvals people gave for one target, for the repeat
 // rule. It is one document per target, so that looking for a repeat is one read.
 type kept struct {
 	Sets []keptSet `json:"sets"`
-	// Denials are the pipelines of which a person denied a request, each with when. An
-	// approval that was decided before the denial does not stand, also when its grant is made
-	// after it.
-	Denials []keptDenial `json:"denials,omitempty"`
-}
-
-// keptDenial is the last time a person denied a request of a pipeline.
-type keptDenial struct {
-	Who string    `json:"who"` // the pipeline, by its token's claims alone (pipeline.Proven)
-	At  time.Time `json:"at"`
+	// Denied is the last time a person denied a request of the target. An approval that was
+	// decided before it does not stand, also when its grant is made after it.
+	Denied time.Time `json:"denied,omitzero"`
 }
 
 // keptSet is one set of permissions people approved, with the latest approvals of it.
@@ -95,10 +95,8 @@ type keptApproval struct {
 	// Target is the target's digest when the request was made. A target that changed since is
 	// another target.
 	Target string `json:"target"`
-	// Who says which pipeline asked, and Proven the same by its token's claims alone: two
-	// digests (see pipeline).
+	// Who says which pipeline asked: a digest (see pipelineOf).
 	Who       string   `json:"who"`
-	Proven    string   `json:"proven"`
 	TTL       int64    `json:"ttl"`       // seconds the grant was approved for
 	Approvers []string `json:"approvers"` // people, never the policy
 	// Enrolled says, for each approver, which enrolment under that name approved: a digest of
@@ -134,17 +132,26 @@ var personClaims = map[string]bool{"actor": true, "actor_id": true, "user_login"
 // which one a run is for, and what people approved for one does not stand for another.
 var pipelineReported = []string{"repository", "pull_request", "branch", "project", "workspace"}
 
-// pipeline says which pipeline a request comes from, as two digests: of everything that is
-// compared, and of the part of it that the token proves.
-type pipeline struct {
-	All    string
-	Proven string
+// claimsDigest is a digest of a token's claims as they came, without the ones that number a run
+// and the ones that say who started it.
+func claimsDigest(claims map[string]any) string {
+	stay := map[string]any{}
+	for claim, v := range claims {
+		if !countClaims[claim] && !personClaims[claim] {
+			stay[claim] = v
+		}
+	}
+	b, err := json.Marshal(stay) // the keys of a map are written in order
+	if err != nil {
+		return "unread " + newToken(8) // like no other, so that it is the same pipeline as nothing
+	}
+	return digest(string(b))
 }
 
-// pipelineOf says which pipeline a request comes from.
-func pipelineOf(t *Target, r *Request) pipeline {
-	items := pipelineItems(t, r)
-	return pipeline{All: digest(pipelineKey(items)), Proven: digest(pipelineKey(proven(items)))}
+// pipelineOf says which pipeline a request comes from, as a digest of everything that is
+// compared.
+func pipelineOf(t *Target, r *Request) string {
+	return digest(pipelineKey(pipelineItems(t, r)))
 }
 
 // pipelineItems lists what says which pipeline a request comes from.
@@ -161,6 +168,12 @@ func pipelineItems(t *Target, r *Request) map[string]string {
 		if !countClaims[claim] && !personClaims[claim] {
 			who[claim] = v
 		}
+	}
+	// The claims as they came, in one digest. What the request keeps of a claim is a text of
+	// bounded length, and a claim that is an object is not kept at all. Whatever was lost
+	// there still narrows.
+	if r.RunDigest != "" {
+		who["claims"] = r.RunDigest
 	}
 	for claim := range t.Claims {
 		if _, ok := who[claim]; !ok && !countClaims[claim] && !personClaims[claim] {
@@ -223,39 +236,35 @@ func pipelineKey(who map[string]string) string {
 	return b.String()
 }
 
-// forgetPipeline takes back what is kept of a pipeline's approvals for a target. A person who
-// denies a request of a pipeline has seen something they did not like. What the same pipeline
-// was approved for before must not go on being granted without a person after that.
+// forgetTarget takes back everything that stands for a target, and writes down when. A person
+// who denies a request has seen something they did not like. Which other runs that says
+// something about, the service cannot tell: a denial of a run that was started by hand says as
+// much about the next push, and one on a pull request as much about the branch it will be
+// merged to. So nothing that people approved for the target before goes on being granted
+// without a person. Every pipeline of the target is asked for once more.
 //
-// The pipeline is told by its token's claims alone here. What a runner reports about a run is
-// the runner's choice: it may narrow a repeat, and it must not narrow a take-back. The same
-// goes for the pull request: a denial on one pull request ends what stands for every pull
-// request of the pipeline.
-//
-// The time of the denial is written down too. An approval of the pipeline that was decided
-// before it, and whose grant is still being made, is not kept when that grant is made.
-func (s *Service) forgetPipeline(ctx context.Context, t *Target, r *Request) error {
-	who, now := pipelineOf(t, r).Proven, s.now()
+// The time is written down because an approval may have been decided before the denial while
+// its grant is still being made. It is not kept when that grant is made.
+func (s *Service) forgetTarget(ctx context.Context, t *Target) error {
+	now := s.now()
 	return s.changeKept(ctx, t.Name, func(k *kept) {
-		for i := range k.Sets {
-			k.Sets[i].Approvals = slices.DeleteFunc(k.Sets[i].Approvals, func(a keptApproval) bool { return a.Proven == who })
-		}
-		k.Denials = slices.DeleteFunc(k.Denials, func(d keptDenial) bool { return d.Who == who })
-		k.Denials = append(k.Denials, keptDenial{Who: who, At: now})
+		k.Sets = nil
+		k.Denied = now
 	})
 }
 
-// deniedSince reports whether a person denied a request of a pipeline, told by its token's
-// claims alone, after an approval of it was decided. An approval with no time of decision
-// counts as decided before everything.
-func deniedSince(k *kept, proven string, decided time.Time) bool {
-	return slices.ContainsFunc(k.Denials, func(d keptDenial) bool { return d.Who == proven && decided.Before(d.At) })
+// deniedSince reports whether a person denied a request of the target after an approval was
+// decided. An approval with no time of decision counts as decided before everything.
+func deniedSince(k *kept, decided time.Time) bool {
+	return decided.Before(k.Denied)
 }
 
-// starterOf is who started a run, in the claims that say so, with the issuer they are from.
+// starterOf is who started a run: the claims that are compared when the service asks whether an
+// approver started it, and the issuer they are from. Nothing else about the person is kept, no
+// address and no groups.
 func starterOf(r *Request) map[string]string {
 	starter := map[string]string{}
-	for claim := range personClaims {
+	for _, claim := range []string{"actor", "actor_id", "user_login", "build_creator"} {
 		if v := r.Run[claim]; v != "" {
 			starter[claim] = v
 		}
@@ -295,18 +304,6 @@ func decidedAt(r *Request) (first time.Time) {
 	return first
 }
 
-// proven is which pipeline asked by what its token says alone: without what the runner reported
-// and without the pull request, which no token names.
-func proven(who map[string]string) map[string]string {
-	out := map[string]string{}
-	for k, v := range who {
-		if !strings.HasPrefix(k, "reported:") && !strings.HasPrefix(k, "lock:") {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 // people returns the approvers of a request who are persons.
 func people(r *Request) (names []string) {
 	for _, d := range r.Approvals {
@@ -343,16 +340,15 @@ func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 	}
 	perms := append([]string{}, r.Permissions...)
 	sort.Strings(perms)
-	who := pipelineOf(t, r)
-	a := keptApproval{Request: r.ID, At: s.now(), Decided: decidedAt(r), Starter: starterOf(r), Target: r.TargetDigest, Who: who.All, Proven: who.Proven,
+	a := keptApproval{Request: r.ID, At: s.now(), Decided: decidedAt(r), Starter: starterOf(r), Target: r.TargetDigest, Who: pipelineOf(t, r),
 		TTL: r.TTL, Approvers: names, Enrolled: map[string]string{}, Within: within}
 	for _, name := range names {
 		a.Enrolled[name] = s.enrolment(ctx, name)
 	}
 	err := s.changeKept(ctx, t.Name, func(k *kept) {
-		if deniedSince(k, a.Proven, a.Decided) {
-			// A person denied a request of this pipeline while this grant was being made.
-			// The approval was decided before that, and the denial ended it.
+		if deniedSince(k, a.Decided) {
+			// A person denied a request of the target while this grant was being made. The
+			// approval was decided before that, and the denial ended it.
 			return
 		}
 		digest := setDigest(perms)
@@ -398,7 +394,7 @@ func (s *Service) changeKept(ctx context.Context, target string, change func(*ke
 		switch {
 		case unreadable:
 			// written whatever the change was
-		case len(k.Sets) == 0 && len(k.Denials) == 0 && ver == "":
+		case len(k.Sets) == 0 && k.Denied.IsZero() && ver == "":
 			return nil // nothing was there and nothing is to be kept
 		case string(before) == string(after):
 			return nil // nothing changed
@@ -447,10 +443,8 @@ func (s *Service) trim(k *kept) {
 	}
 	k.Sets = sets
 	// A denial matters for as long as an approval decided before it could still stand.
-	k.Denials = slices.DeleteFunc(k.Denials, func(d keptDenial) bool { return now.Sub(d.At) > MaxRepeat })
-	sort.SliceStable(k.Denials, func(i, j int) bool { return k.Denials[i].At.After(k.Denials[j].At) })
-	if len(k.Denials) > maxKeptDenials {
-		k.Denials = k.Denials[:maxKeptDenials]
+	if now.Sub(k.Denied) > MaxRepeat {
+		k.Denied = time.Time{}
 	}
 }
 
@@ -503,7 +497,7 @@ func (s *Service) repeatOf(ctx context.Context, p *Policy, t *Target, r *Request
 			if window <= 0 || a.Decided.IsZero() || now.Sub(a.Decided) > window || a.Decided.After(now) || a.Target != r.TargetDigest || a.Request == r.ID {
 				continue
 			}
-			if a.Who != who.All || r.TTL > a.TTL || deniedSince(&k, a.Proven, a.Decided) {
+			if a.Who != who || r.TTL > a.TTL || deniedSince(&k, a.Decided) {
 				continue
 			}
 			candidates = append(candidates, a)
