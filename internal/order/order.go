@@ -1,18 +1,18 @@
 package order
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/Eric-Jalal/upds/internal/strict"
 )
 
 // Version is the version of the order and receipt formats.
@@ -140,7 +140,7 @@ func (o *Order) wellFormed() error {
 		return fmt.Errorf("order: a grant ends after it was issued, and at most %s later", MaxGrant)
 	}
 	for i, p := range o.Permissions {
-		if p == "" || strings.ContainsAny(p, " \t\r\n") || (i > 0 && p == o.Permissions[i-1]) {
+		if p == "" || strings.IndexFunc(p, unicode.IsSpace) >= 0 || (i > 0 && p == o.Permissions[i-1]) {
 			return fmt.Errorf("order: permission %d is empty, holds a space or is listed twice", i+1)
 		}
 	}
@@ -351,125 +351,9 @@ func OpenPoll(e *Envelope, issuer string, now time.Time, grantorOf func(target s
 
 // strictJSON decodes one JSON value the way every reader must agree on. A grantor must not
 // carry out an order it only half understands, and two readers of the same signed bytes must
-// read the same order. So it refuses:
-//
-//   - a field this version does not know, or a known field under another spelling (Go's own
-//     decoder matches names without regard to case),
-//   - a name that appears twice in one object, in any spelling (decoders differ on which wins),
-//   - anything after the value.
-func strictJSON(b []byte, into any) error {
-	if err := noDuplicates(b); err != nil {
-		return err
-	}
-	if err := exactNames(b, reflect.TypeOf(into)); err != nil {
-		return err
-	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(into); err != nil {
-		return err
-	}
-	return nil
-}
-
-// noDuplicates walks the tokens of one JSON value and refuses an object that holds a name twice
-// (in any spelling), and anything after the value.
-func noDuplicates(b []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.UseNumber()
-	var walk func() error
-	walk = func() error {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		delim, isDelim := tok.(json.Delim)
-		if !isDelim {
-			return nil
-		}
-		switch delim {
-		case '{':
-			seen := map[string]bool{}
-			for dec.More() {
-				name, err := dec.Token()
-				if err != nil {
-					return err
-				}
-				key := strings.ToLower(fmt.Sprint(name))
-				if seen[key] {
-					return fmt.Errorf("the name %q appears twice in one object", name)
-				}
-				seen[key] = true
-				if err := walk(); err != nil {
-					return err
-				}
-			}
-		case '[':
-			for dec.More() {
-				if err := walk(); err != nil {
-					return err
-				}
-			}
-		}
-		_, err = dec.Token() // the closing bracket
-		return err
-	}
-	if err := walk(); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("something follows the value")
-	}
-	return nil
-}
-
-// exactNames checks that every name in the value is spelled exactly as the type's JSON field,
-// through nested structs and lists of structs. Maps are free: their names are data.
-func exactNames(b []byte, t reflect.Type) error {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	switch t.Kind() {
-	case reflect.Struct:
-		if t == reflect.TypeOf(time.Time{}) {
-			return nil
-		}
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(b, &obj); err != nil {
-			return err
-		}
-		fields := map[string]reflect.Type{}
-		for i := 0; i < t.NumField(); i++ {
-			name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
-			if name != "" && name != "-" {
-				fields[name] = t.Field(i).Type
-			}
-		}
-		for name, raw := range obj {
-			ft, known := fields[name]
-			if !known {
-				return fmt.Errorf("unknown field %q", name)
-			}
-			if err := exactNames(raw, ft); err != nil {
-				return err
-			}
-		}
-	case reflect.Slice:
-		if t.Elem().Kind() != reflect.Struct {
-			return nil
-		}
-		var items []json.RawMessage
-		if err := json.Unmarshal(b, &items); err != nil {
-			return err
-		}
-		for _, raw := range items {
-			if err := exactNames(raw, t.Elem()); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
+// read the same order. So it refuses a field this version does not know, a known field under
+// another spelling, a name that appears twice in one object, and anything after the value.
+func strictJSON(b []byte, into any) error { return strict.JSON(b, into) }
 
 // PeekOrder reads the order in an envelope without checking its signature. Nothing in the
 // result is to be believed. It is for a party that reads its own stored envelopes, and for
