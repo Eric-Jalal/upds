@@ -110,6 +110,13 @@
   </section>
   {{end}}
 
+  {{with .Space}}
+  <section class="warn">
+    <h2>This grant takes {{.Chars}} of the {{.Limit}} characters the role has</h2>
+    <p>On AWS a grant is an inline policy of the role, and AWS takes at most {{.Limit}} characters for all inline policies of a role together. This target lets {{.Slots}} runs hold a grant at the same time. While this one is held, another run's grant may not fit, and would fail after its approval.</p>
+  </section>
+  {{end}}
+
   {{if .R.AboveProject}}
   <section class="warn">
     <h2>{{len .R.AboveProject}} {{plural (len .R.AboveProject) "permission applies" "permissions apply"}} above the project</h2>
