@@ -182,4 +182,30 @@ deletes it.</p>
 <p>What such a server says about a run is its own word: which pull request, whose it is and who
 commented. No token proves it. The approval page shows it as reported by the runner, and no rule rests
 on it.</p>
+
+<h2>Where GitHub runs the jobs, no runner waits</h2>
+<div class="noted">
+  <p>In the run above, the job waits for the approval on a runner. On GitHub the wait can leave the
+  runner. The workflow gets two jobs. The first plans, asks, and ends. The second names an environment
+  whose protection rule is the approval service, so GitHub holds it and starts no runner for it. When
+  the grant is made, the service tells GitHub, and the job starts.</p>
+  <aside class="note"><b>State</b>Built, after v1.0.0: a target's <code>gate</code>, and
+  <code>upds request</code> with <code>--gate</code> and <code>--claim</code>. Tested against a stand-in
+  made from GitHub's pages. It has not run against GitHub: that takes a GitHub App, and none has been
+  made for it.</aside>
+</div>
+<figure class="fig wide">
+  <div class="scroll">{{figGate}}</div>
+  <figcaption><b>FIG. 11</b>The same run as one job and as two. With a gate nothing runs between the
+  request and the grant. The minutes are an example. A person may take far longer than three minutes,
+  and a job that never gets an answer fails after {{n "github_rule_wait_days"}} days, by GitHub's
+  page.</figcaption>
+</figure>
+<p>The job that starts takes the request over with its own token. GitHub writes the environment into
+the token of a job it let in, so the service knows that the job passed the gate, and the cloud can ask
+for the same before it lets a job become the deploy identity. The saved plan does not travel as an
+artifact of the run. The service keeps it sealed and hands it to that job alone.</p>
+<p>The gate decides nothing. A grant is made by approvals, as before. GitHub's question says only that
+a job waits, and one that is forged or sent twice can at most make the service repeat what the
+request's state already is.</p>
 {{end}}
