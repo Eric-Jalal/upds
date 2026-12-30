@@ -52,9 +52,16 @@ func (g *grantFlags) permissions(planPath, platform string) ([]string, error) {
 	set = append(set, g.extra...)
 	set = dedupe(set)
 	if g.denyRisk {
+		// Risky by a rule of upds, or marked as sensitive by the manifest that asks for it.
+		marked := map[string]bool{}
+		for _, u := range rep.Usages() {
+			if u.Platform == platform && u.Risk != "" {
+				marked[u.Permission] = true
+			}
+		}
 		var risky []string
 		for _, p := range set {
-			if risk.Classify(platform, p) != "" {
+			if marked[p] || risk.Classify(platform, p) != "" {
 				risky = append(risky, p)
 			}
 		}

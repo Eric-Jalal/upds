@@ -26,8 +26,8 @@
     "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
   },
   "example_needed_risky": {
-    "value": 5,
-    "source": "upds permissions examples/gcp-app/plan-create.json, release v1.0.0"
+    "value": 7,
+    "source": "upds permissions examples/gcp-app/plan-create.json, after v1.0.0: five by the tool's own rules, and two that their manifests list as sensitive, which release v1.0.0 did not count"
   },
   "example_needed_in_owner": {
     "value": 50,

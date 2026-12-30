@@ -80,7 +80,8 @@ upds request plan.json --plan-file tf.plan</pre>
   <p>The approver gets a link on their phone. The page shows the repository, the branch, the commit and
   who started the run, what will be created, changed and destroyed, and every permission with the call
   that needs it. The permissions that can widen access, act as another identity or read secrets come
-  first. In this change there are {{n "example_needed_risky"}}.</p>
+  first, and with them the ones a manifest's author marked as sensitive. In this change there are
+  {{n "example_needed_risky"}}.</p>
   <aside class="note"><b>What the passkey signs</b>A digest of the request: every permission, the identity
   that receives them, the SHA-256 of the saved plan, the grant length and the decision. An approval can
   later be shown to cover exactly what was granted.</aside>

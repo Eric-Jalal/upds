@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,15 +209,27 @@ func (r *Request) Actor() string {
 }
 
 // ApprovalHash is the digest of everything an approval of the request covers. For a request to
-// grant: the id, the target, the phase, the platform, who receives the grant, the plan, the
-// grant's length, the permissions, and how long the approval stands for later requests where
-// it does (the target's repeat_within). For a proposal of a new policy: its kind, its id, the
-// digest of the policy text and the version it replaces.
+// grant it is the SHA-256 of ApprovalText: the id, the target, the phase, the platform, who
+// receives the grant, the plan, the grant's length, how long the approval stands for later
+// requests, and the permissions. For a proposal of a new policy: its kind, its id, the digest of
+// the policy text and the version it replaces.
 //
 // An approval names this digest: a passkey signs a challenge made from it, the decision and a
 // nonce, and a one-time code is taken only for the digest the page showed. A grant order
 // carries it.
 func ApprovalHash(r *Request) string { return hashOf(r) }
+
+// ApprovalDigest is ApprovalHash for a request that is being made. It refuses a request that
+// has no digest: one with a member that holds a line break, which in the text the digest is
+// taken over could pass for two members.
+func ApprovalDigest(r *Request) (string, error) {
+	if r.Kind != KindPolicy {
+		if member := plainLines(r); member != "" {
+			return "", fmt.Errorf("the request's %s holds a line break, so the request has no digest and cannot be approved", member)
+		}
+	}
+	return hashOf(r), nil
+}
 
 // hashOf is the digest of everything an approval covers.
 func hashOf(r *Request) string {
@@ -229,16 +242,45 @@ func hashOf(r *Request) string {
 		sum := sha256.Sum256(b)
 		return hex.EncodeToString(sum[:])
 	}
-	// StandsFor is left out when it is zero, so that the digest of a request that stands for
-	// nothing is what it has always been.
-	b, _ := json.Marshal(struct {
-		ID, Target, Phase, Platform, Grantee, PlanSHA256 string
-		TTL                                              int64
-		Permissions                                      []string
-		StandsFor                                        int64 `json:",omitempty"`
-	}{r.ID, r.Target, r.Phase, r.Platform, r.Grantee, r.PlanSHA256, r.TTL, r.Permissions, r.StandsFor})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return digest(ApprovalText(r))
+}
+
+// ApprovalText is what the digest of a request to grant is taken over: a text that any program
+// in any language writes the same way (the specification, document 2, R-14). One member on a
+// line, each line ended by a line feed, the permissions last, one on a line, with their number
+// before them.
+//
+// No member may hold a line feed or a carriage return, or one member could pass for two. A
+// request is checked for that when it is made (plainLines).
+func ApprovalText(r *Request) string {
+	var b strings.Builder
+	b.WriteString("upds-request/v1\n")
+	for _, m := range [][2]string{{"id", r.ID}, {"target", r.Target}, {"phase", r.Phase}, {"platform", r.Platform}, {"grantee", r.Grantee}, {"plan", r.PlanSHA256}} {
+		b.WriteString(m[0] + ":" + m[1] + "\n")
+	}
+	fmt.Fprintf(&b, "seconds:%d\nstands:%d\npermissions:%d\n", r.TTL, r.StandsFor, len(r.Permissions))
+	for _, p := range r.Permissions {
+		b.WriteString(p + "\n")
+	}
+	return b.String()
+}
+
+// plainLines reports which member of a request holds a line feed or a carriage return, if any.
+// Such a request has no digest: in the text the digest is taken over, one member could pass for
+// two.
+func plainLines(r *Request) string {
+	members := map[string]string{"id": r.ID, "target": r.Target, "phase": r.Phase, "platform": r.Platform, "grantee": r.Grantee, "plan_sha256": r.PlanSHA256}
+	for _, name := range []string{"id", "target", "phase", "platform", "grantee", "plan_sha256"} {
+		if strings.ContainsAny(members[name], "\n\r") {
+			return name
+		}
+	}
+	for _, p := range r.Permissions {
+		if strings.ContainsAny(p, "\n\r") {
+			return "permissions"
+		}
+	}
+	return ""
 }
 
 // Challenge is what a passkey signs for a decision on a request: a digest of the request hash,

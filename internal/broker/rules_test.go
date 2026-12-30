@@ -6,6 +6,10 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/Eric-Jalal/upds/internal/derive"
+	"github.com/Eric-Jalal/upds/internal/manifest"
+	"github.com/Eric-Jalal/upds/internal/registry"
 )
 
 // A plan-phase request on a target with plan_reads: auto is granted at once, by a rule of the
@@ -85,4 +89,63 @@ func (s *meddlingStore) Put(ctx context.Context, key string, value []byte, ifVer
 		}
 	}
 	return s.Store.Put(ctx, key, value, ifVersion)
+}
+
+// A manifest can mark a permission as sensitive that no rule of upds knows as risky. The
+// manifest's author asks for a second look, and gets one: such a read is not granted by the
+// rule for a plan's reads, and the request needs as many approvals as a risky one.
+func TestAPermissionItsManifestMarksIsRisky(t *testing.T) {
+	ctx := context.Background()
+	ledger := func(risk string) *manifest.Manifest {
+		m, err := manifest.ParseYAML([]byte(`upds: "1.1"
+resource: gcp/demo/ledger
+platform: gcp
+permission_model: gcp-iam
+aliases:
+  terraform: [example_ledger]
+provider: {name: example/example}
+actions:
+  read:
+    operations:
+      - call: demo.ledgers.get
+        permissions: [demo.ledgers.get]
+`+risk+`provenance:
+  method: documentation
+`), "ledger.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if errs := manifest.Validate(m); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		return m
+	}
+	config := strings.Replace(testConfig, "distinct_approver: true", "distinct_approver: true\n    plan_reads: auto", 1)
+	ask := func(m *manifest.Manifest) (*fixture, *Request) {
+		f := newFixture(t, config)
+		f.svc.Registry = registry.FromLayers(registry.Layers{Operator: []*manifest.Manifest{m}})
+		r, _, err := f.svc.Create(ctx, f.token(map[string]any{"actor": "carol"}), CreateInput{Target: "prod", Phase: PhasePlan, Types: []string{"example_ledger"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f, r
+	}
+	// The control: the same read with no mark is a plain read, granted by the rule.
+	if _, r := ask(ledger("")); r.Status != StatusGranted || r.Risky != 0 {
+		t.Fatalf("a plain read under plan_reads: auto: status %s, %d risky", r.Status, r.Risky)
+	}
+	f, r := ask(ledger("risk:\n  sensitive_permissions: [demo.ledgers.get]\n"))
+	if r.Status != StatusPending || r.Risky != 1 || r.Needed != 2 {
+		t.Fatalf("a read its manifest marks as sensitive: status %s, %d risky, %d approvals needed", r.Status, r.Risky, r.Needed)
+	}
+	if len(f.granter.grants) != 0 {
+		t.Error("a sensitive read was granted with no person")
+	}
+	marked := false
+	for _, u := range r.Usages {
+		marked = marked || (u.Permission == "demo.ledgers.get" && u.Risk == derive.MarkedSensitive)
+	}
+	if !marked {
+		t.Errorf("the people who approve are not shown the mark: %+v", r.Usages)
+	}
 }

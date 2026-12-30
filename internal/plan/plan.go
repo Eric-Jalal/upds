@@ -10,7 +10,8 @@ import (
 	"strings"
 )
 
-// Change is one managed resource in a plan, with the lifecycle actions the runner will perform.
+// Change is one managed resource in a plan, with the lifecycle actions the runner will perform,
+// or a data source the apply will read.
 type Change struct {
 	Address  string
 	Type     string
@@ -20,8 +21,11 @@ type Change struct {
 	Actions    []string
 	RawActions []string
 	Replace    bool
-	Before     any
-	After      any
+	// Data marks a data source that the plan could not read yet, because what it asks for is
+	// known only after the apply. The apply reads it.
+	Data   bool
+	Before any
+	After  any
 	// AfterUnknown marks attributes known only after apply.
 	AfterUnknown any
 	// Configured holds the attribute paths written in source, or nil when the plan has no
@@ -90,8 +94,20 @@ func Parse(r io.Reader, tool string, includeRefresh bool) (*Plan, error) {
 	configured := configuredByAddress(doc.Configuration.RootModule, "")
 	p := &Plan{Tool: tool, TerraformVersion: doc.TerraformVersion}
 	for _, rc := range doc.ResourceChanges {
+		if rc.Mode == "data" && len(rc.Change.Actions) == 1 && rc.Change.Actions[0] == "read" {
+			// A data source stands among a plan's changes when the plan could not read it yet.
+			// The apply reads it, and needs the permission to. The ones a plan did read are not
+			// among its changes.
+			p.Changes = append(p.Changes, &Change{
+				Address: rc.Address, Type: rc.Type, Provider: rc.ProviderName, Data: true,
+				Actions: []string{"read"}, RawActions: rc.Change.Actions,
+				Before: rc.Change.Before, After: rc.Change.After, AfterUnknown: rc.Change.AfterUnknown,
+				Configured: configured[stripIndex(rc.Address)],
+			})
+			continue
+		}
 		if rc.Mode != "managed" {
-			continue // data sources only read and are refreshed during plan
+			continue
 		}
 		actions, replace := Classify(rc.Change.Actions, includeRefresh)
 		if len(actions) == 0 {

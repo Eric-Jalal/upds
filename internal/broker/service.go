@@ -284,9 +284,14 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 		// open it, and an approval stands for what its page said and no more.
 		r.StandsFor = int64(time.Duration(t.RepeatWithin) / time.Second)
 	}
+	// The digest people approve is taken over a text with one member on a line.
+	hash, err := ApprovalDigest(r)
+	if err != nil {
+		return nil, "", refuse(422, "%s", err.Error())
+	}
 	poll := newToken(32)
 	r.PollHash = digest(poll)
-	r.Hash = hashOf(r)
+	r.Hash = hash
 	r.event(now, fmt.Sprintf("asked for %d permissions on %s", len(r.Permissions), r.Grantee))
 	if err := s.link(ctx, in.Previous, r); err != nil {
 		return nil, "", err
@@ -344,15 +349,28 @@ func (s *Service) autoGrantable(t *Target, r *Request) bool {
 	for _, p := range t.Extra {
 		extra[p] = true
 	}
+	risky := riskyOf(r)
 	for _, p := range r.Permissions {
 		if extra[p] {
 			continue
 		}
-		if !derive.IsReadPermission(t.Platform, p) || risk.Classify(t.Platform, p) != "" {
+		if !derive.IsReadPermission(t.Platform, p) || risky[p] {
 			return false
 		}
 	}
 	return true
+}
+
+// riskyOf are the permissions of a request that need a second look: the ones a rule of upds
+// knows as risky, and the ones their manifest marks as sensitive.
+func riskyOf(r *Request) map[string]bool {
+	out := map[string]bool{}
+	for _, u := range r.Usages {
+		if u.Risk != "" {
+			out[u.Permission] = true
+		}
+	}
+	return out
 }
 
 // derive computes the report for the request's phase.
@@ -454,8 +472,9 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 		r.Usages = append(r.Usages, derive.Usage{Permission: p, Platform: t.Platform, Write: !derive.IsReadPermission(t.Platform, p),
 			Risk: risk.Classify(t.Platform, p), NeededBy: []string{"target " + t.Name + ": extra permission every grant carries"}})
 	}
+	risky := riskyOf(r)
 	for _, p := range r.Permissions {
-		if risk.Classify(t.Platform, p) != "" {
+		if risky[p] || risk.Classify(t.Platform, p) != "" {
 			r.Risky++
 		}
 	}
