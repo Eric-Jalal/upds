@@ -43,6 +43,8 @@ For a gate the app also has:
 **2. The approval service.** It gets `webhook: true` under `github:`, and the webhook's secret in
 `UPDS_GITHUB_WEBHOOK_SECRET` (16 characters or more, for example from `openssl rand -hex 32`).
 It does not start without the secret. In the Cloud Run example that is `github_webhook = true`.
+A service that runs without `webhook: true` while its policy still has a gate refuses a request
+for that gate, and says so in its log when it starts: GitHub's question would never reach it.
 
 ```yaml
 # broker.yaml
@@ -176,18 +178,20 @@ the environment into the token of a job it let in, so a job that was not held ca
 one. Then:
 
 * If `tf.plan` is not there, the job gets the plan the service keeps, checks its SHA-256 against
-  the approved one, and writes it for its owner alone. A fresh runner needs nothing else.
+  the approved one, and writes it for its owner alone. A fresh runner needs nothing else. The
+  file appears under its name only when every byte is written.
 * If `tf.plan` is there, its SHA-256 is sent, and the service hands nothing over for another
-  plan than the approved one.
+  plan than the approved one. The tool compares the two once more itself before anything runs.
 
 A job that takes its request over a second time holds the same request as before: a step that
 is run again, or `upds run --claim` after `upds request --claim`. The tool sends the claim once
-more with the poll token in its record, and nothing is ended.
+more with the poll token in its record, and nothing is ended. The second time is for the approved
+plan as the first was: with another file under the plan's name the claim is refused.
 
-A job that still holds a request it made itself, such as for the reads of a plan, ends that one
-first with `upds done`. The claim does not write over its record, because its grant would stay
-with nobody left to end it, and the claim does not end it either: a claim that is refused has
-changed nothing.
+A request the job took over and a request the job made itself do not replace each other. A job
+that holds the one ends it with `upds done` before it takes or makes the other. The tool does not
+write over the record of either, because that grant would stay with nobody left to end it, and it
+ends neither by itself: a step that is refused has changed nothing.
 
 The job makes a poll token of its own up and sends the service its digest. The token of the job
 that asked stops working, and a request is taken once. If the answer to the claim is lost on its
@@ -317,7 +321,8 @@ made in or a later one.
 * The sweep has to come by for a job to be rejected or an answer to be tried again (above).
 * A gate whose answer was given up is tried again when GitHub is made to send the event once
   more, from the list of the app's deliveries.
-* The service keeps a saved plan of up to 31 MiB.
+* The service keeps a saved plan of up to 31 MiB. `upds request --gate` says so for a larger
+  one before it asks anybody.
 * On GitHub Enterprise Server the `api:` setting under `github:` is the address GitHub's
   callback has to begin with.
 * **Not verified against GitHub.** No GitHub App was made for this. The service is tested

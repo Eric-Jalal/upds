@@ -36,6 +36,23 @@ import (
 // stands for one apply: the first job of its run that takes it, of the attempt it was made in or
 // a later one. What a job that is asked about may still use is read off the request and the
 // attempt the job is of.
+//
+// The store has no transactions. Four things here are written in two steps. Each pair has an
+// order, and something that makes up for a stop between the two.
+//
+//   - The request, then the link that makes it the request of its run (Create, gateJoin). A
+//     request that could not be linked is withdrawn. A link names no request that is not stored.
+//   - The gate, then the mark that keeps it open for the sweep (writeAsking). The mark is put
+//     each time GitHub asks, also when it asks the same again. It is taken away by closeGate,
+//     which reads the gate once more after the mark is gone, and puts the mark back if the gate
+//     has no answer.
+//   - The saved plan, then the request's word that it is kept (KeepPlan). GitHub is told to
+//     start the job only on that word, and a plan the request does not own up to is handed to
+//     nobody. Whatever the request says, its end deletes the plan.
+//   - The answer to GitHub, then its record: in the request first, with the asking it was given
+//     to, then in the gate (answerGate, writeAnswer). An approval that is in the request and
+//     not in the gate is written into the gate at the next look, and not told again. An answer
+//     that is in neither is given again. A job that runs is not rejected because of that.
 
 // Deployments answers GitHub's deployment protection rule. The GitHub App client is one.
 type Deployments interface {
@@ -169,6 +186,16 @@ var gateIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,17}(\.[0-9a-f]{12})?$`)
 
 func (g *Gate) id() string { return gateID(g.Target, g.Run, g.Environment) }
 
+// where says in the words of a request's history which job a gate is about: the environment,
+// and the attempt of the run where GitHub said it. A line of the history is written once, and a
+// job that is run again is another attempt's, so what it was told gets a line of its own.
+func (g *Gate) where() string {
+	if g.Attempt > 0 {
+		return fmt.Sprintf("the environment %s (attempt %d of the run)", g.Environment, g.Attempt)
+	}
+	return "the environment " + g.Environment
+}
+
 func gateKey(target, id string) string     { return "gate/" + target + "/" + id + ".json" }
 func gateOpenKey(target, id string) string { return "gate-open/" + target + "/" + id }
 func gateRunKey(target string, run int64) string {
@@ -261,6 +288,12 @@ func (s *Service) gateCheck(ctx context.Context, t *Target, in CreateInput, r *R
 	}
 	if t.Gate == nil {
 		return refuse(422, "target %s has no gate, so nothing would start the job that applies. Ask without --gate and let this job wait, or give the target a gate in the approval service's policy", t.Name)
+	}
+	if s.Deployments == nil {
+		// The policy in the store has the gate, and the service was started without the
+		// events: GitHub's question would never arrive, and the job would wait until GitHub
+		// gives it up, with a grant made for nobody.
+		return refuse(422, "target %s has a gate, but this approval service takes no events from GitHub (github: webhook is off), so nothing would start the job that applies. Ask without --gate and let this job wait, or have the events turned on", t.Name)
 	}
 	if r.Phase != PhaseApply {
 		return refuse(400, "a gate is for the apply: the reads of a plan are waited for by the job that asks")
@@ -493,12 +526,11 @@ func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, atte
 }
 
 // closeGate takes away the mark that keeps a gate open for the sweep, when the gate has its
-// answer for an asking (or when a mark has no gate: then with no asking). GitHub may ask anew
-// at that very moment, and the mark of the new asking is the same mark. So the gate is read once
-// more after the mark is gone, and the mark is put back if the gate is of another asking by
-// then, or has no answer. A question is written down before its mark, so one of the two, the
-// writer or this, sees what the other did.
-func (s *Service) closeGate(ctx context.Context, target, id, asking string) {
+// answer or when a mark has no gate. GitHub may ask anew at that very moment, and the mark of
+// the new asking is the same mark. So the gate is read once more after the mark is gone, and the
+// mark is put back if the gate has no answer then. A question is written down before its mark,
+// so one of the two, the writer or this, sees what the other did.
+func (s *Service) closeGate(ctx context.Context, target, id string) {
 	ctx = context.WithoutCancel(ctx)
 	mark := gateOpenKey(target, id)
 	if err := s.Store.Delete(ctx, mark); err != nil {
@@ -506,11 +538,11 @@ func (s *Service) closeGate(ctx context.Context, target, id, asking string) {
 	}
 	var g Gate
 	_, err := getJSON(ctx, s.Store, gateKey(target, id), &g)
-	if errors.Is(err, ErrNotFound) || (err == nil && g.Asking == asking && g.Answer != "") {
+	if errors.Is(err, ErrNotFound) || (err == nil && g.Answer != "") {
 		return
 	}
-	// Another asking, no answer, or a gate that could not be read: marked again, and the
-	// sweep looks at it.
+	// A gate with no answer, or one that could not be read: marked again, and the sweep looks
+	// at it.
 	if _, err := s.Store.Put(ctx, mark, []byte("{}"), ""); err != nil && !errors.Is(err, ErrConflict) {
 		s.Log.Error("a gate could not be marked for the sweep again", "event", "gate.unmarked", "target", target, "gate", id, "error", err.Error())
 	}
@@ -576,7 +608,7 @@ func (s *Service) settleGate(ctx context.Context, target, id string) (string, er
 		return "", err
 	}
 	if g.Answer != "" {
-		s.closeGate(ctx, target, id, g.Asking)
+		s.closeGate(ctx, target, id)
 		return g.Answer, nil
 	}
 	p, err := s.Policy(ctx)
@@ -693,7 +725,7 @@ func (s *Service) gateVerdict(ctx context.Context, p *Policy, g *Gate) (gateVerd
 		return gateVerdict{state: GateApproved, comment: "upds: the request of this run was approved and its grant is made.", request: r}, nil
 	case StatusPending, StatusGranting:
 		note := fmt.Sprintf("upds: waiting for the approval of %d permissions on target %s. Review and approve: %s", len(r.Permissions), r.Target, s.ApproveURL(r.ID))
-		history := fmt.Sprintf("GitHub holds the job that applies at the environment %s until this request is granted", g.Environment)
+		history := fmt.Sprintf("GitHub holds the job that applies at %s until this request is granted", g.where())
 		return gateVerdict{comment: note, request: r, history: history}, nil
 	case StatusDenied:
 		return reject(r, "the request of this run was denied.")
@@ -815,7 +847,7 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 		return told, nil
 	}
 	if dropped {
-		s.closeGate(wctx, g.Target, g.id(), g.Asking)
+		s.closeGate(wctx, g.Target, g.id())
 		level := slog.LevelError
 		if v.state == GateRejected {
 			level = slog.LevelWarn
@@ -846,11 +878,11 @@ func (s *Service) writeAnswer(ctx context.Context, g *Gate, v gateVerdict) (stri
 		case GateApproved:
 			// With the asking the answer was given to: a later asking of the run is not
 			// taken for answered because of it.
-			s.gateEvent(ctx, id, now, g.Asking, fmt.Sprintf("GitHub was told to start the job that applies at the environment %s", g.Environment))
+			s.gateEvent(ctx, id, now, g.Asking, fmt.Sprintf("GitHub was told to start the job that applies at %s", g.where()))
 		case GateRejected:
-			s.gateEvent(ctx, id, time.Time{}, "", fmt.Sprintf("GitHub was told to reject the job that waits at the environment %s", g.Environment))
+			s.gateEvent(ctx, id, time.Time{}, "", fmt.Sprintf("GitHub was told to reject the job that waits at %s", g.where()))
 		case GatePassed:
-			s.gateEvent(ctx, id, time.Time{}, "", fmt.Sprintf("the job that applies got through the environment %s with no answer of this service on record", g.Environment))
+			s.gateEvent(ctx, id, time.Time{}, "", fmt.Sprintf("the job that applies got through %s with no answer of this service on record", g.where()))
 		}
 	}
 	same := false
@@ -865,7 +897,7 @@ func (s *Service) writeAnswer(ctx context.Context, g *Gate, v gateVerdict) (stri
 	if !same {
 		return GateWaiting, nil // GitHub has asked anew: that asking is looked at by itself
 	}
-	s.closeGate(ctx, g.Target, g.id(), g.Asking)
+	s.closeGate(ctx, g.Target, g.id())
 	s.Log.Info("a gate has its answer", "event", "gate."+v.state, "target", g.Target, "repository", g.Repository, "environment", g.Environment,
 		"run", g.Run, "request", id, "why", v.comment, "told_before", v.told)
 	return v.state, nil
@@ -902,7 +934,7 @@ func (s *Service) sweepGates(ctx context.Context) error {
 		case err != nil:
 			errs = append(errs, fmt.Errorf("gate %s of %s: %w", id, target, err))
 		case answer == "":
-			s.closeGate(ctx, target, id, "") // a mark whose gate is not there
+			s.closeGate(ctx, target, id) // a mark whose gate is not there
 		}
 	}
 	return errors.Join(errs...)
@@ -920,6 +952,9 @@ type ClaimInput struct {
 	// is told the same, and no other job can.
 	PollHash string `json:"poll_hash"`
 }
+
+// MaxKeptPlan is the largest saved plan the service keeps for a request at a gate, in bytes.
+const MaxKeptPlan = maxPlanFile
 
 // KeepPlan keeps the saved plan of a request at a gate for the job that applies, sealed with the
 // service's key. The asking job sends it, and proves the request with its poll token.
@@ -1086,6 +1121,18 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 	}
 	now := s.now()
 	again := false
+	// The plan the job holds is the plan that was approved, or the job holds none and the
+	// service keeps one for it. Looked at every time a job is told that the request is its
+	// own: also when it asks again, because it may hold another file by then.
+	thePlan := func(r *Request) error {
+		switch {
+		case in.PlanSHA256 == "" && r.Gate.PlanKept == 0:
+			return refuse(409, "the approval service keeps no plan for this request, so this job has to bring the saved plan and name its SHA-256")
+		case in.PlanSHA256 != "" && subtle.ConstantTimeCompare([]byte(r.PlanSHA256), []byte(in.PlanSHA256)) != 1:
+			return refuse(409, "the plan this job holds is not the plan the request was made for (SHA-256 %s). Nothing is handed over", r.PlanSHA256)
+		}
+		return nil
+	}
 	r, err := update(ctx, s.Store, "requests/"+link.Request+".json", func(r *Request) error {
 		again = false
 		made, mine := attemptOf(r.Run["run_attempt"]), attemptOf(run["run_attempt"])
@@ -1098,7 +1145,11 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 			return refuse(409, "the request was made by attempt %d of this run, and this job is of attempt %s. Run the workflow again from the job that plans", made, run["run_attempt"])
 		case !r.Gate.Claimed.IsZero() && subtle.ConstantTimeCompare([]byte(r.PollHash), []byte(in.PollHash)) == 1:
 			// The job that took the request asks again: the answer to its claim never
-			// reached it. It is told the same once more, and nothing changes.
+			// reached it, or one of its steps is run again. It is told the same once more,
+			// and nothing changes.
+			if err := thePlan(r); err != nil {
+				return err
+			}
 			again = true
 			return nil
 		case Final(r.Status):
@@ -1107,10 +1158,9 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 			return refuse(409, "the grant of this run's request has run out. Run the workflow again from the job that plans")
 		case !r.Gate.Claimed.IsZero():
 			return refuse(409, "the request of this run was taken by a job already. A request is taken once")
-		case in.PlanSHA256 == "" && r.Gate.PlanKept == 0:
-			return refuse(409, "the approval service keeps no plan for this request, so this job has to bring the saved plan and name its SHA-256")
-		case in.PlanSHA256 != "" && subtle.ConstantTimeCompare([]byte(r.PlanSHA256), []byte(in.PlanSHA256)) != 1:
-			return refuse(409, "the plan this job holds is not the plan the request was made for (SHA-256 %s). Nothing is handed over", r.PlanSHA256)
+		}
+		if err := thePlan(r); err != nil {
+			return err
 		}
 		r.Gate.Claimed = now
 		r.Gate.ClaimedBy = map[string]string{}

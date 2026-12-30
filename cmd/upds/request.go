@@ -321,6 +321,11 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 			if hashed, err = os.ReadFile(*planFile); err != nil {
 				return rec, err
 			}
+			if *f.gate && len(hashed) > maxKeptPlan {
+				// Said before anybody is asked to approve a request whose plan the job
+				// that applies could never get.
+				return rec, exitCode{exitUsage, fmt.Sprintf("request: the saved plan has %d MiB, and the approval service keeps a plan of up to %d MiB for the job that applies. Ask without --gate, and let this job wait and apply", len(hashed)>>20, maxKeptPlan>>20)}
+			}
 		} else {
 			fmt.Fprintln(os.Stderr, "upds: no --plan-file: the approver sees the hash of the plan JSON, not of the saved plan")
 		}
@@ -352,8 +357,16 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	// the broker revokes its grant when this one is granted, denied or ended.
 	if raw, err := os.ReadFile(out); err == nil {
 		var prev requestRecord
-		if json.Unmarshal(raw, &prev) == nil && prev.Broker == base && prev.ID != "" {
-			body["previous"] = map[string]string{"id": prev.ID, "poll_token": prev.PollToken}
+		if json.Unmarshal(raw, &prev) == nil && prev.ID != "" {
+			if prev.Claimed != "" && !*f.gate {
+				// A request this job took over at a gate. The approval service does not
+				// chain it to a request the job makes itself, so written over, its grant
+				// would stay with nobody left to end it. (With --gate nothing is written.)
+				return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds request %s, which this job took over at its gate. End it with upds done, or keep this one elsewhere with -o", out, prev.ID)}
+			}
+			if prev.Broker == base {
+				body["previous"] = map[string]string{"id": prev.ID, "poll_token": prev.PollToken}
+			}
 		}
 	}
 	aud := *audience
@@ -417,6 +430,15 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	fmt.Fprintf(stdout, "upds: asked %s for %d %s permissions (%v risky) on target %s, granted to %s\n",
 		base, len(perms), str(created["platform"]), created["risky"], *target, str(created["grantee"]))
 	if *f.gate {
+		// A rule of the policy may have decided the request at once, and the grant may have
+		// failed: then there is nothing to keep a plan for, and that is what is said.
+		switch status := str(created["status"]); status {
+		case "pending", "granting", "granted":
+		case "failed":
+			return requestRecord{}, exitCode{1, "approved, but the broker could not grant: " + str(created["error"])}
+		default:
+			return requestRecord{}, exitCode{exitDenied, "request " + status}
+		}
 		// The saved plan goes to the approval service, which keeps it sealed and hands it to
 		// the job that applies and to nobody else. It is not left as an artifact of the run.
 		if err := keepPlan(ctx, rec, *planFile); err != nil {
@@ -484,6 +506,10 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 	case earlier.ID == "" || again:
 	case earlier.Broker != base:
 		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds a request of another approval service (%s). End it with upds done, or keep this one elsewhere with -o", f.record(), earlier.Broker)}
+	case earlier.Claimed != "":
+		// Taken over for another target. It is not this target's request under another name:
+		// claimed again as if it were, it would be ended as one that an earlier run left.
+		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds request %s, which this job took over for target %s. End it with upds done, or keep the one that is taken over now elsewhere with -o", f.record(), earlier.ID, earlier.Claimed)}
 	default:
 		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds request %s, which this job made before. End it with upds done, or keep the one that is taken over elsewhere with -o", f.record(), earlier.ID)}
 	}
@@ -528,6 +554,12 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 			fmt.Fprintf(stdout, "upds: request %s, which an earlier run left in %s, is %s\n", earlier.ID, f.record(), status)
 		}
 	}
+	if approved := str(taken["plan_sha256"]); held && approved != f.approvedSum {
+		// The service refuses a claim for another plan than the approved one. This is the
+		// same look from this side: nothing is run under a grant for any other plan, nor
+		// when the service does not say which plan was approved.
+		return rec, fmt.Errorf("the plan in %s has the SHA-256 %s, and the approved plan has %q. Nothing is run", *f.planFile, f.approvedSum, approved)
+	}
 	perms, _ := taken["permissions"].([]any)
 	fmt.Fprintf(stdout, "upds: took over request %s of this run: %d %s permissions on target %s, granted to %s\n",
 		rec.ID, len(perms), str(taken["platform"]), *f.target, str(taken["grantee"]))
@@ -552,6 +584,10 @@ func newPollToken() (string, error) {
 	}
 	return hex.EncodeToString(b), nil
 }
+
+// maxKeptPlan is the largest saved plan the approval service keeps for a request at a gate
+// (broker.MaxKeptPlan: a test holds the two together).
+const maxKeptPlan = 31 << 20
 
 // claimTries is how often a claim is sent when the service cannot be reached or fails: the
 // first time and two more.
@@ -603,21 +639,41 @@ func (f *requestFlags) fetchPlan(ctx context.Context, rec requestRecord, approve
 	if got := hex.EncodeToString(sum[:]); approved == "" || got != approved {
 		return fmt.Errorf("the plan the approval service sent has the digest %s, and the approved plan %s. Nothing is run", got, approved)
 	}
-	// Not over a file that appeared meanwhile: the plan is written where there was none.
-	file, err := os.OpenFile(*f.planFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(plan); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
+	if err := writeWhole(*f.planFile, plan); err != nil {
 		return err
 	}
 	f.approvedPath, f.approvedSum = *f.planFile, approved
 	fmt.Fprintf(stdout, "upds: the approved plan %.12s is in %s\n", approved, *f.planFile)
 	return nil
+}
+
+// writeWhole writes a file for its owner alone, whole or not at all: beside its place first, and
+// moved there when every byte is written. A file that was cut short on its way to the disk is
+// never found under the name, where a later step would take it for the plan. It is not written
+// over a file that appeared meanwhile.
+func writeWhole(path string, content []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".part-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(content)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		if _, serr := os.Lstat(path); serr == nil {
+			err = fmt.Errorf("%s appeared while the plan was fetched, and is not written over", path)
+		} else if !errors.Is(serr, os.ErrNotExist) {
+			err = serr
+		}
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // await waits until the request is decided, and until its grant is in effect.

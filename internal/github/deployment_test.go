@@ -123,7 +123,14 @@ func TestCallbackRun(t *testing.T) {
 	if run, err := a.CallbackRun(good, "acme/infra"); err != nil || run != 9001 {
 		t.Fatalf("the run of %s: %d, %v", good, run, err)
 	}
+	// A run has up to eighteen digits: the bound the approval service has for the run of a
+	// token, and for the names of its own records.
+	longest := a.API + "/repos/acme/infra/actions/runs/999999999999999999/deployment_protection_rule"
+	if run, err := a.CallbackRun(longest, "acme/infra"); err != nil || run != 999999999999999999 {
+		t.Fatalf("the run of %s: %d, %v", longest, run, err)
+	}
 	for name, tc := range map[string]struct{ callback, repo string }{
+		"a run of nineteen digits": {a.API + "/repos/acme/infra/actions/runs/1000000000000000000/deployment_protection_rule", "acme/infra"},
 		"another host":             {"https://api.github.example/repos/acme/infra/actions/runs/9001/deployment_protection_rule", "acme/infra"},
 		"another repository":       {a.API + "/repos/acme/other/actions/runs/9001/deployment_protection_rule", "acme/infra"},
 		"a repository that is not": {good, "acme"},

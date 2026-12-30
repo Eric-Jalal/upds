@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -664,8 +666,10 @@ func TestGateClaimIsAskedAgainWhenNoAnswerComes(t *testing.T) {
 				}
 				return
 			}
+			// As the service does: the answer names the plan that was approved, which here is
+			// the plan the job said it holds.
 			json.NewEncoder(w).Encode(map[string]any{"id": "req1", "status": "granted", "platform": "kubernetes",
-				"permissions": []string{"apps/deployments:patch@shop#web"}, "grantee": "User:ci"})
+				"permissions": []string{"apps/deployments:patch@shop#web"}, "grantee": "User:ci", "plan_sha256": body["plan_sha256"]})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/requests/req1":
 			// The request answers to the token whose digest the claim carried.
 			sum := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
@@ -855,6 +859,42 @@ func TestGateClaimAndTheRecordTheJobHolds(t *testing.T) {
 	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusGranted {
 		t.Fatalf("after the claim a second time the request is %s", cur.Status)
 	}
+	// The claim again is for the approved plan only. A step wrote another file over the plan:
+	// the service refuses, nothing is ended, and with the plan back the job goes on.
+	approvedPlan, err := os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planFile, []byte("another plan, which nobody approved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := claim(); err == nil || !strings.Contains(err.Error(), "is not the plan the request was made for") {
+		t.Fatalf("the claim again with another plan in hand: %v\n%s", err, out.String())
+	}
+	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusGranted || g.granter.revoked != 1 {
+		t.Fatalf("after the refused claim the request is %s, %d grants taken away", cur.Status, g.granter.revoked)
+	}
+	if kept, _ := read(); kept != taken {
+		t.Fatalf("the refused claim changed the record: %+v", kept)
+	}
+	if err := os.WriteFile(planFile, approvedPlan, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A request the job makes itself does not write over the one it took over: the approval
+	// service would not chain the two, and the grant of the first would stay behind.
+	out.Reset()
+	err = cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "5s", "-o", record}, &out)
+	if !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(err.Error(), "which this job took over at its gate") {
+		t.Fatalf("a request of the job's own over the record of the one it took over: %v\n%s", err, out.String())
+	}
+	if kept, _ := read(); kept != taken {
+		t.Fatalf("the refused request changed the record: %+v", kept)
+	}
+	if keys, _ := g.svc.Store.List(context.Background(), "requests/"); len(keys) != 2 {
+		t.Fatalf("the refused request reached the service: %d requests there", len(keys))
+	}
+
 	// And upds run after upds request runs its command under that same request, and ends it.
 	marker := g.command()
 	out.Reset()
@@ -866,6 +906,24 @@ func TestGateClaimAndTheRecordTheJobHolds(t *testing.T) {
 	}
 	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusRevoked {
 		t.Fatalf("after upds run the request is %s", cur.Status)
+	}
+
+	// A request the job took over for another target is not this target's: the claim is
+	// refused before anything is sent, and the record stays.
+	elsewhere := fmt.Sprintf(`{"broker":%q,"id":"taken-for-stage","poll_token":"p","claimed":"stage"}`+"\n", g.ts.URL)
+	if err := os.WriteFile(record, []byte(elsewhere), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := g.svc.Store.List(context.Background(), "requests/")
+	err = claim()
+	if !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(err.Error(), "took over for target stage") || !strings.Contains(err.Error(), "upds done") {
+		t.Fatalf("a claim over the record of a request taken over for another target: %v", err)
+	}
+	if raw, _ := os.ReadFile(record); string(raw) != elsewhere {
+		t.Fatalf("the record of the other target's request was changed:\n%s", raw)
+	}
+	if after, _ := g.svc.Store.List(context.Background(), "requests/"); len(after) != len(before) {
+		t.Fatalf("the refused claim reached the service")
 	}
 
 	// A record of another approval service is not written over, and not ended from here.
@@ -953,4 +1011,152 @@ func (g *gateLoop) theGatedRequest() *broker.Request {
 		g.t.Fatal("no request at a gate")
 	}
 	return found
+}
+
+// The tool looks at the plan itself as well: what it is about to run under has to be the plan
+// the service says was approved. A service that tells a job its request for another plan, or
+// does not say which plan was approved, gets nothing run, and the request is ended.
+func TestGateClaimLooksAtThePlanItself(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "")
+	for name, approved := range map[string]string{
+		"another plan was approved":        strings.Repeat("0", 64),
+		"the service names no plan at all": "",
+	} {
+		var mu sync.Mutex
+		done := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/gate/claim":
+				json.NewEncoder(w).Encode(map[string]any{"id": "req1", "status": "granted", "platform": "kubernetes",
+					"permissions": []string{"apps/deployments:patch@shop#web"}, "grantee": "User:ci", "plan_sha256": approved})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/requests/req1/done":
+				done++
+				json.NewEncoder(w).Encode(map[string]any{"status": "revoked"})
+			default:
+				w.WriteHeader(404)
+			}
+		}))
+		dir := t.TempDir()
+		token, planFile, marker := filepath.Join(dir, "token"), filepath.Join(dir, "tf.plan"), filepath.Join(dir, "ran")
+		for file, text := range map[string]string{token: "the-runner-token\n", planFile: "a plan nobody approved"} {
+			if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("UPDS_TEST_COMMAND_EXIT", "0")
+		t.Setenv("UPDS_TEST_MARKER", marker)
+		var out bytes.Buffer
+		err := cmdRun([]string{"--claim", "--plan-file", planFile, "--broker", srv.URL, "--target", "prod", "--token-file", token, "--wait-iam", "0",
+			"-o", filepath.Join(dir, "request.json"), "--", os.Args[0]}, &out)
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), "Nothing is run") {
+			t.Errorf("%s: upds run --claim: %v\n%s", name, err, out.String())
+		}
+		if _, serr := os.Stat(marker); !errors.Is(serr, os.ErrNotExist) {
+			t.Errorf("%s: the command ran", name)
+		}
+		if done != 1 {
+			t.Errorf("%s: the request was ended %d times", name, done)
+		}
+	}
+}
+
+// A file is written whole or not at all, for its owner alone, and never over another.
+func TestWriteWhole(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tf.plan")
+	if err := writeWhole(path, []byte("the plan")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "the plan" {
+		t.Fatalf("the file: %q %v", got, err)
+	}
+	if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
+		t.Fatalf("the file is for more than its owner: %v %v", info.Mode(), err)
+	}
+	// Not over a file that is there, and nothing is left beside it.
+	if err := writeWhole(path, []byte("another plan")); err == nil {
+		t.Fatal("a file that was there was written over")
+	}
+	if got, _ := os.ReadFile(path); string(got) != "the plan" {
+		t.Fatalf("the file that was there now holds %q", got)
+	}
+	// Nowhere to write: nothing appears under the name.
+	missing := filepath.Join(dir, "no-such-folder", "tf.plan")
+	if err := writeWhole(missing, []byte("the plan")); err == nil {
+		t.Fatal("a file was written into a folder that is not there")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "tf.plan" {
+		names := []string{}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("what is left in the folder: %v %v", names, err)
+	}
+}
+
+// A rule of the policy may decide a request for the gate at once, and the grant may fail. The
+// step says that, and sends no plan after a request that has ended.
+func TestGateRequestThatFailedWhenItWasMade(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "")
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/requests" {
+			json.NewEncoder(w).Encode(map[string]any{"id": "req1", "poll_token": "poll1", "status": "failed", "error": "the quota of bindings is used up",
+				"gate": map[string]any{"environment": "production"}, "permissions": []string{"apps/deployments:patch@shop#web"}, "platform": "kubernetes", "risky": 0, "grantee": "User:ci"})
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	token, planFile := filepath.Join(dir, "token"), filepath.Join(dir, "tf.plan")
+	for file, text := range map[string]string{token: "the-runner-token\n", planFile: "a saved plan"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	err := cmdRequest([]string{"../../internal/derive/testdata/kubernetes-plan.json", "--plan-file", planFile, "--gate", "--broker", srv.URL, "--target", "prod",
+		"--token-file", token, "-o", filepath.Join(dir, "request.json")}, &out)
+	if err == nil || !strings.Contains(err.Error(), "approved, but the broker could not grant: the quota of bindings is used up") {
+		t.Fatalf("upds request --gate for a request whose grant failed at once: %v\n%s", err, out.String())
+	}
+	if len(calls) != 1 {
+		t.Fatalf("the service was called %v", calls)
+	}
+}
+
+// A saved plan the approval service could not keep is said before anybody is asked to approve.
+func TestGatePlanTooLargeToKeep(t *testing.T) {
+	if maxKeptPlan != broker.MaxKeptPlan {
+		t.Fatalf("the tool takes %d bytes for the largest plan the service keeps, and the service keeps %d", maxKeptPlan, broker.MaxKeptPlan)
+	}
+	g := newGateLoop(t)
+	if err := os.WriteFile(g.planFile, make([]byte, maxKeptPlan+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := g.asks("prod")
+	var ec exitCode
+	if !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(err.Error(), "keeps a plan of up to 31 MiB") {
+		t.Fatalf("upds request --gate with a plan too large to keep: %v\n%s", err, out)
+	}
+	if keys, _ := g.svc.Store.List(context.Background(), "requests/"); len(keys) != 0 {
+		t.Fatalf("a request was made all the same: %v", keys)
+	}
+	// A plan of exactly that size goes through.
+	if err := os.WriteFile(g.planFile, make([]byte, maxKeptPlan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate with the largest plan the service keeps: %v\n%s", err, out)
+	}
 }

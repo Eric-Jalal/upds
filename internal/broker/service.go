@@ -346,7 +346,8 @@ func (s *Service) create(ctx context.Context, token string, in CreateInput) (*Re
 	// Two rules of the policy can decide a request without a person: a plan's reads on a
 	// target with plan_reads: auto, and the repeat rule, by which everything an apply asks for
 	// was approved by people for this target a short while ago. Either decision is taken again
-	// inside Decide, on the request as it is stored.
+	// inside decide, on the request as it is stored. (decide, not Decide: whoever called Create
+	// tells GitHub once, at the end.)
 	rule, lapsed := "", ""
 	switch {
 	case s.autoGrantable(t, r):
@@ -355,7 +356,7 @@ func (s *Service) create(ctx context.Context, token string, in CreateInput) (*Re
 		rule, lapsed = "repeat_within", "request.repeat_lapsed"
 	}
 	if rule != "" {
-		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: rule, At: now}, true, r.Hash)
+		granted, err := s.decide(ctx, r.ID, Decision{Approver: "policy", Method: rule, At: now}, true, r.Hash)
 		if err == nil {
 			return granted, poll, nil
 		}
@@ -365,6 +366,8 @@ func (s *Service) create(ctx context.Context, token string, in CreateInput) (*Re
 		// waits for a person like any other: the approvers are told below, and the run gets
 		// its token. Returning the error instead would leave a request that nobody knows of.
 		if cur, gerr := s.Get(ctx, r.ID); gerr != nil || cur.Status != StatusPending {
+			// No request goes back to whoever called. A job GitHub holds for this one is
+			// told by the sweep.
 			return nil, "", err
 		}
 		s.Log.Info("a request that a rule of the policy could not decide waits for a person", "event", lapsed, "request", r.ID, "rule", rule, "error", err.Error())

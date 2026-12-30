@@ -744,7 +744,7 @@ func (a *App) CallbackRun(callback, repo string) (int64, error) {
 	}
 	rest, ok := strings.CutPrefix(callback, api+"/actions/runs/")
 	run, tail, _ := strings.Cut(rest, "/")
-	if !ok || tail != "deployment_protection_rule" || run == "" || len(run) > 19 || strings.Trim(run, "0123456789") != "" || run[0] == '0' {
+	if !ok || tail != "deployment_protection_rule" || run == "" || len(run) > 18 || strings.Trim(run, "0123456789") != "" || run[0] == '0' {
 		return 0, fmt.Errorf("the callback address is not %s/actions/runs/<run>/deployment_protection_rule", api)
 	}
 	return strconv.ParseInt(run, 10, 64)

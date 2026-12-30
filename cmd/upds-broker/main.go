@@ -371,6 +371,12 @@ func serve(args []string) error {
 			for _, note := range t.ExtraNotes() {
 				log.Warn("an extra permission of a target", "event", "policy.extra", "target", t.Name, "warning", note)
 			}
+			if t.Gate != nil && svc.Deployments == nil {
+				// The policy in the store has a gate, and this service was started without
+				// GitHub's events. A policy with a gate is not taken then, but one that was
+				// taken before still stands.
+				log.Warn("a target has a gate, and this service takes no events from GitHub (github: webhook is off): requests for the gate are refused", "event", "gate.off", "target", t.Name, "environment", t.Gate.Environment)
+			}
 		}
 	}
 	warnGitHubApp(ctx, cfg, svc, log)

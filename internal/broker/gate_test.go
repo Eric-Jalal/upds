@@ -297,7 +297,13 @@ type gateFixture struct {
 
 func newGateFixture(t *testing.T) *gateFixture {
 	t.Helper()
-	f := newFixture(t, gateConfig)
+	return newGateFixtureOf(t, gateConfig)
+}
+
+// newGateFixtureOf is a gate fixture with a configuration of the test's own.
+func newGateFixtureOf(t *testing.T, config string) *gateFixture {
+	t.Helper()
+	f := newFixture(t, config)
 	gh := &gateGitHub{}
 	f.svc.Deployments = gh
 	keys, err := NewKeys(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
@@ -811,9 +817,10 @@ func TestGateWhenARunIsStartedAgain(t *testing.T) {
 		if f.gh.answers() != told+" rejected" || !strings.Contains(no.Comment, "no new one reached") || !strings.Contains(no.Comment, "Run the workflow again") {
 			t.Fatalf("GitHub was told %q, last %+v", f.gh.answers(), no)
 		}
-		// The earlier request's own history says nothing of a job that was not its job.
-		if cur := f.get(r); strings.Contains(history(cur), "GitHub was told to reject") {
-			t.Fatalf("the earlier request's history says its job was rejected:\n%s", history(cur))
+		// The earlier request's own history says nothing of a job that was not its job:
+		// not that it waited, and not that it was rejected.
+		if cur := f.get(r); strings.Contains(history(cur), "GitHub was told to reject") || strings.Contains(history(cur), "waits for the job that plans") {
+			t.Fatalf("the earlier request's history speaks of a job that was not its job:\n%s", history(cur))
 		}
 	}
 
@@ -1343,6 +1350,17 @@ func TestGateAnswerIsTriedAgain(t *testing.T) {
 	if g := f.gate(); g.Tries != 2 || g.FailingAs != GateApproved || !f.open() {
 		t.Fatalf("the gate after the sweep tried again: %+v", g)
 	}
+	// A gate the service could not look at for reasons of its own, its store, is a failure
+	// of the sweep, and whoever called it is told.
+	store := f.flaky()
+	store.failingGet(func(key string) bool { return key == gateKey("prod", "777") })
+	if err := f.svc.Sweep(ctx); err == nil || !strings.Contains(err.Error(), "gate 777 of prod") {
+		t.Fatalf("the sweep while a gate cannot be read: %v", err)
+	}
+	store.failingGet(nil)
+	if g := f.gate(); g.Tries != 2 || !f.open() {
+		t.Fatalf("the gate after a sweep that could not read it: %+v, open %v", g, f.open())
+	}
 	f.gh.set(nil, nil)
 	f.sweep()
 	if g := f.gate(); g.Answer != GateApproved || g.Error != "" || f.open() || f.gh.answers() != "note approved" {
@@ -1538,7 +1556,7 @@ func TestGateAnswerThatWasDeliveredStands(t *testing.T) {
 		if f.gh.answers() != "note approved" || g.Answer != GatePassed || g.Request != r.ID || f.open() {
 			t.Fatalf("after the sweep: GitHub was told %q, the gate: %+v, open %v", f.gh.answers(), g, f.open())
 		}
-		if cur := f.get(r); !strings.Contains(history(cur), "got through the environment production with no answer of this service on record") {
+		if cur := f.get(r); !strings.Contains(history(cur), "got through the environment production (attempt 1 of the run) with no answer of this service on record") {
 			t.Fatalf("the request's history:\n%s", history(cur))
 		}
 	})
@@ -3038,5 +3056,153 @@ func TestGateThatCannotBeReadKeepsItsMark(t *testing.T) {
 	f.sweep()
 	if got := f.gh.answers(); got != "approved" || f.open() {
 		t.Fatalf("after the sweep GitHub was told %q, open %v", got, f.open())
+	}
+}
+
+// A job that took its request over and asks again is told the same once more, for the approved
+// plan only. It may hold another file by then: a step wrote over the plan, or left half of one.
+func TestGateClaimAgainIsForTheApprovedPlanOnly(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	r, _ := f.ask("1")
+	f.approve(r)
+	token, mine := f.applyJob("1", nil), newToken(32)
+	in := ClaimInput{Target: "prod", PlanSHA256: r.PlanSHA256, PollHash: digest(mine)}
+	if _, err := f.svc.Claim(ctx, token, in); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := f.svc.Claim(ctx, token, in); err != nil || again.ID != r.ID {
+		t.Fatalf("the claim again, with the approved plan: %v", err)
+	}
+	other := in
+	other.PlanSHA256 = strings.Repeat("0", 64)
+	if _, err := f.svc.Claim(ctx, token, other); status(err) != 409 || !strings.Contains(err.Error(), "is not the plan the request was made for") {
+		t.Fatalf("the claim again, with another plan: %v", err)
+	}
+	// With no plan in hand it is told the same, and gets the plan the service keeps.
+	none := in
+	none.PlanSHA256 = ""
+	if _, err := f.svc.Claim(ctx, token, none); err != nil {
+		t.Fatalf("the claim again, with no plan in hand: %v", err)
+	}
+	if cur := f.get(r); cur.Status != StatusGranted || cur.PollHash != digest(mine) {
+		t.Fatalf("after the claims the request is %s, and answers to another token: %v", cur.Status, cur.PollHash != digest(mine))
+	}
+
+	// Where the job brought the plan itself and the service keeps none, a claim again with no
+	// plan in hand is refused as a first one is: there is no plan to hand over.
+	f = newGateFixture(t)
+	r, _, err := f.askOnly("1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.approve(r)
+	token = f.applyJob("1", nil)
+	in = ClaimInput{Target: "prod", PlanSHA256: r.PlanSHA256, PollHash: digest(mine)}
+	if _, err := f.svc.Claim(ctx, token, in); err != nil {
+		t.Fatal(err)
+	}
+	none = in
+	none.PlanSHA256 = ""
+	if _, err := f.svc.Claim(ctx, token, none); status(err) != 409 || !strings.Contains(err.Error(), "keeps no plan") {
+		t.Fatalf("the claim again, with no plan anywhere: %v", err)
+	}
+	if cur := f.get(r); cur.Status != StatusGranted {
+		t.Fatalf("a refused claim changed the request: %s", cur.Status)
+	}
+}
+
+// A policy in the store may have a gate while the service was started without GitHub's events.
+// GitHub's question would never arrive. A request for the gate is refused then, before anything
+// is written, and a request that waits itself is taken as ever.
+func TestGateNeedsAServiceThatTakesGitHubsEvents(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	f.svc.Deployments = nil
+	_, _, err := f.askOnly("1", nil)
+	if status(err) != 422 || !strings.Contains(err.Error(), "takes no events from GitHub") {
+		t.Fatalf("a request for the gate of a service that takes no events: %v", err)
+	}
+	if left := f.others(); len(left) != 0 {
+		t.Fatalf("the refused request left something: %v", left)
+	}
+	if _, _, err := f.svc.Create(ctx, f.planJob("1", nil), planInput(t, examplePlan)); err != nil {
+		t.Fatalf("a request that waits itself: %v", err)
+	}
+}
+
+// What GitHub was told is in the request's history once for each attempt of the run. A job that
+// was let go, failed before it took its request, and is run again is let go again, and the
+// history says both.
+func TestGateHistorySaysEachAttempt(t *testing.T) {
+	f := newGateFixture(t)
+	r, _ := f.ask("1")
+	if got := f.asked(1001); got != GateWaiting {
+		t.Fatalf("GitHub asks about a request nobody decided: %q", got)
+	}
+	f.approve(r)
+	if got := f.askedIn(2, 2002); got != GateApproved {
+		t.Fatalf("GitHub asks about the job of the second attempt: %q", got)
+	}
+	h := history(f.get(r))
+	for line, want := range map[string]int{
+		"GitHub holds the job that applies at the environment production (attempt 1 of the run) until this request is granted": 1,
+		"GitHub was told to start the job that applies at the environment production (attempt 1 of the run)":                   1,
+		"GitHub was told to start the job that applies at the environment production (attempt 2 of the run)":                   1,
+	} {
+		if got := strings.Count(h, line); got != want {
+			t.Errorf("%d lines %q in the history, want %d:\n%s", got, line, want, h)
+		}
+	}
+	// Where GitHub does not say the attempt, the line names none.
+	f = newGateFixture(t)
+	f.gh.mu.Lock()
+	f.gh.noAttempt = errors.New("github: 403")
+	f.gh.mu.Unlock()
+	r, _ = f.ask("1")
+	f.approve(r)
+	if got := f.asked(1001); got != GateApproved {
+		t.Fatalf("GitHub asks and does not say the attempt: %q", got)
+	}
+	if h := history(f.get(r)); !strings.Contains(h, "GitHub was told to start the job that applies at the environment production\n") && !strings.HasSuffix(h, "GitHub was told to start the job that applies at the environment production") {
+		t.Errorf("the history where GitHub did not say the attempt:\n%s", h)
+	}
+}
+
+// A request that a rule of the policy decides when it is made is told to GitHub once, by
+// whoever made it. Told twice in a row, a GitHub that takes no answer would be asked twice, and
+// the tries of the answer counted twice.
+func TestGateRequestDecidedByARuleTellsGitHubOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixtureOf(t, strings.ReplaceAll(gateConfig, "    approvals: 1\n", "    approvals: 1\n    repeat_within: 168h\n"))
+	f.enrol(t)
+	in := planOf(t, topic, bucket)
+	in.Gate = true
+	// A person approves the request of run 777, and its job is done.
+	first, poll, err := f.svc.Create(ctx, f.planJob("1", nil), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first, err = f.svc.Decide(ctx, first.ID, Decision{Approver: "bob", Method: "passkey", At: f.now}, true, first.Hash); err != nil || first.Status != StatusGranted {
+		t.Fatalf("the first request: %v", err)
+	}
+	f.done(first, poll)
+	// GitHub holds the job of run 778 and asks, before that run's request has come. Then
+	// GitHub takes no answer, and the grant of the request that comes cannot be made.
+	f.later(time.Hour)
+	ev := gateQuestion(3001)
+	ev.Callback = "https://api.github.test/repos/acme/infra/actions/runs/778/deployment_protection_rule"
+	if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateWaiting {
+		t.Fatalf("GitHub asks before the request has come: %q %v", got, err)
+	}
+	f.gh.set(errors.New("github: 502"), nil)
+	f.granter.fail = errors.New("no")
+	again, _, _ := f.svc.Create(ctx, f.planJob("1", map[string]any{"run_id": "778"}), in)
+	var g Gate
+	if _, err := getJSON(ctx, f.svc.Store, gateKey("prod", "778"), &g); err != nil {
+		t.Fatal(err)
+	}
+	if g.Tries != 1 || g.FailingAs != GateRejected {
+		t.Fatalf("after the request was made and decided at once, GitHub was tried %d times with %q (the request: %+v)", g.Tries, g.FailingAs, again)
 	}
 }
