@@ -78,6 +78,13 @@
    "schema": false
   },
   {
+   "file": "invalid/names-in-two-spellings.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "one mapping holds one name once, in whatever spelling: terraform and Terraform",
+   "schema": false
+  },
+  {
    "file": "invalid/member-with-no-value.yaml",
    "valid": false,
    "rule": "M-1",

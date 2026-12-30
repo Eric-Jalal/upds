@@ -53,6 +53,9 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 	if at, why := misfit(&doc, reflect.TypeOf(m), false); at != nil {
 		return nil, fmt.Errorf("%s: line %d: %s", origin, at.Line, why)
 	}
+	if at := twoSpellings(&doc, 0); at != nil {
+		return nil, fmt.Errorf("%s: line %d: the name %s stands twice in one mapping, in two spellings. Readers differ on what that means", origin, at.Line, at.Value)
+	}
 	var choices choices
 	if err := yaml.Unmarshal(data, &choices); err == nil {
 		if err := choices.check(); err != nil {
@@ -198,9 +201,20 @@ func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, value := n.Content[i], n.Content[i+1]
-			if key.Value == "<<" { // a merge key brings in the members of another mapping
-				if at, why := misfit(value, t, false); at != nil {
-					return at, why
+			if key.Value == "<<" {
+				// A merge key brings in the members of another mapping, or of several: its
+				// value is a mapping or a list of them, and each is held to this type.
+				for value.Kind == yaml.AliasNode && value.Alias != nil {
+					value = value.Alias
+				}
+				sources := []*yaml.Node{value}
+				if value.Kind == yaml.SequenceNode {
+					sources = value.Content
+				}
+				for _, source := range sources {
+					if at, why := misfit(source, t, false); at != nil {
+						return at, why
+					}
 				}
 				continue
 			}
@@ -213,6 +227,37 @@ func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
 		}
 	}
 	return nil, ""
+}
+
+// twoSpellings finds a mapping that holds one name twice in spellings that differ only in the
+// case of their letters, anywhere in the document, also in a map whose names are free and in
+// what a condition compares with. The strict reader of JSON refuses the same, so that a
+// manifest is valid in both forms or in neither. The same spelling twice is the decoder's to
+// refuse.
+func twoSpellings(n *yaml.Node, depth int) *yaml.Node {
+	if depth > 2*strict.MaxDepth {
+		return nil // an alias that leads to itself: the depth check has refused the document
+	}
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		return twoSpellings(n.Alias, depth+1)
+	}
+	if n.Kind == yaml.MappingNode {
+		seen := map[string]string{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key := n.Content[i]
+			lower := strings.ToLower(key.Value)
+			if other, twice := seen[lower]; twice && other != key.Value {
+				return key
+			}
+			seen[lower] = key.Value
+		}
+	}
+	for _, c := range n.Content {
+		if at := twoSpellings(c, depth+1); at != nil {
+			return at
+		}
+	}
+	return nil
 }
 
 // kindOf says in words what YAML takes a scalar for.

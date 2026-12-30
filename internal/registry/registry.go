@@ -113,7 +113,7 @@ func FromLayers(l Layers) *Registry {
 		}
 		return view.byType
 	}
-	r := &Registry{byType: index(implied(l.Shipped))}
+	r := &Registry{byType: index(implied(l))}
 	if len(l.Shipped) == 0 {
 		r.plain = r.byType
 		return r
@@ -137,32 +137,91 @@ func FromLayers(l Layers) *Registry {
 }
 
 // implied returns the shipped manifests as a caller sees them that does not know which provider
-// a resource belongs to: each for the type names that begin with its provider's own name and an
-// underscore. That is how Terraform and OpenTofu find the provider of a resource that names
-// none: google_storage_bucket belongs to the provider called google. Without it, a provider's
-// bundle could list another provider's type names and be heard wherever only a name is known,
-// as before a plan exists.
-func implied(shipped []*manifest.Manifest) []*manifest.Manifest {
-	var out []*manifest.Manifest
-	for _, m := range shipped {
-		if m.Provider == nil || m.Provider.Source == "" {
-			continue
+// a resource belongs to, as before a plan exists. Then a type name is all there is, and a
+// shipped manifest is heard for a name only when three things hold:
+//
+//   - the name begins with the provider's own name and an underscore, or is that name. This is
+//     how Terraform and OpenTofu find the provider of a resource that names none:
+//     google_storage_bucket belongs to a provider called google,
+//   - no other provider that ships declarations has the same name and claims the type too. Two
+//     providers called google, of two namespaces, cannot both be meant, and nothing says which,
+//   - the catalog and the curated manifests do not say that the type is another provider's. The
+//     catalog's google_storage_bucket is hashicorp/google's, so a provider somebody/google is
+//     not heard for it.
+//
+// In each case of doubt the shipped manifest is left out. A caller that knows the provider,
+// from a plan, uses For and none of this applies.
+func implied(l Layers) []*manifest.Manifest {
+	keyOf := func(m *manifest.Manifest) string {
+		switch {
+		case m.Provider == nil:
+			return ""
+		case m.Provider.Source != "":
+			return ProviderKey(m.Provider.Source)
 		}
-		key := ProviderKey(m.Provider.Source)
-		name := key[strings.LastIndex(key, "/")+1:]
-		own := map[string][]string{}
-		for tool, names := range m.Aliases {
-			for _, n := range names {
-				if lower := strings.ToLower(n); lower == name || strings.HasPrefix(lower, name+"_") {
-					own[tool] = append(own[tool], n)
+		return ProviderKey(m.Provider.Name)
+	}
+	add := func(into map[string]map[string]bool, id, key string) {
+		if into[id] == nil {
+			into[id] = map[string]bool{}
+		}
+		into[id][key] = true
+	}
+	// Whose type the catalog and the curated manifests say a name is.
+	owners := map[string]map[string]bool{}
+	for _, list := range [][]*manifest.Manifest{l.Generated, l.Curated} {
+		for _, m := range list {
+			for tool, names := range m.Aliases {
+				for _, n := range names {
+					add(owners, tool+"|"+strings.ToLower(n), keyOf(m))
 				}
 			}
 		}
-		if len(own) == 0 {
+	}
+	// Which providers that ship declarations claim a name as one of their own.
+	ownName := func(m *manifest.Manifest, n string) bool {
+		key := keyOf(m)
+		name := key[strings.LastIndex(key, "/")+1:]
+		lower := strings.ToLower(n)
+		return name != "" && (lower == name || strings.HasPrefix(lower, name+"_"))
+	}
+	claims := map[string]map[string]bool{}
+	for _, m := range l.Shipped {
+		if m.Provider == nil || m.Provider.Source == "" {
+			continue
+		}
+		for tool, names := range m.Aliases {
+			for _, n := range names {
+				if ownName(m, n) {
+					add(claims, tool+"|"+strings.ToLower(n), keyOf(m))
+				}
+			}
+		}
+	}
+	var out []*manifest.Manifest
+	for _, m := range l.Shipped {
+		if m.Provider == nil || m.Provider.Source == "" {
+			continue
+		}
+		key := keyOf(m)
+		heard := map[string][]string{}
+		for tool, names := range m.Aliases {
+			for _, n := range names {
+				id := tool + "|" + strings.ToLower(n)
+				switch {
+				case !ownName(m, n):
+				case len(claims[id]) != 1: // another provider of the same name claims it too
+				case len(owners[id]) > 0 && !(len(owners[id]) == 1 && owners[id][key]): // the catalog says it is another's
+				default:
+					heard[tool] = append(heard[tool], n)
+				}
+			}
+		}
+		if len(heard) == 0 {
 			continue
 		}
 		view := *m
-		view.Aliases = own
+		view.Aliases = heard
 		out = append(out, &view)
 	}
 	return out

@@ -39,3 +39,19 @@ func TestTheReportNamesDataSourcesWithNoDeclaration(t *testing.T) {
 		t.Errorf("a report with nothing to say about coverage says:\n%s", b.String())
 	}
 }
+
+// A plan whose only entries are data sources left to the apply asks for their reads. The
+// headline does not call that a plan with no changes.
+func TestTheHeadlineNamesDataSourcesTheApplyReads(t *testing.T) {
+	for line, counts := range map[string]map[string]int{
+		"**2** data sources to read":                   {"read": 2},
+		"**1** data source to read":                    {"read": 1},
+		"**1** to create · **3** data sources to read": {"create": 1, "read": 3},
+		"**1** to destroy":                             {"destroy": 1, "no-op": 4},
+		"No resource changes (refresh only)":           {"no-op": 2},
+	} {
+		if got := changeLine(counts); got != line {
+			t.Errorf("changeLine(%v) = %q, want %q", counts, got, line)
+		}
+	}
+}

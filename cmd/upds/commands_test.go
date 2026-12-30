@@ -264,6 +264,16 @@ provenance: {method: vendor-declared}
 	if !strings.Contains(said, "as registry.terraform.io/hashicorp/google by its own word") {
 		t.Errorf("the tool took a file's own word and did not say so:\n%s", said)
 	}
+	// A directory named by hand one level too high: the plugin directory lies inside it. Further
+	// down than the named directory itself, a tree can be laid out to look like any provider's
+	// place, so nothing there is taken by its own word, and nothing is read as a package.
+	have, said = derive(".")
+	if have["resourcemanager.projects.setIamPolicy"] || have["demo.topics.create"] {
+		t.Errorf("a directory named above the plugin directory: declarations from inside it were used: %v", have)
+	}
+	if !strings.Contains(said, "Name the plugin directory itself") {
+		t.Errorf("the tool did not say which directory to name:\n%s", said)
+	}
 	// The working directory's own plugin directory is not named by hand: a configuration from
 	// a pull request made it. A file in it that is not where a provider is installed is not used.
 	work := filepath.Join(root, "work")

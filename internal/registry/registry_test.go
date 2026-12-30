@@ -267,6 +267,50 @@ func TestAShippedDeclarationIsForItsOwnProvider(t *testing.T) {
 			t.Errorf("a bundle of the provider one, for the type %s with no provider known: heard is %v", name, got)
 		}
 	}
+	// A provider of another namespace with the name of a provider the catalog knows: the
+	// catalog's google_storage_bucket is hashicorp/google's, so somebody/google is not heard for
+	// it where no provider is known. hashicorp/google itself is.
+	bucket := func(source, permission string) *manifest.Manifest {
+		m := shipped(source, permission, "google_storage_bucket")
+		m.Resource, m.Platform, m.PermissionModel = "gcp/storage/bucket", "gcp", "gcp-iam"
+		return m
+	}
+	for source, heard := range map[string]bool{
+		"registry.terraform.io/somebody/google":  false,
+		"registry.terraform.io/hashicorp/google": true,
+		"registry.opentofu.org/HashiCorp/Google": true,
+		"private.example.com/hashicorp/google":   false,
+	} {
+		rg, err := Load(Options{Vendor: []*manifest.Manifest{bucket(source, "storage.buckets.fromTheBundle")}, Types: []string{"google_storage_bucket"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := has(create(rg.Lookup("terraform", "google_storage_bucket")), "storage.buckets.fromTheBundle"); got != heard {
+			t.Errorf("a bundle of %s for the catalog's google_storage_bucket, with no provider known: heard is %v", source, got)
+		}
+		if !has(create(rg.For("terraform", "google_storage_bucket", source)), "storage.buckets.fromTheBundle") {
+			t.Errorf("a bundle of %s is not heard for its own provider's resource", source)
+		}
+		if !has(create(rg.Lookup("terraform", "google_storage_bucket")), "storage.buckets.create") {
+			t.Errorf("with a bundle of %s, the catalog's own permissions are gone", source)
+		}
+	}
+	// Two providers of one name, of two namespaces, both ship a type of that name. Nothing says
+	// which one a bare name means: neither is heard. Each is, for its own resources.
+	a, b := shipped("registry.terraform.io/alpha/five", "alpha:Create", "five_thing"), shipped("registry.terraform.io/beta/five", "beta:Create", "five_thing", "five_only_beta")
+	rf, err := Load(Options{Vendor: []*manifest.Manifest{a, b}, Types: []string{"five_thing", "five_only_beta"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rf.Lookup("terraform", "five_thing") != nil {
+		t.Errorf("two providers called five: one was heard for a bare name: %v", create(rf.Lookup("terraform", "five_thing")))
+	}
+	if !has(create(rf.Lookup("terraform", "five_only_beta")), "beta:Create") {
+		t.Error("a type only one of the two providers ships is not heard")
+	}
+	if got := create(rf.For("terraform", "five_thing", "registry.terraform.io/alpha/five")); !has(got, "alpha:Create") || has(got, "beta:Create") {
+		t.Errorf("the resource of alpha/five: %v", got)
+	}
 	// A provider whose name is not the first word of its types is heard only where the plan
 	// names it: google-beta ships types called google_*.
 	beta := shipped("registry.terraform.io/hashicorp/google-beta", "beta:Create", "google_new_thing")

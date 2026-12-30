@@ -61,7 +61,8 @@ provenance:
 **M-1.** A manifest is one document in YAML 1.2 or in JSON. A reader MUST refuse a text in which:
 
 * a second document follows the first,
-* a member stands twice in one mapping,
+* a name stands twice in one mapping, also in two spellings that differ only in the case of
+  their letters, and also in a mapping whose names are free, as `aliases` is,
 * a member has no value: it is null, or in YAML it is written with nothing after it. A member is
   left out or it has a value. The one place where null may stand is inside the value a condition
   compares with, where it is data,
@@ -340,25 +341,35 @@ bundle with a manifest that names none, or with manifests that name two, is not 
 
 What a bundle says of its provider is the bundle's own word. A deriver takes the provider a
 bundle belongs to from where it found the bundle, wherever that says it: the directory under
-which the tool installed the provider, or what the deriver's operator configured. A bundle whose
-manifests name another provider than the one it was found as MUST NOT be used. Otherwise a
-provider could ship a bundle in another provider's name.
+which the tool installed the provider, or what the deriver's operator configured. Everything
+below the directory a provider was installed into is that provider's, whatever a file or a
+directory inside it is called. A bundle whose manifests name another provider than the one it
+was found as MUST NOT be used. Otherwise a provider could ship a bundle in another provider's
+name.
 
 A manifest inside a provider speaks for that provider's resources and for no other's, whatever
 type names it lists. A deriver that knows which provider a resource belongs to, as it does from
 a plan, MUST use a shipped manifest only for resources of the provider it shipped in. Two
 addresses name the same provider when they are equal without regard to case. The two public
-registries, `registry.terraform.io` and `registry.opentofu.org`, publish the same providers
-under the same namespace and name, so an address at one names the same provider as that
-namespace and name at the other. A provider at any other host is another provider.
+registries, `registry.terraform.io` and `registry.opentofu.org`, name providers alike, and a
+provider is built once for both tools. So for this rule an address at one of them is the same
+provider as that namespace and name at the other. A provider at any other host is another
+provider.
 
 Where a deriver knows only a type name and not the provider, as before a plan exists
-(document 2, R-5), a shipped manifest counts for that name only if the name begins with the
-provider's own name and an underscore, or is the provider's name: `google_storage_bucket` for a
-provider whose address ends in `/google`. The provider's name is the last part of its address,
-and case does not matter. This is how Terraform and OpenTofu find the provider of a resource
-that names none. A provider whose types do not begin with its name is heard only where the
-plan names it.
+(document 2, R-5), a shipped manifest counts for that name only if all of this holds:
+
+* the name begins with the provider's own name and an underscore, or is the provider's name:
+  `google_storage_bucket` for a provider whose address ends in `/google`. The provider's name
+  is the last part of its address, and case does not matter. This is how Terraform and OpenTofu
+  find the provider of a resource that names none,
+* no other provider that ships manifests has the same name and lists the type too. Two
+  providers called `google`, of two namespaces, cannot both be meant, and nothing says which,
+* no generated or curated manifest for the type is about another provider. A catalog that says
+  `google_storage_bucket` is a type of `hashicorp/google` is not refined by `somebody/google`.
+
+In each case of doubt the shipped manifest is not used. It is used where a plan names its
+provider.
 
 ## 1.9 Security considerations
 

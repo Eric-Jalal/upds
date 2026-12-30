@@ -420,3 +420,47 @@ func TestTheWalkFollowsTheType(t *testing.T) {
 		t.Errorf("tools called value and \"1\": %v, %+v", err, m)
 	}
 }
+
+// A merge key brings in the members of one mapping or of a list of them. What comes in that way
+// is held to the format like what is written out.
+func TestWhatAMergeKeyBringsInIsChecked(t *testing.T) {
+	for name, tc := range map[string]struct{ text, want string }{
+		"a number through a list of mappings": {strings.Replace(plainManifest, "provider: {name: example/example}", "provider: {<<: [{name: example/example, versions: 6}]}", 1), "in quotes"},
+		"a number through the second of two":  {strings.Replace(plainManifest, "provider: {name: example/example}", "provider: {<<: [{name: example/example}, {versions: 6}]}", 1), "in quotes"},
+		"null through a list of mappings":     {strings.Replace(plainManifest, "provider: {name: example/example}", "provider: {<<: [{name: example/example, source: ~}]}", 1), "no value"},
+		"null through an anchor in a list":    {"base: &base {name: example/example, source: ~}\n" + strings.Replace(plainManifest, "provider: {name: example/example}", "provider: {<<: [*base]}", 1), ""},
+		"a number through one mapping":        {strings.Replace(plainManifest, "provider: {name: example/example}", "provider: {<<: {name: example/example, versions: 6}}", 1), "in quotes"},
+	} {
+		_, err := ParseYAML([]byte(tc.text), name)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want an error that says %q", name, err, tc.want)
+		}
+	}
+	// What is merged in and fits is taken.
+	m, err := ParseYAML([]byte(strings.Replace(plainManifest, "provider: {name: example/example}", "provider: {<<: [{name: example/example}, {versions: \">= 6.0\"}]}", 1)), "merged")
+	if err != nil || m.Provider.Name != "example/example" || m.Provider.Versions != ">= 6.0" {
+		t.Errorf("a provider merged from two mappings: %v, %+v", err, m)
+	}
+}
+
+// One mapping holds one name once, in whatever spelling. The reader of JSON refuses a name in
+// two spellings, and the reader of YAML does too: a manifest is valid in both forms or in
+// neither, and what is packed into a bundle can be read back.
+func TestANameInTwoSpellingsIsRefusedInYAMLToo(t *testing.T) {
+	for name, text := range map[string]string{
+		"two tools":                             plainManifest + "aliases: {terraform: [a_thing], Terraform: [b_thing]}\n",
+		"inside what a condition compares with": strings.Replace(plainManifest, "        permissions: [demo.things.get]\n", "        permissions: [demo.things.get]\n        when: {attr: a, op: eq, value: {a: 1, A: 2}}\n", 1),
+	} {
+		if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), "two spellings") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// The same letters in the same case twice is the decoder's to refuse, as before.
+	if _, err := ParseYAML([]byte(plainManifest+"aliases: {terraform: [a], terraform: [b]}\n"), "the same name twice"); err == nil {
+		t.Error("the same name twice was read")
+	}
+	// Names that differ in more than case are two names.
+	if _, err := ParseYAML([]byte(plainManifest+"aliases: {terraform: [a_thing], opentofu: [a_thing]}\n"), "two names"); err != nil {
+		t.Errorf("two tools: %v", err)
+	}
+}

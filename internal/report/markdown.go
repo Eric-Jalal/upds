@@ -207,6 +207,10 @@ func changeLine(c map[string]int) string {
 			parts = append(parts, fmt.Sprintf("**%d** to %s", c[k], k))
 		}
 	}
+	if n := c["read"]; n > 0 {
+		// Data sources the plan could not read yet: the apply reads them.
+		parts = append(parts, fmt.Sprintf("**%d** data source%s to read", n, plural(n)))
+	}
 	if len(parts) == 0 {
 		return "No resource changes (refresh only)"
 	}

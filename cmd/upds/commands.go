@@ -89,15 +89,22 @@ func (c *common) vendor() ([]*manifest.Manifest, error) {
 				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: %v\n", e.Name(), err)
 				return nil
 			}
-			if installed == "" && !byHand {
+			// Where the place says nothing, the file's own word is taken in one case only: the
+			// file lies right in a directory that was named by hand. Further down, a directory
+			// tree could be laid out to look like any provider's place, so a file there is not
+			// used: the directory to name is the plugin directory itself.
+			loose := filepath.Dir(path) == filepath.Clean(dir)
+			switch {
+			case installed != "":
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
+			case byHand && loose:
+				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types, as %s by its own word\n", e.Name(), len(ms), sdk.Provider(ms))
+			case byHand:
+				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: nothing says which provider it is. Name the plugin directory itself with --providers (such as .terraform/providers), or a directory the binary lies right in\n", e.Name())
+				return nil
+			default:
 				fmt.Fprintf(os.Stderr, "upds: %s: its declarations are not used: it is not where a provider is installed, so nothing says which provider it is\n", e.Name())
 				return nil
-			}
-			if installed == "" {
-				// Nothing but the file says which provider it is. Said, so that it is seen.
-				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types, as %s by its own word\n", e.Name(), len(ms), sdk.Provider(ms))
-			} else {
-				fmt.Fprintf(os.Stderr, "upds: %s declares its own permissions for %d resource types\n", e.Name(), len(ms))
 			}
 			for _, m := range ms {
 				m.Origin = "provider:" + e.Name()

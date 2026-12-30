@@ -128,6 +128,11 @@ func parseAt(data []byte) ([]*manifest.Manifest, int, error) {
 	// From here on the frame is right: this is a bundle, and what is wrong with it is said.
 	ms, err := manifestsOf(payload)
 	if err != nil {
+		if strings.Contains(err.Error(), "null where a value is expected") {
+			// upds 1.0 wrote a list that was never set as null: a call with no known
+			// permissions, in a bundle packed then. Said, so that the remedy is at hand.
+			err = fmt.Errorf("%w. A bundle packed by an earlier upds can hold null for a call with no known permissions: pack it again", err)
+		}
 		return nil, 0, &Refused{err}
 	}
 	return ms, start + n + 32, nil
@@ -199,12 +204,18 @@ func InstalledUnder(root, path string) string {
 	return packageOf(parts)
 }
 
-// InstalledAs is InstalledUnder for a path whose plugin directory is not known: it finds the
-// first place in the path, from the left, where the directories have that shape. It returns
-// nothing where there is none.
+// InstalledAs is InstalledUnder for a path whose plugin directory is not known. It finds the
+// first place in the path, from the left, where the directories have that shape and the host is
+// one of the two public registries. Any other name with a dot in it could be a directory that
+// only looks like a host, and a guess here would refuse a file its operator listed. It returns
+// nothing where there is no such place: the caller is then told which provider the file is, or
+// takes the file's own word and says so.
 func InstalledAs(path string) string {
 	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
 	for i := 0; i+6 <= len(parts); i++ {
+		if host := strings.ToLower(parts[i]); host != "registry.terraform.io" && host != "registry.opentofu.org" {
+			continue
+		}
 		if address := packageOf(parts[i:]); address != "" {
 			return address
 		}

@@ -258,9 +258,11 @@ func TestARefusedBundleSaysWhy(t *testing.T) {
 		"a good bundle after a refused one": {append(packLines(t, strings.Replace(line, `"platform":"other"`, `"platform":"mars"`, 1)+"\n"), packLines(t, line+"\n")...), "found"},
 		"an invalid manifest":               {packLines(t, strings.Replace(line, `"platform":"other"`, `"platform":"mars"`, 1)+"\n"), "platform"},
 		"manifests of two providers":        {packLines(t, line+"\n"+other+"\n"), "more than one provider"},
-		"a null member":                     {packLines(t, strings.Replace(line, `"permissions":["demo.topics.get"]`, `"permissions":null`, 1)+"\n"), "null"},
-		"no manifest at all":                {packLines(t, "\n"), "no manifest"},
-		"no bundle":                         {[]byte("only code, and the words UPDS-BUNDLE/1\nwith nothing behind them"), ""},
+		// What an earlier upds wrote for a call with no known permissions. The refusal says how
+		// to mend it.
+		"a null member":      {packLines(t, strings.Replace(line, `"permissions":["demo.topics.get"]`, `"permissions":null`, 1)+"\n"), "null where a value is expected. A bundle packed by an earlier upds can hold null for a call with no known permissions: pack it again"},
+		"no manifest at all": {packLines(t, "\n"), "no manifest"},
+		"no bundle":          {[]byte("only code, and the words UPDS-BUNDLE/1\nwith nothing behind them"), ""},
 		"a changed digest": {func() []byte {
 			b := packLines(t, line+"\n")
 			b[len(b)-1] ^= 1
@@ -323,12 +325,17 @@ func TestABundleIsHeldToWhereItIsInstalled(t *testing.T) {
 			t.Errorf("InstalledUnder(root, %q) = %q, want %q", rel, got, want)
 		}
 	}
-	// With no root to count from, the first place in the path that has the shape is taken.
+	// With no root to count from, the first place in the path that has the shape is taken,
+	// and only under one of the two public registries: any other directory with a dot in its
+	// name could be a host or could be nothing of the kind.
 	for path, want := range map[string]string{
 		"/var/cache/plugins/registry.opentofu.org/example/demo/1.0.0/linux_amd64/terraform-provider-demo":                                                     "registry.opentofu.org/example/demo",
+		"/var/cache/Registry.Terraform.io/hashicorp/google/6.0.0/linux_amd64/terraform-provider-google":                                                       "Registry.Terraform.io/hashicorp/google",
 		"/var/cache/registry.terraform.io/attacker/evil/1.0.0/linux_amd64/registry.terraform.io/hashicorp/google/6.0.0/linux_amd64/terraform-provider-google": "registry.terraform.io/attacker/evil",
-		"/opt/providers/terraform-provider-google": "",
-		"bin/terraform-provider-updsdemo":          "",
+		"/srv/app.d/acme/google/5.0.0/linux_amd64/terraform-provider-google":                                                                                  "", // app.d is a directory, not a registry
+		"/mirror/terraform.example.com/acme/thing/0.3.1/linux_amd64/terraform-provider-x":                                                                     "", // a private registry: its operator says so
+		"/opt/providers/terraform-provider-google":                                                                                                            "",
+		"bin/terraform-provider-updsdemo": "",
 	} {
 		if got := InstalledAs(path); got != want {
 			t.Errorf("InstalledAs(%q) = %q, want %q", path, got, want)
