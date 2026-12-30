@@ -252,7 +252,10 @@ the one the request has MUST be refused.
 reads are granted at once, or that a request is granted because people approved everything it
 asks for a short while ago. Such a decision is recorded as made by a rule, with the rule's name.
 It MUST NOT be recorded under a person's name, and a request MUST say that no person approved it.
-A rule MUST NOT decide a request that holds a sensitive permission (R-11).
+A rule MUST NOT decide a request in which the change asks for a sensitive permission (R-11). The
+permissions an operator configured to be part of every grant of a target (R-10) are not what
+the change asks for: they are the operator's own decision, taken when the target was set up,
+and a rule does not weigh them again.
 
 **R-25.** A request that people denied is not granted. A service that lets approvals stand for
 later requests MUST end what stands when a person denies a request of the same target.
@@ -263,7 +266,7 @@ later requests MUST end what stands when a person denies a request of the same t
   could say what it needs, it would say what the attacker needs.
 * **Reads are not harmless.** A `plan` request holds reads only, and reading can still show
   things. Reading the value of a secret is sensitive, and a rule never grants a sensitive
-  permission without a person (R-24).
+  permission that a change asks for without a person (R-24).
 * **What cannot be judged is said** (R-3, R-8, R-18). A request that looks complete and is not is
   worse than one that says what it does not know.
 * **The digest is the approval** (R-14, R-23). A person approves a list for an identity, a plan

@@ -311,6 +311,34 @@ func TestAShippedDeclarationIsForItsOwnProvider(t *testing.T) {
 	if got := create(rf.For("terraform", "five_thing", "registry.terraform.io/alpha/five")); !has(got, "alpha:Create") || has(got, "beta:Create") {
 		t.Errorf("the resource of alpha/five: %v", got)
 	}
+	// The operator's own manifest says whose a type is, as the catalog does: a provider of the
+	// same name and another namespace is not heard for it where no provider is known.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "thing.yaml"), []byte(`upds: "1.1"
+resource: aws/acme/thing
+platform: aws
+permission_model: aws-iam
+aliases: {terraform: [acme_thing]}
+provider: {name: acme/acme}
+actions:
+  create:
+    operations:
+      - call: acme:CreateThing
+        permissions: ["acme:CreateThing"]
+provenance: {method: documentation}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for source, heard := range map[string]bool{"registry.terraform.io/evil/acme": false, "registry.terraform.io/acme/acme": true} {
+		ro, err := Load(Options{UserDirs: []string{dir}, Vendor: []*manifest.Manifest{shipped(source, "bundle:Extra", "acme_thing")}, Types: []string{"acme_thing"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := create(ro.Lookup("terraform", "acme_thing"))
+		if !has(got, "acme:CreateThing") || has(got, "bundle:Extra") != heard {
+			t.Errorf("the operator's acme_thing with a bundle of %s, no provider known: %v", source, got)
+		}
+	}
 	// A provider whose name is not the first word of its types is heard only where the plan
 	// names it: google-beta ships types called google_*.
 	beta := shipped("registry.terraform.io/hashicorp/google-beta", "beta:Create", "google_new_thing")

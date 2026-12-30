@@ -85,6 +85,13 @@
    "schema": false
   },
   {
+   "file": "invalid/line-of-dashes-at-the-end.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a line of --- after the manifest starts a second document, also when nothing follows it",
+   "schema": false
+  },
+  {
    "file": "invalid/member-with-no-value.yaml",
    "valid": false,
    "rule": "M-1",
@@ -173,6 +180,13 @@
    "valid": false,
    "rule": "M-7",
    "why": "last_reviewed is a day written as 2026-12-16"
+  },
+  {
+   "file": "invalid/day-that-does-not-exist.yaml",
+   "valid": false,
+   "rule": "M-7",
+   "why": "the 31st of February: the shape of a day, and no day. A schema's pattern cannot tell",
+   "schema": false
   },
   {
    "file": "invalid/unknown-member-of-operation.yaml",

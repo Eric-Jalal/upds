@@ -122,8 +122,8 @@ Each action has the member `operations`, a list, which may be empty.
 | `observed` | from the calls a provider was seen to make |
 | `hybrid` | by more than one of these |
 
-`provenance.last_reviewed` is a day, written as `2026-12-30`: the day a person or a program last
-held the manifest against what it was made from. A producer SHOULD give it, in quotes, because an
+`provenance.last_reviewed` is a day that exists, written as `2026-12-30`: the day a person or a
+program last held the manifest against what it was made from. A producer SHOULD give it, in quotes, because an
 older YAML reads a day without quotes as a date and not as a text. A producer SHOULD also give
 `sources`. A deriver SHOULD show the method with everything it derives, so that a reader can tell
 a claim by the provider's authors from a guess.

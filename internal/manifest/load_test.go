@@ -464,3 +464,59 @@ func TestANameInTwoSpellingsIsRefusedInYAMLToo(t *testing.T) {
 		t.Errorf("two tools: %v", err)
 	}
 }
+
+// A merge key may stand in a map of the format too, as in actions and in aliases. What it
+// brings in is taken where it fits and refused where it does not, with a message about what is
+// wrong and not about the merge key.
+func TestAMergeKeyInAMap(t *testing.T) {
+	text := strings.Replace(plainManifest, "actions:\n  read:\n", "actions:\n  <<: {create: {operations: [{call: demo.things.create, permissions: [demo.things.create]}]}}\n  read:\n", 1)
+	m, err := ParseYAML([]byte(text), "merged actions")
+	if err != nil || len(m.Operations("create")) != 1 || len(m.Operations("read")) != 1 {
+		t.Fatalf("an action brought in by a merge key: %v, %+v", err, m)
+	}
+	if errs := Validate(m); len(errs) > 0 {
+		t.Errorf("the merged manifest: %v", errs)
+	}
+	if m, err := ParseYAML([]byte(plainManifest+"aliases:\n  <<: [{terraform: [example_thing]}, {opentofu: [example_thing]}]\n"), "merged aliases"); err != nil || len(m.Aliases) != 2 {
+		t.Errorf("tools brought in by a merge key: %v", err)
+	}
+	for name, tc := range map[string]struct{ text, want string }{
+		"a number in a merged action": {strings.Replace(plainManifest, "actions:\n  read:\n", "actions:\n  <<: {create: {operations: [{call: 7, permissions: [demo.things.create]}]}}\n  read:\n", 1), "7 is a number"},
+		"null in merged aliases":      {plainManifest + "aliases:\n  <<: [{terraform: [example_thing, ~]}]\n", "no value"},
+	} {
+		if _, err := ParseYAML([]byte(tc.text), name); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want an error that says %q", name, err, tc.want)
+		}
+	}
+}
+
+// What an alias stands for is as deep as if it were written out. YAML and JSON agree at the
+// limit: the hundredth level may be reached through an alias.
+func TestAnAliasAddsNoLevel(t *testing.T) {
+	// The value of the first operation's condition is a list with an anchor. The second
+	// operation's condition nests lists down to level 99 and puts the alias at level 100.
+	two := func(n int) string {
+		return strings.Replace(plainManifest, "        permissions: [demo.things.get]\n",
+			"        permissions: [demo.things.get]\n        when: {attr: a, op: in, value: &deep [1]}\n"+
+				"      - call: demo.things.list\n        permissions: [demo.things.list]\n        when: {attr: b, op: in, value: "+strings.Repeat("[", n)+"*deep"+strings.Repeat("]", n)+"}\n", 1)
+	}
+	if _, err := ParseYAML([]byte(two(93)), "the alias at level 100"); err != nil {
+		t.Errorf("a list at the hundredth level, reached through an alias: %v", err)
+	}
+	if _, err := ParseYAML([]byte(two(94)), "the alias at level 101"); err == nil || !strings.Contains(err.Error(), "nested deeper") {
+		t.Errorf("one level more: %v", err)
+	}
+}
+
+// A second document is refused, also an empty one. A file that breaks off is reported as that.
+func TestWhatFollowsTheManifest(t *testing.T) {
+	if _, err := ParseYAML([]byte(plainManifest+"---\n"), "a line of dashes at the end"); err == nil || !strings.Contains(err.Error(), "also when nothing follows it") {
+		t.Errorf("a line of --- at the end: %v", err)
+	}
+	if _, err := ParseYAML([]byte(plainManifest+"---\n{broken: [\n"), "a second document that breaks off"); err == nil || strings.Contains(err.Error(), "holds more") {
+		t.Errorf("a second document that cannot be read is reported as a second document: %v", err)
+	}
+	if _, err := ParseYAML([]byte(plainManifest+"...\n"), "the end-of-document mark"); err != nil {
+		t.Errorf("a manifest that ends with the mark for the end of a document: %v", err)
+	}
+}

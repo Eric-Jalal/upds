@@ -236,7 +236,7 @@
      "type": "string",
      "format": "date",
      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
-     "description": "The day a person or a program last held the manifest against its sources, as 2026-12-30."
+     "description": "The day a person or a program last held the manifest against its sources, as 2026-12-30. The day has to exist: the pattern here takes the 31st of February, and a reader of manifests does not."
     },
     "reviewed_by": {
      "type": "string"

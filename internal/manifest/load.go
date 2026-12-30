@@ -39,15 +39,19 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 	// A manifest is one document. A second one in the same file would be passed over without a
 	// word, with whatever it says.
 	var more yaml.Node
-	if err := dec.Decode(&more); err != io.EOF {
-		return nil, fmt.Errorf("%s: a manifest is one YAML document, and this file holds more", origin)
+	switch err := dec.Decode(&more); {
+	case err == io.EOF:
+	case err != nil:
+		return nil, fmt.Errorf("%s: %w", origin, err)
+	default:
+		return nil, fmt.Errorf("%s: a manifest is one YAML document, and this file holds more. A line of --- after the manifest starts a second one, also when nothing follows it", origin)
 	}
 	// Read once more as it is written, to find what the decoder passes over in silence.
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", origin, err)
 	}
-	if tooDeep(&doc, 0) {
+	if tooDeep(&doc, 0, 0) {
 		return nil, fmt.Errorf("%s: nested deeper than %d levels", origin, strict.MaxDepth)
 	}
 	if at, why := misfit(&doc, reflect.TypeOf(m), false); at != nil {
@@ -67,18 +71,20 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 }
 
 // tooDeep reports whether the document is nested deeper than a reader follows. The document's
-// own mapping is the first level, as in the strict reader of JSON.
-func tooDeep(n *yaml.Node, depth int) bool {
+// own mapping is the first level, as in the strict reader of JSON. What an alias stands for is
+// as deep as if it were written out there: the alias itself adds no level. hops counts the
+// aliases followed on the way down, so that one that leads back to itself ends the walk.
+func tooDeep(n *yaml.Node, depth, hops int) bool {
 	for n.Kind == yaml.AliasNode && n.Alias != nil {
 		n = n.Alias
-		if depth++; depth > strict.MaxDepth { // an alias that leads to itself
+		if hops++; hops > 4*strict.MaxDepth {
 			return true
 		}
 	}
 	switch n.Kind {
 	case yaml.DocumentNode:
 		for _, c := range n.Content {
-			if tooDeep(c, depth) {
+			if tooDeep(c, depth, hops) {
 				return true
 			}
 		}
@@ -90,7 +96,7 @@ func tooDeep(n *yaml.Node, depth int) bool {
 			if n.Kind == yaml.MappingNode && i%2 == 0 {
 				continue // a name
 			}
-			if tooDeep(c, depth+1) {
+			if tooDeep(c, depth+1, hops) {
 				return true
 			}
 		}
@@ -184,10 +190,20 @@ func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
 		}
 	case n.Kind == yaml.MappingNode && t.Kind() == reflect.Map:
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			if key := n.Content[i]; key.Kind == yaml.ScalarNode && key.ShortTag() != "!!str" {
+			key, value := n.Content[i], n.Content[i+1]
+			if key.ShortTag() == "!!merge" {
+				// What a merge key brings into a map is held to the map's type.
+				for _, source := range mergedFrom(value) {
+					if at, why := misfit(source, t, false); at != nil {
+						return at, why
+					}
+				}
+				continue
+			}
+			if key.Kind == yaml.ScalarNode && key.ShortTag() != "!!str" {
 				return key, "the name " + key.Value + " is " + kindOf(key.ShortTag()) + " where a text is expected. Write it in quotes"
 			}
-			if at, why := misfit(n.Content[i+1], t.Elem(), false); at != nil {
+			if at, why := misfit(value, t.Elem(), false); at != nil {
 				return at, why
 			}
 		}
@@ -201,17 +217,9 @@ func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, value := n.Content[i], n.Content[i+1]
-			if key.Value == "<<" {
-				// A merge key brings in the members of another mapping, or of several: its
-				// value is a mapping or a list of them, and each is held to this type.
-				for value.Kind == yaml.AliasNode && value.Alias != nil {
-					value = value.Alias
-				}
-				sources := []*yaml.Node{value}
-				if value.Kind == yaml.SequenceNode {
-					sources = value.Content
-				}
-				for _, source := range sources {
+			if key.ShortTag() == "!!merge" {
+				// What a merge key brings in is held to this type, like what is written out.
+				for _, source := range mergedFrom(value) {
 					if at, why := misfit(source, t, false); at != nil {
 						return at, why
 					}
@@ -258,6 +266,18 @@ func twoSpellings(n *yaml.Node, depth int) *yaml.Node {
 		}
 	}
 	return nil
+}
+
+// mergedFrom returns the mappings a merge key (<<) brings in: its value is a mapping, or a list
+// of mappings, and either may be written as an alias.
+func mergedFrom(value *yaml.Node) []*yaml.Node {
+	for value.Kind == yaml.AliasNode && value.Alias != nil {
+		value = value.Alias
+	}
+	if value.Kind == yaml.SequenceNode {
+		return value.Content
+	}
+	return []*yaml.Node{value}
 }
 
 // kindOf says in words what YAML takes a scalar for.

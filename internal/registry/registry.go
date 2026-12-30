@@ -145,9 +145,9 @@ func FromLayers(l Layers) *Registry {
 //     google_storage_bucket belongs to a provider called google,
 //   - no other provider that ships declarations has the same name and claims the type too. Two
 //     providers called google, of two namespaces, cannot both be meant, and nothing says which,
-//   - the catalog and the curated manifests do not say that the type is another provider's. The
-//     catalog's google_storage_bucket is hashicorp/google's, so a provider somebody/google is
-//     not heard for it.
+//   - the catalog, the curated manifests and the operator's own manifests do not say that the
+//     type is another provider's. The catalog's google_storage_bucket is hashicorp/google's, so
+//     a provider somebody/google is not heard for it.
 //
 // In each case of doubt the shipped manifest is left out. A caller that knows the provider,
 // from a plan, uses For and none of this applies.
@@ -167,9 +167,9 @@ func implied(l Layers) []*manifest.Manifest {
 		}
 		into[id][key] = true
 	}
-	// Whose type the catalog and the curated manifests say a name is.
+	// Whose type the catalog, the curated manifests and the operator's own say a name is.
 	owners := map[string]map[string]bool{}
-	for _, list := range [][]*manifest.Manifest{l.Generated, l.Curated} {
+	for _, list := range [][]*manifest.Manifest{l.Generated, l.Curated, l.Operator} {
 		for _, m := range list {
 			for tool, names := range m.Aliases {
 				for _, n := range names {

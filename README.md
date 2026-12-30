@@ -138,6 +138,9 @@ to take and to refuse, planned changes with the permissions they need, requests 
 digests, and signed orders, receipts and polls. This implementation is run against all of them
 on every commit. How the specification changes is in [GOVERNANCE.md](GOVERNANCE.md).
 
+Holding the implementation to the specification made it stricter in places. What that means for
+a setup that runs v1.0.0 is in [docs/upgrading.md](docs/upgrading.md).
+
 ## Speed
 
 Deriving the permissions adds little to a plan step. `go run ./scripts/bench` repeats the resource
