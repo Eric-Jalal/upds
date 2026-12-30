@@ -181,8 +181,10 @@ type flakyStore struct {
 	after func(key string)
 	// obeys makes a write fail when its context is over, as a store on a network does.
 	obeys bool
-	// lists counts how often the keys under each prefix were listed.
-	lists map[string]int
+	// lists counts how often the keys under each prefix were listed, and failList says
+	// whether listing a prefix fails.
+	lists    map[string]int
+	failList func(prefix string) bool
 }
 
 func (s *flakyStore) Put(ctx context.Context, key string, value []byte, ifVersion string) (string, error) {
@@ -208,7 +210,11 @@ func (s *flakyStore) List(ctx context.Context, prefix string) ([]string, error) 
 		s.lists = map[string]int{}
 	}
 	s.lists[prefix]++
+	fail := s.failList
 	s.mu.Unlock()
+	if fail != nil && fail(prefix) {
+		return nil, errors.New("the store is away")
+	}
 	return s.Store.List(ctx, prefix)
 }
 
@@ -587,6 +593,18 @@ func TestGateInEitherOrder(t *testing.T) {
 		// The job's token may carry the name as the workflow wrote it.
 		if _, _, err := f.tryClaim(f.applyJob("1", map[string]any{"environment": "Production"}), ClaimInput{Target: "prod", PlanSHA256: r.PlanSHA256}); err != nil {
 			t.Fatalf("a claim from the environment Production: %v", err)
+		}
+	})
+	// The request alone, before any plan follows it, tells GitHub where to approve.
+	t.Run("GitHub asks first, and the request comes with no plan yet", func(t *testing.T) {
+		f := newGateFixture(t)
+		f.asked(1001)
+		r, _, err := f.askOnly("1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if note := f.gh.last(t); f.gh.answers() != "note" || !strings.Contains(note.Comment, "/r/"+r.ID) {
+			t.Fatalf("after the request came: GitHub was told %q", f.gh.answers())
 		}
 	})
 	// The saved plan comes in a call of its own after the request. A request that is granted
@@ -1265,8 +1283,13 @@ func TestGateAnswerIsTriedAgain(t *testing.T) {
 	if g := f.gate(); g.Answer != "" || g.Tries != 1 || g.Failing.IsZero() || !strings.Contains(g.Error, "502") || !f.open() {
 		t.Fatalf("the gate after a failed answer: %+v, open %v", g, f.open())
 	}
-	if err := f.svc.Sweep(ctx); err == nil || !strings.Contains(err.Error(), "502") {
+	// The sweep tries again and is not itself a failure for it: an answer GitHub does not
+	// take is an expected state, written down in the gate.
+	if err := f.svc.Sweep(ctx); err != nil {
 		t.Fatalf("the sweep while GitHub is away: %v", err)
+	}
+	if g := f.gate(); g.Tries != 2 || g.FailingAs != GateApproved || !f.open() {
+		t.Fatalf("the gate after the sweep tried again: %+v", g)
 	}
 	f.gh.set(nil, nil)
 	f.sweep()
@@ -1329,6 +1352,35 @@ func TestGateAnswerIsTriedAgain(t *testing.T) {
 		if g := f.gate(); g.Answer != GateApproved || f.open() {
 			t.Fatalf("the gate after GitHub came back: %+v", g)
 		}
+	}
+
+	// An approval that GitHub did not take for a quarter of an hour does not use the time of
+	// the rejection up that follows it when the grant runs out: each kind of answer is given
+	// its own time.
+	f = newGateFixture(t)
+	r, _ = f.ask("1")
+	f.asked(1001)
+	f.gh.set(errors.New("github: 403 Resource not accessible by integration"), nil)
+	f.approve(r)
+	f.later(15 * time.Minute)
+	f.svc.Sweep(ctx)
+	if g := f.gate(); g.Answer != "" || g.FailingAs != GateApproved || g.Tries != 2 {
+		t.Fatalf("the gate while the approval fails: %+v", g)
+	}
+	f.later(12 * time.Hour) // the grant runs out
+	f.svc.Sweep(ctx)
+	if g := f.gate(); g.Answer != "" || g.FailingAs != GateRejected || g.Tries != 1 || !g.Failing.Equal(f.now) || !f.open() {
+		t.Fatalf("the gate at the first failure of the rejection: %+v, open %v", g, f.open())
+	}
+	f.later(9 * time.Minute)
+	f.svc.Sweep(ctx)
+	if g := f.gate(); g.Answer != "" || g.Tries != 2 {
+		t.Fatalf("the gate nine minutes into the rejection's failing: %+v", g)
+	}
+	f.later(2 * time.Minute)
+	f.svc.Sweep(ctx)
+	if g := f.gate(); g.Answer != GateDropped || f.open() {
+		t.Fatalf("the gate after the rejection's time: %+v, open %v", g, f.open())
 	}
 
 	// A status report GitHub does not take is tried a few times and costs nothing else. The
@@ -1625,6 +1677,123 @@ func TestGateEventIsWrittenDownWhateverElseFails(t *testing.T) {
 	}
 }
 
+// An event whose job cannot be answered at once is not lost: GitHub does not send it again by
+// itself. What has to be told is written down first and tried again by the sweep, and the
+// writing itself is tried more than once.
+func TestGateEventIsNotLost(t *testing.T) {
+	ctx := context.Background()
+	pause := eventPause
+	eventPause = time.Millisecond
+	defer func() { eventPause = pause }()
+
+	// An environment that is no target's gate, and GitHub does not take the rejection.
+	t.Run("the rejection of an unknown environment fails", func(t *testing.T) {
+		f := newGateFixture(t)
+		f.gh.set(errors.New("github: 502"), nil)
+		ev := gateQuestion(1001)
+		ev.Environment = "preview"
+		if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateWaiting {
+			t.Fatalf("an unknown environment while GitHub takes no answer: %q %v", got, err)
+		}
+		if keys, _ := f.svc.Store.List(ctx, "gate-open/"); len(keys) != 1 || keys[0] != gateOpenKey(noTarget, 777) {
+			t.Fatalf("the question is not kept for the sweep: %v", keys)
+		}
+		f.gh.set(nil, nil)
+		f.sweep()
+		if no := f.gh.last(t); f.gh.answers() != "rejected" || no.Env != "preview" || !strings.Contains(no.Comment, "no target") || f.open() {
+			t.Fatalf("after the sweep: GitHub was told %q, last %+v, open %v", f.gh.answers(), no, f.open())
+		}
+	})
+	// The service's own store is away for a moment when the event comes.
+	t.Run("the store is away for a moment", func(t *testing.T) {
+		f := newGateFixture(t)
+		store := f.flaky()
+		failures := 2
+		store.failing(func(key string) bool {
+			if strings.HasPrefix(key, "gate/") && failures > 0 {
+				failures--
+				return true
+			}
+			return false
+		})
+		if got, err := f.svc.GateAsked(ctx, gateQuestion(1001)); err != nil || got != GateWaiting {
+			t.Fatalf("an event while the store is away for a moment: %q %v", got, err)
+		}
+		if g := f.gate(); g.Deployment != 1001 || !f.open() {
+			t.Fatalf("the gate: %+v, open %v", g, f.open())
+		}
+	})
+	t.Run("the store stays away", func(t *testing.T) {
+		f := newGateFixture(t)
+		store := f.flaky()
+		tried := 0
+		store.failing(func(key string) bool {
+			if strings.HasPrefix(key, "gate/") {
+				tried++
+				return true
+			}
+			return false
+		})
+		if got, err := f.svc.GateAsked(ctx, gateQuestion(1001)); err == nil || tried != eventTries {
+			t.Fatalf("an event while the store stays away: %q %v, tried %d times", got, err, tried)
+		}
+	})
+}
+
+// A job that is run again is asked about again. If GitHub's marks of the question are the same
+// as the first time, the attempt still tells the two apart: nothing says that GitHub gives a
+// job that is run again a deployment of its own.
+func TestGateAskingOfALaterAttemptWithTheSameMarks(t *testing.T) {
+	f := newGateFixture(t)
+	r, _ := f.ask("1")
+	f.asked(1001)
+	f.deny(r)
+	first := f.gate()
+	if first.Answer != GateRejected {
+		t.Fatalf("the first asking: %+v", first)
+	}
+	// The run is started again, and the same deployment and delivery come with attempt 2.
+	if got := f.askedIn(2, 1001); got != GateWaiting {
+		t.Fatalf("the same marks in a later attempt: %q", got)
+	}
+	if g := f.gate(); g.Asking == first.Asking || g.Answer != "" || g.Attempt != 2 || !f.open() {
+		t.Fatalf("the later attempt's asking: %+v, open %v", g, f.open())
+	}
+	second, _ := f.ask("2")
+	f.approve(second)
+	if g := f.gate(); f.gh.answers() != "note rejected note note approved" || g.Answer != GateApproved {
+		t.Fatalf("GitHub was told %q, the gate: %+v", f.gh.answers(), g)
+	}
+	// The same marks in the same attempt are the same question, also when GitHub did not say
+	// the attempt one of the two times.
+	f.gh.noAttempt = errors.New("github: 502")
+	f.later(time.Minute)
+	if got := f.asked(1001); got != GateApproved || f.gh.answers() != "note rejected note note approved" {
+		t.Fatalf("the same marks with the attempt unknown: %q, GitHub was told %q", got, f.gh.answers())
+	}
+}
+
+// A mark that keeps a gate open for the sweep, and has no gate, is taken away: nothing else
+// would, and every sweep would read it again.
+func TestGateMarksWithNoGate(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	for _, key := range []string{gateOpenKey("prod", 777), "gate-open/prod/not-a-run", "gate-open/stray"} {
+		if _, err := f.svc.Store.Put(ctx, key, []byte("{}"), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One mark has its gate, and stays.
+	if _, err := f.svc.GateAsked(ctx, GateEvent{Delivery: "d", Installation: 42, Repository: "acme/infra", Environment: "production",
+		Callback: "https://api.github.test/repos/acme/infra/actions/runs/778/deployment_protection_rule", Deployment: 5}); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep()
+	if keys, _ := f.svc.Store.List(ctx, "gate-open/"); len(keys) != 1 || keys[0] != gateOpenKey("prod", 778) {
+		t.Fatalf("the marks after a sweep: %v", keys)
+	}
+}
+
 // What an event may and may not do.
 func TestGateEvents(t *testing.T) {
 	ctx := context.Background()
@@ -1661,7 +1830,7 @@ func TestGateEvents(t *testing.T) {
 	}
 
 	// An environment that is no target's gate: the job is rejected at once, so that it does not
-	// wait for good, and nothing is kept.
+	// wait for good. The question is written down like any other, under no target.
 	ev := gateQuestion(1001)
 	ev.Environment = "preview"
 	if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateRejected {
@@ -1670,14 +1839,18 @@ func TestGateEvents(t *testing.T) {
 	if no := f.gh.last(t); no.State != GateRejected || no.Env != "preview" || !strings.Contains(no.Comment, "no target") {
 		t.Fatalf("the rejection: %+v", no)
 	}
-	ev = gateQuestion(1001)
+	ev = gateQuestion(1002)
 	ev.Repository = "acme/other"
-	ev.Callback = "https://api.github.test/repos/acme/other/actions/runs/777/deployment_protection_rule"
+	ev.Callback = "https://api.github.test/repos/acme/other/actions/runs/778/deployment_protection_rule"
 	if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateRejected {
 		t.Fatalf("an unknown repository: %q %v", got, err)
 	}
-	if keys, _ := f.svc.Store.List(ctx, "gate"); len(keys) != 1 {
-		t.Fatalf("an unknown environment left something in the store: %v", keys)
+	if keys, _ := f.svc.Store.List(ctx, "gate/"); len(keys) != 2 || keys[0] != gateKey(noTarget, 777) || keys[1] != gateKey(noTarget, 778) || f.open() {
+		t.Fatalf("after two questions about what is no gate: %v, open %v", keys, f.open())
+	}
+	// No target can be named as the place of such questions is.
+	if namePattern.MatchString(noTarget) {
+		t.Fatalf("%q could be a target's name", noTarget)
 	}
 
 	// What an event carries is kept short and on one line.
@@ -1827,6 +2000,23 @@ func TestGateReadsNothingOffAnotherRequest(t *testing.T) {
 	}
 	if _, _, err := f.tryClaim(f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: other.PlanSHA256}); status(err) != 404 {
 		t.Fatalf("a claim through a link to a request with no gate: %v", err)
+	}
+
+	// The same with a request of the gate's own target that never asked for the gate.
+	f = newGateFixture(t)
+	own, _, err := f.svc.Create(ctx, f.planJob("1", nil), planInput(t, examplePlan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.approve(own)
+	if _, err := putJSON(ctx, f.svc.Store, gateRunKey("prod", 777), runLink{Request: own.ID, Attempt: "1"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.asked(1001); got != GateWaiting || f.gh.answers() != "" {
+		t.Fatalf("a link to a request of the target with no gate: %q, GitHub was told %q", got, f.gh.answers())
+	}
+	if _, _, err := f.tryClaim(f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: own.PlanSHA256}); status(err) != 404 {
+		t.Fatalf("a claim through a link to a request of the target with no gate: %v", err)
 	}
 
 	// The run's link names the request the same run made at another target's gate. That
@@ -2122,6 +2312,30 @@ func TestGateKeepsThePlan(t *testing.T) {
 		}
 	}
 
+	// A plan is put into the store before its request says so. If the request cannot be
+	// written then, the plan is taken out again: nothing else would know of it.
+	f = newGateFixture(t)
+	store := f.flaky()
+	r, poll = ask(f, nil)
+	store.failing(func(key string) bool { return strings.HasPrefix(key, "requests/") })
+	if _, err := f.svc.KeepPlan(ctx, f.keys, r.ID, poll, plan); err == nil || kept(f, r) != nil {
+		t.Errorf("a plan whose request could not be written: %v, kept %v", err, kept(f, r) != nil)
+	}
+	store.failing(nil)
+	// And a plan that lies in the store all the same goes when its request ends, whatever
+	// the request says of it.
+	sealedNow, _ := f.keys.SealBytes(plan, "gate-plan:"+r.ID)
+	if _, err := f.svc.Store.Put(ctx, gatePlanKey("prod", r.ID), sealedNow, ""); err != nil {
+		t.Fatal(err)
+	}
+	if cur := f.get(r); cur.Gate.PlanKept != 0 {
+		t.Fatalf("the request says its plan is kept: %+v", cur.Gate)
+	}
+	f.done(r, poll)
+	if kept(f, r) != nil {
+		t.Error("a plan the request does not know of is left after the request ended")
+	}
+
 	// A request that does not go through a gate keeps no plan here.
 	f = newGateFixture(t)
 	in := planInput(t, examplePlan)
@@ -2146,7 +2360,7 @@ func TestGateKeepsThePlan(t *testing.T) {
 	// Nor one whose request ends while the plan is on its way into the store: whatever
 	// deletes the plans of ended requests has come by already then.
 	f = newGateFixture(t)
-	store := f.flaky()
+	store = f.flaky()
 	r, poll = ask(f, nil)
 	store.watching(func(key string) {
 		if strings.HasPrefix(key, "plans/") {

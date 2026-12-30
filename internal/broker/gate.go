@@ -71,6 +71,17 @@ const (
 // maxGateNotes is how often the status report of a waiting job is tried, for one request.
 const maxGateNotes = 3
 
+// noTarget stands where a gate's target would, for a question about an environment that is no
+// target's gate. No target can have this name. The question is written down like any other, so
+// that its rejection is tried again when GitHub does not take it the first time.
+const noTarget = "_none"
+
+// How often writing an event down is tried, and the pause between two tries. An event that is
+// not written down is a job that waits for good: GitHub does not send it again by itself.
+const eventTries = 3
+
+var eventPause = time.Second
+
 // gateInline is how long a caller that changed a request waits for GitHub to be told: a person
 // who approves, a run that asks or is done. What is not told by then is told by the sweep.
 const gateInline = 5 * time.Second
@@ -107,11 +118,13 @@ type Gate struct {
 	Noted     string `json:"noted,omitempty"`
 	NoteFor   string `json:"note_for,omitempty"`
 	NoteTries int    `json:"note_tries,omitempty"`
-	// Failing is when GitHub first did not take this asking's answer, Tries how many answers
-	// it did not take, and Error what it said last.
-	Failing time.Time `json:"failing,omitzero"`
-	Tries   int       `json:"tries,omitempty"`
-	Error   string    `json:"error,omitempty"`
+	// Failing is when GitHub first did not take this asking's answer, FailingAs which answer
+	// that was (approved or rejected), Tries how many times it did not take it, and Error what
+	// it said last. An answer of the other kind is counted anew.
+	Failing   time.Time `json:"failing,omitzero"`
+	FailingAs string    `json:"failing_as,omitempty"`
+	Tries     int       `json:"tries,omitempty"`
+	Error     string    `json:"error,omitempty"`
 }
 
 // RequestGate is on a request that goes through a gate.
@@ -352,46 +365,70 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 		s.Log.Warn("an event with a callback address that is not GitHub's", "event", "gate.refused", "repository", ev.Repository, "delivery", eventText(ev.Delivery, 64))
 		return "", refuse(400, "%v", err)
 	}
-	// From here on what is written is written whether or not GitHub still listens.
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	p, err := s.Policy(wctx)
-	if err != nil {
-		return "", err
-	}
-	t := gateTarget(p, ev.Repository, ev.Environment)
-	if t == nil {
-		// The app is the rule of an environment no target has as its gate. Left unanswered,
-		// the job would wait for good.
-		const why = "upds: the approval service has no target with this repository and environment as its gate."
-		s.Log.Warn("asked about an environment that is no target's gate", "event", "gate.unknown", "repository", ev.Repository,
-			"environment", eventText(ev.Environment, 255), "run", run)
-		if err := s.Deployments.ReviewDeployment(ctx, ev.Repository, run, ev.Environment, GateRejected, why); err != nil {
-			s.Log.Error("the rejection of a job at an unknown environment did not reach GitHub", "event", "gate.failed", "repository", ev.Repository, "run", run, "error", err.Error())
-			return "", err
-		}
-		return GateRejected, nil
-	}
 	// Which attempt of the run the held job is of. Without it the question is taken all the
 	// same, and what cannot be told apart is waited out.
 	attempt, err := s.Deployments.RunAttempt(ctx, ev.Repository, run)
 	if err != nil {
 		attempt = 0
-		s.Log.Warn("GitHub did not say which attempt a run is in", "event", "gate.attempt_unknown", "target", t.Name, "run", run, "error", err.Error())
+		s.Log.Warn("GitHub did not say which attempt a run is in", "event", "gate.attempt_unknown", "repository", ev.Repository, "run", run, "error", err.Error())
+	}
+	// From here on what is written is written whether or not GitHub still listens, and it is
+	// tried more than once: the service's own store may be away for a moment.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	var target string
+	for try := 0; ; try++ {
+		if target, err = s.writeAsking(wctx, ev, run, attempt); err == nil || try+1 >= eventTries {
+			break
+		}
+		s.Log.Warn("an event could not be written down, trying again", "event", "gate.unwritten", "repository", ev.Repository, "run", run, "error", err.Error())
+		time.Sleep(eventPause)
+	}
+	if err != nil {
+		s.Log.Error("an event could not be written down: its job waits until GitHub is made to send the event again", "event", "gate.lost", "repository", ev.Repository,
+			"environment", eventText(ev.Environment, 255), "run", run, "delivery", eventText(ev.Delivery, 64), "error", err.Error())
+		return "", err
+	}
+	answer, err := s.settleGate(ctx, target, run)
+	if err != nil {
+		// The question is written down, and the sweep tries the answer again: GitHub's event
+		// has arrived, whatever became of the answer.
+		s.Log.Warn("a gate could not be answered now; the sweep tries again", "event", "gate.failed", "target", target, "run", run, "error", err.Error())
+		return GateWaiting, nil
+	}
+	return answer, nil
+}
+
+// writeAsking writes GitHub's question down, and marks it for the sweep. It returns the target
+// the question is kept under: the target whose gate the environment is, or noTarget.
+func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, attempt int) (string, error) {
+	p, err := s.Policy(ctx)
+	if err != nil {
+		return "", err
+	}
+	target := noTarget
+	if t := gateTarget(p, ev.Repository, ev.Environment); t != nil {
+		target = t.Name
+	} else {
+		s.Log.Warn("asked about an environment that is no target's gate", "event", "gate.unknown", "repository", ev.Repository,
+			"environment", eventText(ev.Environment, 255), "run", run)
 	}
 	// The environment is kept as GitHub wrote it, and GitHub is answered in its own spelling.
-	// It is the target's gate, give or take the case of its letters.
+	// Where it is a target's gate, it is that gate give or take the case of its letters.
 	asked := Gate{
-		Target: t.Name, Repository: ev.Repository, Environment: ev.Environment, Run: run,
+		Target: target, Repository: ev.Repository, Environment: ev.Environment, Run: run,
 		Asking: newToken(8), Asked: s.now(), Attempt: attempt,
 		Deployment: ev.Deployment, Delivery: eventText(ev.Delivery, 64),
 		SHA: eventText(ev.SHA, 64), Ref: eventText(ev.Ref, 255), Event: eventText(ev.Event, 64),
 	}
-	key := gateKey(t.Name, run)
+	key := gateKey(target, run)
 	again := false
-	_, err = update(wctx, s.Store, key, func(g *Gate) error {
+	_, err = update(ctx, s.Store, key, func(g *Gate) error {
 		// The same asking, delivered again: what is written stays, and so does its answer.
-		again = (asked.Deployment != 0 && asked.Deployment == g.Deployment) || (asked.Delivery != "" && asked.Delivery == g.Delivery)
+		// It is the same when GitHub's own marks are the same and the attempt is: nothing
+		// here says that GitHub gives a job that is run again a deployment of its own.
+		again = ((asked.Deployment != 0 && asked.Deployment == g.Deployment) || (asked.Delivery != "" && asked.Delivery == g.Delivery)) &&
+			(asked.Attempt == 0 || g.Attempt == 0 || asked.Attempt == g.Attempt)
 		switch {
 		case !again:
 			*g = asked
@@ -399,7 +436,7 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 			// A person had GitHub send the event again after the service gave the answer
 			// up. The answer is tried anew, for as long as a first one.
 			g.Answer, g.Why, g.Answered, g.Request = "", "", time.Time{}, ""
-			g.Failing, g.Tries, g.Error = time.Time{}, 0, ""
+			g.Failing, g.FailingAs, g.Tries, g.Error = time.Time{}, "", 0, ""
 		}
 		if again && g.Attempt == 0 {
 			g.Attempt = asked.Attempt
@@ -407,7 +444,7 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 		return nil
 	})
 	if errors.Is(err, ErrNotFound) {
-		_, err = putJSON(wctx, s.Store, key, asked, "")
+		_, err = putJSON(ctx, s.Store, key, asked, "")
 		if errors.Is(err, ErrConflict) {
 			err = nil // the same event, taken twice at one moment: one of the two wrote it
 		}
@@ -416,7 +453,7 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 		// Marked as open for the sweep, also when the event comes again: the mark may be
 		// missing if the service stopped between the two writes the first time. The mark of a
 		// gate that has its answer is taken away again where the gate is settled.
-		_, err = s.Store.Put(wctx, gateOpenKey(t.Name, run), []byte("{}"), "")
+		_, err = s.Store.Put(ctx, gateOpenKey(target, run), []byte("{}"), "")
 		if errors.Is(err, ErrConflict) {
 			err = nil // open already
 		}
@@ -425,17 +462,10 @@ func (s *Service) GateAsked(ctx context.Context, ev GateEvent) (string, error) {
 		return "", err
 	}
 	if !again {
-		s.Log.Info("GitHub holds a job and asks", "event", "gate.asked", "target", t.Name, "repository", ev.Repository, "environment", asked.Environment,
+		s.Log.Info("GitHub holds a job and asks", "event", "gate.asked", "target", target, "repository", ev.Repository, "environment", asked.Environment,
 			"run", run, "attempt", attempt, "deployment", ev.Deployment, "delivery", asked.Delivery)
 	}
-	answer, err := s.settleGate(ctx, t.Name, run)
-	if err != nil {
-		// The question is written down, and the sweep tries the answer again: GitHub's event
-		// has arrived, whatever became of the answer.
-		s.Log.Error("a gate could not be answered now; the sweep tries again", "event", "gate.failed", "target", t.Name, "run", run, "error", err.Error())
-		return GateWaiting, nil
-	}
-	return answer, nil
+	return target, nil
 }
 
 // settleRequest answers the gate a request goes through, if GitHub has asked, and deletes the
@@ -530,6 +560,11 @@ type gateVerdict struct {
 func (s *Service) gateVerdict(ctx context.Context, p *Policy, g *Gate) (gateVerdict, error) {
 	reject := func(r *Request, format string, a ...any) (gateVerdict, error) {
 		return gateVerdict{state: GateRejected, comment: "upds: " + fmt.Sprintf(format, a...), request: r}, nil
+	}
+	if g.Target == noTarget {
+		// The app is the rule of an environment no target has as its gate. Left unanswered,
+		// the job would wait for good.
+		return reject(nil, "the approval service has no target with this repository and environment as its gate.")
 	}
 	t := p.Target(g.Target)
 	if t == nil || t.Gate == nil || !strings.EqualFold(t.Gate.Environment, g.Environment) || t.Claims["repository"] != g.Repository {
@@ -707,8 +742,10 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 			// GitHub has nothing left to take this one for.
 			return nil
 		}
-		if x.Failing.IsZero() {
-			x.Failing = now
+		if x.Failing.IsZero() || x.FailingAs != v.state {
+			// The first failure of this answer. An answer of the other kind that failed
+			// before does not use this one's time up.
+			x.Failing, x.FailingAs, x.Tries = now, v.state, 0
 		}
 		x.Tries++
 		x.Error = eventText(err.Error(), 300)
@@ -732,8 +769,14 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 			"target", g.Target, "repository", g.Repository, "run", g.Run, "answer", v.state, "request", id, "after", human(patience), "error", err.Error())
 		return GateDropped, nil
 	}
-	return "", fmt.Errorf("telling GitHub %s for run %d of %s: %w", v.state, g.Run, g.Repository, err)
+	return "", &notTold{fmt.Errorf("telling GitHub %s for run %d of %s: %w", v.state, g.Run, g.Repository, err)}
 }
+
+// notTold is an answer GitHub did not take. It is written down in the gate and tried again by
+// the sweep, so whoever gets it has nothing to mend.
+type notTold struct{ error }
+
+func (e *notTold) Unwrap() error { return e.error }
 
 // writeAnswer writes down an answer GitHub has, in the request's history and in the gate, if
 // the gate is still of the same asking.
@@ -788,15 +831,24 @@ func (s *Service) sweepGates(ctx context.Context) error {
 		target, id, ok := strings.Cut(strings.TrimPrefix(key, "gate-open/"), "/")
 		run, perr := strconv.ParseInt(id, 10, 64)
 		if !ok || perr != nil {
+			_ = s.Store.Delete(ctx, key) // no mark of a gate: nothing would ever take it away
 			continue
 		}
 		// Each gate gets its own time: GitHub being slow for one does not hold up the rest
 		// for long.
 		one, cancel := context.WithTimeout(ctx, 15*time.Second)
-		_, err := s.settleGate(one, target, run)
+		answer, err := s.settleGate(one, target, run)
 		cancel()
-		if err != nil {
+		var waiting *notTold
+		switch {
+		case errors.As(err, &waiting):
+			// GitHub did not take an answer. That is written down in the gate and tried
+			// again next time: an expected state, and no failure of the sweep.
+			s.Log.Warn("GitHub did not take a gate's answer; the sweep tries again", "event", "gate.retry", "target", target, "run", run, "error", err.Error())
+		case err != nil:
 			errs = append(errs, fmt.Errorf("gate %s of run %d: %w", target, run, err))
+		case answer == "":
+			_ = s.Store.Delete(ctx, key) // a mark whose gate is not there
 		}
 	}
 	return errors.Join(errs...)
@@ -860,6 +912,11 @@ func (s *Service) KeepPlan(ctx context.Context, keys *Keys, id, poll string, pla
 		return nil
 	})
 	if err != nil {
+		// The plan is in the store and the request does not say so: nothing would ever
+		// delete it. It is taken out again, and the job that sent it is told that it failed.
+		if derr := s.Store.Delete(context.WithoutCancel(ctx), gatePlanKey(r.Target, r.ID)); derr != nil {
+			s.Log.Warn("a kept plan could not be deleted", "event", "gate.plan_left", "request", r.ID, "error", derr.Error())
+		}
 		return nil, err
 	}
 	if ended {
@@ -912,7 +969,9 @@ func (s *Service) KeptPlan(ctx context.Context, keys *Keys, id, poll string) ([]
 // forgetPlanOf deletes the plan kept for a request that has ended. A plan is of no use to
 // anyone then, and it holds sensitive values.
 func (s *Service) forgetPlanOf(ctx context.Context, r *Request) {
-	if r == nil || r.Gate == nil || r.Gate.PlanKept == 0 || !Final(r.Status) {
+	// Whatever the request says of its plan: a plan may be in the store that the request
+	// could not be told of.
+	if r == nil || r.Gate == nil || !Final(r.Status) {
 		return
 	}
 	if err := s.Store.Delete(context.WithoutCancel(ctx), gatePlanKey(r.Target, r.ID)); err != nil {

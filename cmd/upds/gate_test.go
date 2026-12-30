@@ -684,11 +684,12 @@ func TestGateClaimIsAskedAgainWhenNoAnswerComes(t *testing.T) {
 	if rec.ID != "req1" || hex.EncodeToString(sum[:]) != sent[0] || strings.Contains(out.String(), rec.PollToken) {
 		t.Fatalf("the record the claim left: id %q, and its token's digest is not the one that was sent, or the token is in the output", rec.ID)
 	}
-	// Another claim makes another token up.
+	// Another claim, of another job with a record of its own, makes another token up.
 	mu.Lock()
 	hashes, refuse = nil, true
 	mu.Unlock()
 	out.Reset()
+	args[len(args)-1] = filepath.Join(dir, "another-job.json")
 	err := cmdRequest(args, &out)
 	mu.Lock()
 	defer mu.Unlock()
@@ -744,4 +745,90 @@ func TestGateJobOfALaterAttemptTakesTheRequest(t *testing.T) {
 	if r := g.theRequest(); r.Status != broker.StatusRevoked || r.Gate.ClaimedBy["run_attempt"] != "2" {
 		t.Fatalf("the request in the end: %s %+v", r.Status, r.Gate)
 	}
+}
+
+// A job may have made a request of its own before it takes its run's request over: the reads of
+// a plan, say. Its record gives way to the record of the request that is taken. The earlier
+// request is ended first: written over, its grant would stay with nobody left to end it.
+func TestGateClaimEndsTheJobsEarlierRequest(t *testing.T) {
+	g := newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	g.decide("approve", make(chan error))
+	gated := g.theGatedRequest()
+
+	// The job that applies asks for the reads of a plan, and is granted them.
+	g.job.Store(&jobThatApplies)
+	work := t.TempDir()
+	record, planFile := filepath.Join(work, "request.json"), filepath.Join(work, "tf.plan")
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRequest([]string{"--phase", "plan", "--types-from", "../../examples/gcp-app", "--broker", g.ts.URL, "--target", "prod",
+			"--wait", "1m", "--wait-iam", "0", "-o", record}, &out)
+	}()
+	g.decide("approve", done)
+	if err := <-done; err != nil {
+		t.Fatalf("the reads of a plan: %v\n%s", err, out.String())
+	}
+	var reads requestRecord
+	raw, _ := os.ReadFile(record)
+	json.Unmarshal(raw, &reads)
+	if reads.ID == "" || reads.ID == gated.ID || g.granter.granted != 2 {
+		t.Fatalf("the record of the reads: %+v, %d grants", reads, g.granter.granted)
+	}
+
+	// It takes its run's request over, under the same record.
+	out.Reset()
+	if err := cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", record}, &out); err != nil {
+		t.Fatalf("upds request --claim: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "this job's earlier request "+reads.ID+" is revoked") || g.granter.revoked != 1 {
+		t.Fatalf("the earlier request was not ended (%d revoked):\n%s", g.granter.revoked, out.String())
+	}
+	var taken requestRecord
+	raw, _ = os.ReadFile(record)
+	json.Unmarshal(raw, &taken)
+	if taken.ID != gated.ID {
+		t.Fatalf("the record after the claim names %q", taken.ID)
+	}
+	out.Reset()
+	if err := cmdDone([]string{"--record", record}, &out); err != nil || g.granter.revoked != 2 {
+		t.Fatalf("upds done: %v, %d revoked\n%s", err, g.granter.revoked, out.String())
+	}
+
+	// A record of another approval service is not written over, and not ended from here.
+	const other = `{"broker":"https://elsewhere.example","id":"theirs","poll_token":"p"}` + "\n"
+	if err := os.WriteFile(record, []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "-o", record}, &out)
+	var ec exitCode
+	if !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(err.Error(), "another approval service") {
+		t.Fatalf("a claim over the record of another approval service: %v", err)
+	}
+	if raw, _ := os.ReadFile(record); string(raw) != other {
+		t.Fatalf("the record of another approval service was changed:\n%s", raw)
+	}
+}
+
+// theGatedRequest is the one request at the service that goes through a gate.
+func (g *gateLoop) theGatedRequest() *broker.Request {
+	g.t.Helper()
+	keys, _ := g.svc.Store.List(context.Background(), "requests/")
+	var found *broker.Request
+	for _, key := range keys {
+		r, err := g.svc.Get(context.Background(), strings.TrimSuffix(strings.TrimPrefix(key, "requests/"), ".json"))
+		if err == nil && r.Gate != nil {
+			if found != nil {
+				g.t.Fatal("more than one request at a gate")
+			}
+			found = r
+		}
+	}
+	if found == nil {
+		g.t.Fatal("no request at a gate")
+	}
+	return found
 }

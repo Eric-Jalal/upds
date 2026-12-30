@@ -176,6 +176,9 @@ one. Then:
 * If `tf.plan` is there, its SHA-256 is sent, and the service hands nothing over for another
   plan than the approved one.
 
+If the job made a request of its own before, such as for the reads of a plan, the claim ends
+that one first: its record gives way to the record of the request that is taken.
+
 The job makes a poll token of its own up and sends the service its digest. The token of the job
 that asked stops working, and a request is taken once. If the answer to the claim is lost on its
 way, the tool asks again with the same digest and is told the same, which no other job can do.
@@ -242,6 +245,9 @@ repository is public. So it says the state in plain words and names no person an
 | was taken by a job of an earlier attempt, or ended in an earlier attempt | nothing yet. A line for the run's page that the job waits for the job that plans to ask again. Rejected if no new request comes within `approval_window` |
 | was taken by another job of the same attempt | rejected at once: one job of a run goes through a gate |
 
+A question about an environment that is no target's gate is answered with a rejection, so that
+its job does not wait for good.
+
 The service asks GitHub which attempt of the run a held job is of. If GitHub does not say, a
 request that ended or was taken before GitHub asked is treated as an earlier attempt's, and
 waited out.
@@ -257,8 +263,10 @@ service tell GitHub what the request's state already is. The service never calls
 event carries. It reads the run out of the callback address, which has to be GitHub's own for
 that repository, and builds the address itself.
 
-An answer GitHub does not take is tried again each time the sweep comes by: an approval for an
-hour, a rejection for ten minutes. After that the gate is given up and the service's log says
+GitHub's question is written down before anything is told, and the writing is tried three
+times: GitHub does not send an event again by itself. An answer GitHub does not take is tried
+again each time the sweep comes by: an approval for an hour, a rejection for ten minutes, each
+counted from its own first failure. After that the gate is given up and the service's log says
 so. A job that gets no answer waits up to 30 days and then fails, by
 [GitHub's page on configuring these rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/configure-custom-protection-rules).
 

@@ -492,13 +492,26 @@ func TestSweepFromOutside(t *testing.T) {
 		t.Fatalf("a sweep after half a minute: %d, the request is %s", code, f.get(second).Status)
 	}
 
-	// A sweep that fails says so with no word of why.
+	// An answer GitHub does not take is no failure of the sweep: it is written down and tried
+	// again, and whoever calls the sweep every minute is not told that it failed.
 	f.later(time.Minute)
-	f.ask("3")
+	third, _ := f.ask("3")
 	f.asked(1003)
 	f.gh.set(errors.New("github: 502 with something inside that is nobody's business"), nil)
 	f.later(31 * time.Minute)
-	if code, body := post(); code != 500 || strings.Contains(body, "502") || strings.Contains(body, "business") {
+	if code, body := post(); code != 204 || body != "" || !expired(third) {
+		t.Fatalf("a sweep with an answer GitHub does not take: %d %q", code, body)
+	}
+	if g := f.gate(); g.Tries != 1 || g.Answer != "" {
+		t.Fatalf("the gate after that sweep: %+v", g)
+	}
+	// A sweep that fails says so with no word of why.
+	store := f.flaky()
+	store.mu.Lock()
+	store.failList = func(prefix string) bool { return prefix == "open/" }
+	store.mu.Unlock()
+	f.later(time.Minute)
+	if code, body := post(); code != 500 || strings.Contains(body, "store") || strings.Contains(body, "away") {
 		t.Fatalf("a sweep that fails: %d %q", code, body)
 	}
 	// Only a POST sweeps.

@@ -462,6 +462,23 @@ func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdo
 	case !errors.Is(err, os.ErrNotExist):
 		return rec, err
 	}
+	// The job's earlier request, if it made one: the reads of a plan, say. It is ended before
+	// its record gives way to the record of the request that is taken over. Written over, its
+	// grant would stay behind with nobody left who could end it.
+	if raw, err := os.ReadFile(f.record()); err == nil {
+		var earlier requestRecord
+		if json.Unmarshal(raw, &earlier) == nil && earlier.ID != "" {
+			if earlier.Broker != base {
+				return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds a request of another approval service (%s). End it with upds done, or keep this one elsewhere with -o", f.record(), earlier.Broker)}
+			}
+			status, err := endRequest(earlier)
+			if err != nil {
+				return rec, fmt.Errorf("this job's earlier request %s could not be ended, so its record is not replaced: %w", earlier.ID, err)
+			}
+			fmt.Fprintf(stdout, "upds: this job's earlier request %s is %s\n", earlier.ID, status)
+			forgetRecord(f.record(), earlier)
+		}
+	}
 	aud := *f.audience
 	if aud == "" {
 		aud = base
