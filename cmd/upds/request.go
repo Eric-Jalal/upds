@@ -45,6 +45,8 @@ type requestFlags struct {
 	pr                        *int
 	atlantis                  *bool
 	reported                  keyValues
+	// gate asks and returns, claim takes over what a run asked with gate (a target with a gate).
+	gate, claim *bool
 }
 
 func (f *requestFlags) register(fs *flag.FlagSet) {
@@ -67,6 +69,8 @@ func (f *requestFlags) register(fs *flag.FlagSet) {
 	f.pr = fs.Int("pr", 0, "the pull request of the /upds comment flow (a target with require_lock)")
 	f.atlantis = fs.Bool("atlantis", false, "report the pull request, commit and commenter from Atlantis's variables")
 	fs.Var(&f.reported, "reported", "name=value the runner reports about the run and its token does not prove (repeatable): pull_request, commit, commenter, ...")
+	f.gate = fs.Bool("gate", false, "a target with a gate: ask and return at once. GitHub holds the job that names the gate's environment and starts it when the request is granted")
+	f.claim = fs.Bool("claim", false, "a target with a gate: take over the request this run made with --gate, in the job that names the gate's environment (with --plan-file, and no plan JSON)")
 }
 
 // envDuration is a duration from the environment, or the default when the variable is not set.
@@ -250,7 +254,7 @@ func cmdRequest(args []string, stdout io.Writer) error {
 // something has to end the request whatever came after.
 func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) (rec requestRecord, err error) {
 	brokerURL, target, phase, planFile, typesFrom, types, ttl := f.brokerURL, f.target, f.phase, f.planFile, f.typesFrom, f.types, f.ttl
-	wait, audience, tokenEnv, waitIAM, pr := f.wait, f.audience, f.tokenEnv, f.waitIAM, f.pr
+	audience, tokenEnv, pr := f.audience, f.tokenEnv, f.pr
 	out := f.record()
 	if f.envErr != nil && !f.given("wait-iam") {
 		// A setting that cannot be read is said. One the command line replaces does no harm.
@@ -262,6 +266,14 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	base := strings.TrimSuffix(*brokerURL, "/")
 	if u, err := url.Parse(base); err != nil || (u.Scheme != "https" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
 		return rec, exitCode{exitUsage, "request: --broker must be an https URL"}
+	}
+	switch {
+	case *f.gate && *f.claim:
+		return rec, exitCode{exitUsage, "request: --gate asks and --claim takes over what was asked. One job does one of the two"}
+	case (*f.gate || *f.claim) && *phase != "apply":
+		return rec, exitCode{exitUsage, "request: --gate and --claim are for the apply. The reads of a plan are waited for by the job that asks: leave the flag out"}
+	case *f.claim:
+		return f.take(ctx, base, pos, stdout)
 	}
 	body := map[string]any{"target": *target, "phase": *phase}
 	if *pr > 0 {
@@ -355,11 +367,26 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
 	}
-	if err := writeRequestRecord(out, rec); err != nil {
-		return rec, err
+	environment := ""
+	if g, _ := created["gate"].(map[string]any); g != nil {
+		environment = str(g["environment"])
 	}
-	if *f.atlantis {
-		pruneRecords(out)
+	if *f.gate && environment == "" {
+		// Nothing would ever start the job that applies: said now, and the request taken back.
+		withdraw(rec)
+		return requestRecord{}, exitCode{1, fmt.Sprintf("target %s has no gate, so no job is held for this request. It was withdrawn. Ask without --gate, or give the target a gate in the approval service's policy", *target)}
+	}
+	if !*f.gate {
+		// With --gate the request is not kept here. It belongs to the job that applies, which
+		// takes it over with its own token. A record left in this job would let a later upds
+		// done withdraw it, and one swept into an artifact would hand its token around. The
+		// record of the plan's reads, if there is one, stays, and upds done ends those.
+		if err := writeRequestRecord(out, rec); err != nil {
+			return rec, err
+		}
+		if *f.atlantis {
+			pruneRecords(out)
+		}
 	}
 	if list, _ := created["reported_dropped"].([]any); len(list) > 0 {
 		dropped := toStrings(list)
@@ -379,25 +406,90 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	perms, _ := created["permissions"].([]any)
 	fmt.Fprintf(stdout, "upds: asked %s for %d %s permissions (%v risky) on target %s, granted to %s\n",
 		base, len(perms), str(created["platform"]), created["risky"], *target, str(created["grantee"]))
+	if *f.gate && str(created["status"]) != "pending" {
+		// A rule of the policy decided at once: nobody has to be asked.
+		fmt.Fprintf(stdout, "upds: the request is %s already. GitHub starts the job that names the environment %s when it has asked about it\n", str(created["status"]), environment)
+		return requestRecord{}, nil
+	}
 	fmt.Fprintf(stdout, "upds: approve on your phone: %s\n", link)
 	announce(link, len(perms), *target)
+	if *f.gate {
+		fmt.Fprintf(stdout, "upds: not waiting here. GitHub holds the job that names the environment %s, and starts it when the request is granted\n", environment)
+		return requestRecord{}, nil
+	}
+	if environment != "" {
+		fmt.Fprintf(stdout, "upds: target %s has a gate, the GitHub environment %s. With --gate this job would not wait here on a runner\n", *target, environment)
+	}
+	return rec, f.await(ctx, rec, stdout)
+}
 
+// take hands the request this run made with --gate over to this job, which GitHub has let into
+// the gate's environment. The job proves that with its own token, and names the plan it is about
+// to apply: the service hands nothing over for another plan than the approved one. From here on
+// the request is this job's, to wait for and to end.
+func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdout io.Writer) (rec requestRecord, err error) {
+	if len(pos) != 0 {
+		return rec, exitCode{exitUsage, "request: --claim takes over a request that was made already. Give no plan JSON, only --plan-file"}
+	}
+	if *f.planFile == "" {
+		return rec, exitCode{exitUsage, "request: --claim needs --plan-file, the saved plan this job is about to apply"}
+	}
+	raw, err := os.ReadFile(*f.planFile)
+	if err != nil {
+		return rec, err
+	}
+	sum := sha256.Sum256(raw)
+	f.approvedPath, f.approvedSum = *f.planFile, hex.EncodeToString(sum[:])
+	aud := *f.audience
+	if aud == "" {
+		aud = base
+	}
+	token, err := ciToken(ctx, aud, *f.tokenEnv, *f.tokenFile)
+	if err != nil {
+		return rec, err
+	}
+	// Not cut short by a stop signal: a request that was taken and whose id nobody here
+	// learned could not be ended by this job.
+	var taken map[string]any
+	if err := call(context.WithoutCancel(ctx), http.MethodPost, base+"/api/v1/gate/claim", token, map[string]any{"target": *f.target, "plan_sha256": f.approvedSum}, &taken); err != nil {
+		return rec, err
+	}
+	rec = requestRecord{Broker: base, ID: str(taken["id"]), PollToken: str(taken["poll_token"])}
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
+	}
+	if err := writeRequestRecord(f.record(), rec); err != nil {
+		return rec, err
+	}
+	perms, _ := taken["permissions"].([]any)
+	fmt.Fprintf(stdout, "upds: took over request %s of this run: %d %s permissions on target %s, granted to %s\n",
+		rec.ID, len(perms), str(taken["platform"]), *f.target, str(taken["grantee"]))
+	if str(taken["status"]) == "pending" {
+		// GitHub did not hold this job: the environment has no rule of the approval service.
+		fmt.Fprintf(stdout, "upds: the request is not decided yet, so this job waits here. Approve on your phone: %s\n", str(taken["approve_url"]))
+	}
+	return rec, f.await(ctx, rec, stdout)
+}
+
+// await waits until the request is decided, and until its grant is in effect.
+func (f *requestFlags) await(ctx context.Context, rec requestRecord, stdout io.Writer) error {
+	wait, waitIAM := f.wait, f.waitIAM
 	doc, err := poll(ctx, rec, *wait, stdout)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		withdraw(rec)
-		return rec, exitCode{exitDenied, "stopped waiting; the request was withdrawn"}
+		return exitCode{exitDenied, "stopped waiting; the request was withdrawn"}
 	}
 	if err != nil {
-		return rec, err
+		return err
 	}
 	switch str(doc["status"]) {
 	case "granted":
 	case "denied":
-		return rec, exitCode{exitDenied, "denied by " + str(doc["denied_by"])}
+		return exitCode{exitDenied, "denied by " + str(doc["denied_by"])}
 	case "failed":
-		return rec, exitCode{1, "approved, but the broker could not grant: " + str(doc["error"])}
+		return exitCode{1, "approved, but the broker could not grant: " + str(doc["error"])}
 	default:
-		return rec, exitCode{exitDenied, "request " + str(doc["status"])}
+		return exitCode{exitDenied, "request " + str(doc["status"])}
 	}
 	granted, _ := doc["granted"].([]any)
 	fmt.Fprintf(stdout, "upds: granted %d permissions until %s\n", len(granted), str(doc["expires"]))
@@ -405,13 +497,13 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 		fmt.Fprintf(stdout, "upds: %d permissions apply above the project and were not granted\n", len(ng))
 	}
 	if str(doc["platform"]) == "gcp" && *waitIAM > 0 && str(doc["project"]) != "" {
-		return rec, waitInEffect(ctx, str(doc["project"]), toStrings(granted), *waitIAM, stdout)
+		return waitInEffect(ctx, str(doc["project"]), toStrings(granted), *waitIAM, stdout)
 	}
 	if str(doc["platform"]) == "aws" {
 		// IAM changes reach every region within seconds; give them a moment.
 		time.Sleep(10 * time.Second)
 	}
-	return rec, nil
+	return nil
 }
 
 // announce makes the link easy to find in CI.

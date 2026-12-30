@@ -56,6 +56,8 @@ type loop struct {
 	granter *memGranter
 	secret  string
 	offset  atomic.Int64 // the broker's clock runs ahead by this many seconds
+	// job holds what the next tokens say beyond the usual claims: which job of a run asks.
+	job atomic.Pointer[map[string]any]
 }
 
 func (l *loop) now() time.Time { return time.Now().Add(time.Duration(l.offset.Load()) * time.Second) }
@@ -79,6 +81,12 @@ func newLoop(t *testing.T, inStore bool) *loop { return newLoopFor(t, inStore, l
 
 // newLoopFor is newLoop with targets of the test's own, when the policy is in the configuration.
 func newLoopFor(t *testing.T, inStore bool, targets string) *loop {
+	return newLoopWith(t, inStore, targets, "")
+}
+
+// newLoopWith is newLoopFor with more settings of the service itself, such as its GitHub App.
+func newLoopWith(t *testing.T, inStore bool, targets, settings string) *loop {
+	l := &loop{t: t, granter: &memGranter{}}
 	is, err := oidctest.New()
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +101,13 @@ func newLoopFor(t *testing.T, inStore bool, targets string) *loop {
 			http.Error(w, "no", 401)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]string{"value": is.Token(r.URL.Query().Get("audience"),
-			map[string]any{"repository": "acme/infra", "ref": "refs/heads/main", "run_id": "99", "actor": "carol", "sub": "repo:acme/infra:ref:refs/heads/main"})})
+		claims := map[string]any{"repository": "acme/infra", "ref": "refs/heads/main", "run_id": "99", "actor": "carol", "sub": "repo:acme/infra:ref:refs/heads/main"}
+		if more := l.job.Load(); more != nil {
+			for k, v := range *more {
+				claims[k] = v
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]string{"value": is.Token(r.URL.Query().Get("audience"), claims)})
 	}))
 	t.Cleanup(tokens.Close)
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", tokens.URL+"/token?api-version=2.0")
@@ -109,7 +122,7 @@ func newLoopFor(t *testing.T, inStore bool, targets string) *loop {
 public_url: ` + ts.URL + `
 store: memory
 issuers: [{issuer: ` + is.URL() + `}]
-` + policy))
+` + settings + policy))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +130,7 @@ issuers: [{issuer: ` + is.URL() + `}]
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &loop{t: t, ts: ts, issuer: is, granter: &memGranter{}}
+	l.ts, l.issuer = ts, is
 	l.svc = &broker.Service{Config: cfg, Store: broker.NewMemory(), Registry: reg, Granter: l.granter,
 		Verifiers: oidc.Set{is.URL(): {Issuer: is.URL(), Audience: ts.URL, AllowHTTP: true}},
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)), Now: l.now}

@@ -41,6 +41,9 @@ func cmdRun(args []string, stdout io.Writer) error {
 	if split < 0 || split == len(args)-1 {
 		return exitCode{exitUsage, "run: give the command after --, as in: upds run plan.json --plan-file tf.plan -- terraform apply tf.plan"}
 	}
+	if *f.gate {
+		return exitCode{exitUsage, "run: --gate asks and returns, so there is nothing to run. Ask with upds request --gate in the job that plans, and run with upds run --claim in the job that applies"}
+	}
 	command := args[split+1:]
 
 	// The two stop signals are held for as long as this command lives, also while the grant is
