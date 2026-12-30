@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -358,8 +359,19 @@ func (s *Server) apiGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			ID int64 `json:"id"`
 		} `json:"installation"`
 	}
-	if err := json.Unmarshal(body, &ev); err != nil {
-		writeError(w, refuse(400, "the event is not JSON (the webhook's content type is application/json): %v", err))
+	// GitHub delivers a payload as JSON or as a form with the JSON in its member payload,
+	// whichever the webhook is set to. The signature is over the body as it came, either way.
+	payload := body
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+		form, err := url.ParseQuery(string(body))
+		if err != nil || form.Get("payload") == "" {
+			writeError(w, refuse(400, "the event is a form with no payload in it"))
+			return
+		}
+		payload = []byte(form.Get("payload"))
+	}
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		writeError(w, refuse(400, "the event's payload is not JSON: %v", err))
 		return
 	}
 	if ev.Action != "requested" {

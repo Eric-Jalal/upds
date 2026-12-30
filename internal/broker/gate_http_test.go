@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -112,11 +113,17 @@ func signature(secret string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// sendEvent posts an event to the service as GitHub does.
+// sendEvent posts an event to the service as GitHub does, with the payload as JSON.
 func (c *client) sendEvent(kind, delivery, sig string, body []byte) (int, map[string]any) {
 	c.t.Helper()
+	return c.sendEventAs("application/json", kind, delivery, sig, body)
+}
+
+// sendEventAs is sendEvent with a content type: GitHub delivers JSON, or a form that holds it.
+func (c *client) sendEventAs(contentType, kind, delivery, sig string, body []byte) (int, map[string]any) {
+	c.t.Helper()
 	req, _ := http.NewRequest("POST", c.base+"/api/v1/github/webhook", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("User-Agent", "GitHub-Hookshot/test")
 	if kind != "" {
 		req.Header.Set("X-GitHub-Event", kind)
@@ -240,9 +247,14 @@ func TestGateOverHTTP(t *testing.T) {
 	if code, out := c.sendEvent(kind, "d-other", signature(secret, other), other); code != 200 || out["result"] != "ignored" {
 		t.Errorf("another action: %d %v", code, out)
 	}
-	form := []byte("payload=%7B%22action%22%3A%22requested%22%7D")
-	if code, out := c.sendEvent(kind, "d-form", signature(secret, form), form); code != 400 || !strings.Contains(out["error"].(string), "application/json") {
-		t.Errorf("an event that is a form: %d %v", code, out)
+	notJSON := []byte("payload=%7B%22action%22%3A%22requested%22%7D")
+	if code, out := c.sendEvent(kind, "d-notjson", signature(secret, notJSON), notJSON); code != 400 || !strings.Contains(out["error"].(string), "not JSON") {
+		t.Errorf("an event whose body is no JSON: %d %v", code, out)
+	}
+	for name, body := range map[string][]byte{"a form with no payload": []byte("other=1"), "a form that cannot be read": []byte("payload=%zz"), "a form with a payload that is no JSON": []byte("payload=hello")} {
+		if code, out := c.sendEventAs("application/x-www-form-urlencoded", kind, "d-form", signature(secret, body), body); code != 400 {
+			t.Errorf("%s: %d %v", name, code, out)
+		}
 	}
 	large := append(bytes.Repeat([]byte(" "), maxEventBody), event...)
 	if code, out := c.sendEvent(kind, "d-large", signature(secret, large), large); code != 413 {
@@ -274,6 +286,17 @@ func TestGateOverHTTP(t *testing.T) {
 	}
 	if _, has := told[0]["state"]; has {
 		t.Fatalf("the status report carries a state: %v", told[0])
+	}
+
+	// The same event as a form, as GitHub delivers it when the webhook is set to that: taken
+	// the same way. It is the same question, so nothing more is told.
+	asForm := []byte(url.Values{"payload": {string(event)}}.Encode())
+	if code, out := c.sendEventAs("application/x-www-form-urlencoded; charset=utf-8", kind, "d-1", signature(secret, asForm), asForm); code != 200 || out["result"] != GateWaiting || len(gh.told()) != 1 {
+		t.Fatalf("the event as a form: %d %v, GitHub was told %d times", code, out, len(gh.told()))
+	}
+	// A form signed as its JSON would be is not GitHub's: the signature is over the body.
+	if code, _ := c.sendEventAs("application/x-www-form-urlencoded", kind, "d-1", signature(secret, event), asForm); code != 401 {
+		t.Errorf("a form with the signature of its payload: %d", code)
 	}
 
 	// A person approves, and GitHub is told to start the job.
