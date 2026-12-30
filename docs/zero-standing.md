@@ -301,7 +301,9 @@ until the grant is in effect for the apply identity before Terraform starts.
 access first. `upds request --phase plan` asks for exactly the reads of the resource types in the
 configuration and its modules. With `plan_reads: auto`, the broker grants them without a person
 when none of them is risky; reading secret values is risky, so a configuration that manages
-secret versions still waits for a person. Data sources upds has no declaration for are listed,
+secret versions still waits for a person. If the broker cannot take that decision at the moment
+the request arrives, the request waits for a person too: the approvers are told, and the run
+has its request. Data sources upds has no declaration for are listed,
 never granted for: many make no calls, and one that does fails the plan for lack of permission.
 The state backend's permissions go under `extra:` in the target and come with every grant.
 

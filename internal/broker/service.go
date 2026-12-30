@@ -299,28 +299,31 @@ func (s *Service) Create(ctx context.Context, token string, in CreateInput) (*Re
 	s.Log.Info("request created", "event", "request.created", "request", r.ID, "target", t.Name, "phase", r.Phase,
 		"repository", r.Repository(), "run", r.Run["run_id"], "actor", r.Actor(), "permissions", len(r.Permissions), "risky", r.Risky,
 		"reported", reportedLine(r))
-	if s.autoGrantable(t, r) {
-		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "plan_reads: auto", At: now}, true, r.Hash)
-		if err != nil {
-			return nil, "", err
-		}
-		return granted, poll, nil
+	// Two rules of the policy can decide a request without a person: a plan's reads on a
+	// target with plan_reads: auto, and the repeat rule, by which everything an apply asks for
+	// was approved by people for this target a short while ago. Either decision is taken again
+	// inside Decide, on the request as it is stored.
+	rule, lapsed := "", ""
+	switch {
+	case s.autoGrantable(t, r):
+		rule, lapsed = "plan_reads: auto", "request.plan_reads_lapsed"
+	case s.repeatOf(ctx, p, t, r) != nil:
+		rule, lapsed = "repeat_within", "request.repeat_lapsed"
 	}
-	// The repeat rule: everything this apply asks for was approved by people for this target a
-	// short while ago. The decision is taken again inside Decide, on the request as stored.
-	if earlier := s.repeatOf(ctx, p, t, r); earlier != nil {
-		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: "repeat_within", At: now}, true, r.Hash)
+	if rule != "" {
+		granted, err := s.Decide(ctx, r.ID, Decision{Approver: "policy", Method: rule, At: now}, true, r.Hash)
 		if err == nil {
 			return granted, poll, nil
 		}
-		// The rule did not hold at the second look, or the look could not be taken: the
-		// approvals could not be read, the store was away, something changed in between. That
-		// is no fault of the pipeline's. If the request is still waiting, it waits for a
-		// person like any other, and the approvers are told below.
+		// The rule did not hold at the second look, or the look could not be taken: the store
+		// was away, something changed in between. That is no fault of the pipeline's. The
+		// request is stored, and its run holds no poll token yet. If it is still waiting, it
+		// waits for a person like any other: the approvers are told below, and the run gets
+		// its token. Returning the error instead would leave a request that nobody knows of.
 		if cur, gerr := s.Get(ctx, r.ID); gerr != nil || cur.Status != StatusPending {
 			return nil, "", err
 		}
-		s.Log.Info("a repeat that could not be confirmed waits for a person", "event", "request.repeat_lapsed", "request", r.ID, "error", err.Error())
+		s.Log.Info("a request that a rule of the policy could not decide waits for a person", "event", lapsed, "request", r.ID, "rule", rule, "error", err.Error())
 	}
 	if s.Notify != nil {
 		s.Notify(ctx, r, s.announce(r))
