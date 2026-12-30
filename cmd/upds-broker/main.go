@@ -6,9 +6,11 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -49,6 +51,12 @@ writes the first version; after that a pipeline proposes changes (upds policy pr
 policy's admins approve them on their phones, with no restart. "policy set" writes a version
 without approvals, with your own access to the store: for when no admin can approve.
 
+  upds-broker repeats      --config broker.yaml --target NAME [--within 24h,168h,720h] [--days 30] [--json]
+
+"repeats" counts, from the requests the broker keeps, how many applies of a target a
+"repeat_within" of each given time would have granted without a person. It changes nothing, and
+works whether the rule is on or off: for deciding whether to turn it on, and for how long.
+
   upds-broker order-key
 
 A target with "grantor:" in the policy is granted by its own grantor (upds-grantor), which runs
@@ -80,6 +88,8 @@ func main() {
 		err = policyCmd(os.Args[2:])
 	case "order-key":
 		err = orderKey(os.Args[2:])
+	case "repeats":
+		err = repeats(os.Args[2:], os.Stdout)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
@@ -620,6 +630,93 @@ func describe(p *broker.Policy) {
 			fmt.Println("  no proposers: only upds-broker policy set can change it")
 		}
 	}
+}
+
+// repeats prints what the repeat rule would have done on a target, counted from the requests
+// the broker keeps.
+func repeats(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("repeats", flag.ExitOnError)
+	var target, within *string
+	var days *int
+	var asJSON *bool
+	cfg, err := loadConfig(fs, args, func() {
+		target = fs.String("target", "", "the target to count for")
+		within = fs.String("within", "24h,168h,720h", "values of repeat_within to count for, with commas between them")
+		days = fs.Int("days", 30, "count the requests made in this many days")
+		asJSON = fs.Bool("json", false, "print the report as JSON")
+	})
+	if err != nil {
+		return err
+	}
+	if *target == "" {
+		return errors.New("repeats: name the target with --target")
+	}
+	windows, err := repeatWindows(*within)
+	if err != nil {
+		return err
+	}
+	if *days < 1 || *days > 3650 {
+		return errors.New("repeats: --days is between 1 and 3650")
+	}
+	ctx := context.Background()
+	store, err := openStore(cfg, &clouds{})
+	if err != nil {
+		return err
+	}
+	svc := &broker.Service{Config: cfg, Store: store, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	p, err := svc.Policy(ctx)
+	if err != nil {
+		return err
+	}
+	rep, err := svc.RepeatReport(ctx, p, *target, windows, time.Now().AddDate(0, 0, -*days))
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	printRepeats(out, rep, *days, p.Target(*target))
+	return nil
+}
+
+// repeatWindows reads the values of repeat_within to count for: each a time a target may set.
+func repeatWindows(text string) ([]time.Duration, error) {
+	var out []time.Duration
+	for _, part := range strings.Split(text, ",") {
+		d, err := time.ParseDuration(strings.TrimSpace(part))
+		if err != nil || d < time.Hour || d > broker.MaxRepeat {
+			return nil, fmt.Errorf("repeats: --within %q: each value is a time between 1h and %s, such as 168h", part, broker.MaxRepeat)
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// printRepeats writes the report for a person.
+func printRepeats(out io.Writer, rep *broker.RepeatReport, days int, t *broker.Target) {
+	fmt.Fprintf(out, "target %s, requests made in the last %d days (since %s):\n", rep.Target, days, rep.Since.Format("2006-01-02"))
+	fmt.Fprintf(out, "  %d applies were granted, %d of them with nothing risky and nothing destroyed\n", rep.Applies, rep.Plain)
+	if rep.Applies == 0 {
+		fmt.Fprintln(out, "  nothing to count")
+	}
+	for _, w := range rep.Windows {
+		share := 0
+		if rep.Applies > 0 {
+			share = 100 * w.Repeats / rep.Applies
+		}
+		fmt.Fprintf(out, "  repeat_within %-6s %d would have been granted without a person (%d %%), people asked for %d\n", w.Within, w.Repeats, share, w.Asked)
+	}
+	if rep.Unread > 0 {
+		fmt.Fprintf(out, "  %d stored requests could not be read and are left out\n", rep.Unread)
+	}
+	now := "off"
+	if t != nil && t.RepeatWithin > 0 {
+		now = time.Duration(t.RepeatWithin).String()
+	}
+	fmt.Fprintf(out, "The target's repeat_within is %s today. Counted as the rule itself works, from the requests the\n", now)
+	fmt.Fprintln(out, "broker keeps. Approvers are taken as they were: whether each is still one today is not asked.")
 }
 
 func policyCmd(args []string) error {
