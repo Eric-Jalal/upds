@@ -95,7 +95,7 @@ In YAML and in JSON, in a manifest, a bundle, an order, a receipt and a poll:
 |---|---|
 | it holds bytes that are not UTF-8 | in JSON, a replacement character was put there without a word |
 | in JSON, an escape names half a character: `\ud800` with no partner after it | the same |
-| in YAML, it begins with a byte order mark | it was taken |
+| in YAML, it holds a byte order mark, at its beginning or in its middle | it was taken |
 | in YAML, it holds U+0085, U+2028 or U+2029 as such | the YAML library ended a line there, also inside a comment |
 
 A provider's bundle whose manifest holds such an escape loaded under v1.0.0 and is refused

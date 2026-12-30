@@ -789,6 +789,13 @@
    "rule": "M-1",
    "why": "a tag that is ! alone, on a line with characters of more than one byte before it. A reader that finds it by counting bytes looks in the wrong place",
    "schema": false
+  },
+  {
+   "file": "invalid/byte-order-mark-inside.yaml",
+   "valid": false,
+   "rule": "M-1",
+   "why": "a byte order mark in the middle of the text, before a #. One reader takes it for a word and reads on, another passes it over and sees a comment",
+   "schema": false
   }
  ]
 }

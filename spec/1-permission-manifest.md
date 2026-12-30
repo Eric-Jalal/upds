@@ -84,6 +84,9 @@ truth values. A reader MUST refuse a text in which:
   what follows such a character is content to one reader and a comment to the other, and a
   permission can stand there that only one of them sees. Inside double quotes the character is
   written as an escape,
+* a byte order mark (U+FEFF) stands, at the beginning or anywhere else. In the middle of a text
+  one reader takes it for a character of a word, another passes it over, and YAML 1.2 has no
+  place for it. Before a `#` it decides whether a comment begins there,
 * a word without quotes is one that readers of YAML do not all read alike (see below),
 * a number is too large for 64-bit floating point,
 * bytes stand that are not UTF-8, or in JSON an escape names half a character: a surrogate with

@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -36,18 +37,25 @@ func plainText(data []byte) error {
 	if !utf8.Valid(data) {
 		return errors.New("the text is not UTF-8")
 	}
+	starts := lineStarts(data)
+	lineOf := func(at int) int { return sort.SearchInts(starts, at+1) }
 	// YAML 1.1 ends a line at these three characters, and the YAML library does. YAML 1.2 does
 	// not. After a # the rest of the line is a comment: where the line ends for one reader
 	// only, what follows is content to that reader and comment to the other.
 	for _, r := range "\u0085\u2028\u2029" {
 		if i := bytes.IndexRune(data, r); i >= 0 {
-			return fmt.Errorf("line %d: the text holds a line break of Unicode's own (U+%04X). Older YAML ends a line there and newer YAML does not, so what is a comment to one reader is content to another. Inside double quotes, write it as an escape", 1+bytes.Count(data[:i], []byte("\n")), r)
+			return fmt.Errorf("line %d: the text holds a line break of Unicode's own (U+%04X). Older YAML ends a line there and newer YAML does not, so what is a comment to one reader is content to another. Inside double quotes, write it as an escape", lineOf(i), r)
 		}
+	}
+	// A byte order mark inside the text is a character of a word to the YAML library, nothing
+	// at all to a reader that passes it over, and no character a text may hold to YAML 1.2.
+	// Before a # it decides whether a comment begins there.
+	if i := bytes.IndexRune(data, '\uFEFF'); i >= 0 {
+		return fmt.Errorf("line %d: the text holds a byte order mark (U+FEFF) in its middle. Readers of YAML differ on whether it is there at all. Inside double quotes, write it as an escape", lineOf(i))
 	}
 	// A directive stands before the document, at the beginning of a line. Only blank lines and
 	// comments can come before it. A line ends where the YAML library ends one, which is not
 	// at a line feed alone.
-	starts := lineStarts(data)
 	for i, start := range starts {
 		end := len(data)
 		if i+1 < len(starts) {
@@ -376,7 +384,10 @@ func asWritten(data []byte) (*yaml.Node, error) {
 	// document too large to read: with none of them, a manifest is as large as its text.
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil {
+	switch err := dec.Decode(&doc); {
+	case err == io.EOF:
+		return nil, errors.New("the file holds no manifest: it is empty, or holds comments alone")
+	case err != nil:
 		return nil, err
 	}
 	if at, why := beyondJSON(data, &doc); at != nil {
@@ -455,6 +466,11 @@ func undisputed(n *yaml.Node) {
 				n.Tag, n.Style = "!!str", yaml.DoubleQuotedStyle
 			}
 		}
+	}
+	// A character the reader refuses as such is written as an escape, which only double quotes
+	// have. The library writes two of them as they are inside single quotes.
+	if n.Kind == yaml.ScalarNode && strings.ContainsAny(n.Value, "\u0085\u2028\u2029\uFEFF") {
+		n.Tag, n.Style = "!!str", yaml.DoubleQuotedStyle
 	}
 	for _, c := range n.Content {
 		undisputed(c)

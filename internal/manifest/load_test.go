@@ -549,10 +549,45 @@ func TestALineBreakOfUnicodesOwnIsRefused(t *testing.T) {
 	if want := strings.Count(plainManifest, "\n") + 1; err == nil || !strings.Contains(err.Error(), "line "+strconv.Itoa(want)+":") || !strings.Contains(err.Error(), "U+2028") {
 		t.Errorf("the line of the character: %v, want line %d", err, want)
 	}
+	// In a file whose lines end in a carriage return alone, the line is still the file's line.
+	_, err = ParseYAML([]byte(strings.ReplaceAll(plainManifest, "\n", "\r")+"gaps: [a] # x\u2029\r"), "line")
+	if want := strings.Count(plainManifest, "\n") + 1; err == nil || !strings.Contains(err.Error(), "line "+strconv.Itoa(want)+":") {
+		t.Errorf("the line of the character in a file of carriage returns: %v, want line %d", err, want)
+	}
 	// Written as an escape inside double quotes it is a character of a text like any other.
 	m, err := ParseYAML([]byte(strings.Replace(plainManifest, "call: demo.things.get", "call: demo.things.get\n        purpose: \"a\\u2028b\\Nc\"", 1)), "escapes")
 	if err != nil || m.Operations("read")[0].Purpose != "a\u2028b\u0085c" {
 		t.Errorf("the characters written as escapes: %v", err)
+	}
+}
+
+// A byte order mark belongs at the beginning of a text, where this format has none. In the middle
+// the YAML library takes it for a character of a word, and a reader that passes it over sees
+// what follows: before a # that decides whether a comment begins. It is refused anywhere.
+func TestAByteOrderMarkInTheMiddleIsRefused(t *testing.T) {
+	for name, text := range map[string]string{
+		"before a # inside a list": strings.Replace(plainManifest, "[demo.things.get]", "[demo.things.get,\n          \ufeff# , demo.things.setIamPolicy\n          ]", 1),
+		"inside a word":            strings.Replace(plainManifest, "example/example", "exam\ufeffple/example", 1),
+		"inside a text in quotes":  strings.Replace(plainManifest, "call: demo.things.get", "call: \"demo.\ufeffthings.get\"", 1),
+		"inside a comment":         plainManifest + "# a comment \ufeff\n",
+		"at the very end":          plainManifest + "\ufeff",
+	} {
+		if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), "a byte order mark (U+FEFF) in its middle") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	m, err := ParseYAML([]byte(strings.Replace(plainManifest, "call: demo.things.get", "call: demo.things.get\n        purpose: \"a\\uFEFFb\"", 1)), "an escape")
+	if err != nil || m.Operations("read")[0].Purpose != "a\ufeffb" {
+		t.Errorf("the character written as an escape: %v", err)
+	}
+}
+
+// A file with no manifest in it says so.
+func TestAFileWithNoManifestSaysSo(t *testing.T) {
+	for name, text := range map[string]string{"an empty file": "", "comments alone": "# nothing here\n\n# and nothing here\n", "blank lines": "\n\n"} {
+		if _, err := ParseYAML([]byte(text), name); err == nil || !strings.Contains(err.Error(), "the file holds no manifest") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -790,6 +825,7 @@ func TestWhatFollowsTheManifest(t *testing.T) {
 // whose numbers are large or small, comes back as it was.
 func TestAManifestWrittenAsYAMLIsReadBack(t *testing.T) {
 	words := []string{"no", "on", "Yes", "y", "oFF", ":create", "::1", ".e+5", "2026-12-30", "2026-12-30T1:2:3Z", "1_000", "1,000", "0b101", "1:30", "010", "0x1f", "0o17", "1e3", "+1", ".5", "1.", ".inf", ".nan", "<<", "=", "~", "null", "true", "False",
+		"a\u2028b", "a\u2029b", "a\u0085b", "a\ufeffb", "\ufeff", "\u2028",
 		"7", "-12", "3.5", "", " a text with spaces around it ", "8.12.0", "s3:CreateBucket", "a: b", "# no comment", "line\nbreak", "\u00e9t\u00e9", "- item", "{", "[", "!tag", "&anchor", "*alias", "%YAML", "---", "..."}
 	m := &Manifest{
 		UPDS: "1.1", Resource: "gcp/demo/thing", Platform: "gcp", PermissionModel: "gcp-iam",
