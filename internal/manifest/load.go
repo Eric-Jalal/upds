@@ -25,10 +25,13 @@ import (
 const maxManifestBytes = 4 << 20
 
 // ParseYAML reads one manifest. It refuses a member the format does not have, so that a typo
-// cannot silently drop a condition, a member that stands twice, and a second document.
+// cannot silently drop a condition, a member that stands twice, a second document, and whatever
+// YAML has that JSON has not.
 func ParseYAML(data []byte, origin string) (*Manifest, error) {
-	if len(data) > maxManifestBytes {
-		return nil, fmt.Errorf("%s: larger than %d MiB", origin, maxManifestBytes>>20)
+	// First the text as it is written, before anything is decoded.
+	root, err := asWritten(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", origin, err)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -36,29 +39,9 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("%s: %w", origin, err)
 	}
-	// A manifest is one document. A second one in the same file would be passed over without a
-	// word, with whatever it says.
-	var more yaml.Node
-	switch err := dec.Decode(&more); {
-	case err == io.EOF:
-	case err != nil:
-		return nil, fmt.Errorf("%s: %w", origin, err)
-	default:
-		return nil, fmt.Errorf("%s: a manifest is one YAML document, and this file holds more. A line of --- after the manifest starts a second one, also when nothing follows it", origin)
-	}
-	// Read once more as it is written, to find what the decoder passes over in silence.
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("%s: %w", origin, err)
-	}
-	if tooDeep(&doc, 0, 0) {
-		return nil, fmt.Errorf("%s: nested deeper than %d levels", origin, strict.MaxDepth)
-	}
-	if at, why := misfit(&doc, reflect.TypeOf(m), false); at != nil {
+	// What the decoder passes over in silence, or reads its own way.
+	if at, why := misfit(root, reflect.TypeOf(m)); at != nil {
 		return nil, fmt.Errorf("%s: line %d: %s", origin, at.Line, why)
-	}
-	if at := twoSpellings(&doc, 0); at != nil {
-		return nil, fmt.Errorf("%s: line %d: the name %s stands twice in one mapping, in two spellings. Readers differ on what that means", origin, at.Line, at.Value)
 	}
 	var choices choices
 	if err := yaml.Unmarshal(data, &choices); err == nil {
@@ -66,25 +49,20 @@ func ParseYAML(data []byte, origin string) (*Manifest, error) {
 			return nil, fmt.Errorf("%s: %w", origin, err)
 		}
 	}
+	if err := setValues(&m, root); err != nil {
+		return nil, fmt.Errorf("%s: %w", origin, err)
+	}
 	m.Origin = origin
 	return &m, nil
 }
 
 // tooDeep reports whether the document is nested deeper than a reader follows. The document's
-// own mapping is the first level, as in the strict reader of JSON. What an alias stands for is
-// as deep as if it were written out there: the alias itself adds no level. hops counts the
-// aliases followed on the way down, so that one that leads back to itself ends the walk.
-func tooDeep(n *yaml.Node, depth, hops int) bool {
-	for n.Kind == yaml.AliasNode && n.Alias != nil {
-		n = n.Alias
-		if hops++; hops > 4*strict.MaxDepth {
-			return true
-		}
-	}
+// own mapping is the first level, as in the strict reader of JSON.
+func tooDeep(n *yaml.Node, depth int) bool {
 	switch n.Kind {
 	case yaml.DocumentNode:
 		for _, c := range n.Content {
-			if tooDeep(c, depth, hops) {
+			if tooDeep(c, depth) {
 				return true
 			}
 		}
@@ -96,7 +74,7 @@ func tooDeep(n *yaml.Node, depth, hops int) bool {
 			if n.Kind == yaml.MappingNode && i%2 == 0 {
 				continue // a name
 			}
-			if tooDeep(c, depth+1, hops) {
+			if tooDeep(c, depth+1) {
 				return true
 			}
 		}
@@ -150,23 +128,22 @@ func (c *choices) check() error {
 //   - null where a value belongs: a member written with nothing after it, or as ~ or null. Go
 //     reads it as if it were not there, and a `when:` with nothing after it would make a
 //     conditional call an unconditional one without a word,
-//   - a number, a truth value or a date where the format has a text. The decoder takes its
-//     letters, and another reader does not: the version 1.10 is the number 1.1 to most of them.
+//   - a number or a truth value where the format has a text. The decoder takes its letters, and
+//     another reader does not: the version 1.10 is the number 1.1 to most of them,
+//   - a text where the format has a truth value. The decoder takes yes and on for true, as YAML
+//     1.1 did, and a reader of YAML 1.2 takes them for texts.
 //
-// It follows the type. So it knows the value a condition compares with, which is data of any
-// kind and may hold null inside, from a member of a map that happens to be called value. day
-// says that this text is a day: a day without quotes is a text in YAML 1.2, which this format
-// is written in, and the reader here tags it as a time, as YAML 1.1 did.
-func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
+// What a word without quotes is, is decided by wordOf and not by the decoder. misfit follows the
+// type. So it knows the value a condition compares with, which is data of any kind and may hold
+// null inside, from a member of a map that happens to be called value. That value is read by
+// dataOf.
+func misfit(n *yaml.Node, t reflect.Type) (*yaml.Node, string) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	for n.Kind == yaml.AliasNode && n.Alias != nil {
-		n = n.Alias
-	}
 	if n.Kind == yaml.DocumentNode {
 		for _, c := range n.Content {
-			if at, why := misfit(c, t, day); at != nil {
+			if at, why := misfit(c, t); at != nil {
 				return at, why
 			}
 		}
@@ -179,31 +156,26 @@ func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
 	case t.Kind() == reflect.Interface:
 		// What a condition compares with: anything may stand inside it.
 	case n.Kind == yaml.ScalarNode && t.Kind() == reflect.String:
-		if tag := n.ShortTag(); tag != "!!str" && !(day && tag == "!!timestamp") {
-			return n, n.Value + " is " + kindOf(tag) + " where a text is expected. Write it in quotes"
+		if why := notText(n); why != "" {
+			return n, why
+		}
+	case n.Kind == yaml.ScalarNode && t.Kind() == reflect.Bool:
+		if w, _ := wordOf(n.Value); !plain(n) || w != wordTruth {
+			return n, n.Value + " stands where true or false is expected. Write true or false, without quotes"
 		}
 	case n.Kind == yaml.SequenceNode && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array):
 		for _, c := range n.Content {
-			if at, why := misfit(c, t.Elem(), false); at != nil {
+			if at, why := misfit(c, t.Elem()); at != nil {
 				return at, why
 			}
 		}
 	case n.Kind == yaml.MappingNode && t.Kind() == reflect.Map:
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, value := n.Content[i], n.Content[i+1]
-			if key.ShortTag() == "!!merge" {
-				// What a merge key brings into a map is held to the map's type.
-				for _, source := range mergedFrom(value) {
-					if at, why := misfit(source, t, false); at != nil {
-						return at, why
-					}
-				}
-				continue
+			if why := notText(key); key.Kind == yaml.ScalarNode && why != "" {
+				return key, "the name " + why
 			}
-			if key.Kind == yaml.ScalarNode && key.ShortTag() != "!!str" {
-				return key, "the name " + key.Value + " is " + kindOf(key.ShortTag()) + " where a text is expected. Write it in quotes"
-			}
-			if at, why := misfit(value, t.Elem(), false); at != nil {
+			if at, why := misfit(value, t.Elem()); at != nil {
 				return at, why
 			}
 		}
@@ -217,18 +189,9 @@ func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, value := n.Content[i], n.Content[i+1]
-			if key.ShortTag() == "!!merge" {
-				// What a merge key brings in is held to this type, like what is written out.
-				for _, source := range mergedFrom(value) {
-					if at, why := misfit(source, t, false); at != nil {
-						return at, why
-					}
-				}
-				continue
-			}
 			// A member the format does not have is the decoder's to refuse.
 			if mt, ok := members[key.Value]; ok {
-				if at, why := misfit(value, mt, key.Value == "last_reviewed"); at != nil {
+				if at, why := misfit(value, mt); at != nil {
 					return at, why
 				}
 			}
@@ -242,13 +205,7 @@ func misfit(n *yaml.Node, t reflect.Type, day bool) (*yaml.Node, string) {
 // what a condition compares with. The strict reader of JSON refuses the same, so that a
 // manifest is valid in both forms or in neither. The same spelling twice is the decoder's to
 // refuse.
-func twoSpellings(n *yaml.Node, depth int) *yaml.Node {
-	if depth > 2*strict.MaxDepth {
-		return nil // an alias that leads to itself: the depth check has refused the document
-	}
-	if n.Kind == yaml.AliasNode && n.Alias != nil {
-		return twoSpellings(n.Alias, depth+1)
-	}
+func twoSpellings(n *yaml.Node) *yaml.Node {
 	if n.Kind == yaml.MappingNode {
 		seen := map[string]string{}
 		for i := 0; i+1 < len(n.Content); i += 2 {
@@ -261,43 +218,17 @@ func twoSpellings(n *yaml.Node, depth int) *yaml.Node {
 		}
 	}
 	for _, c := range n.Content {
-		if at := twoSpellings(c, depth+1); at != nil {
+		if at := twoSpellings(c); at != nil {
 			return at
 		}
 	}
 	return nil
 }
 
-// mergedFrom returns the mappings a merge key (<<) brings in: its value is a mapping, or a list
-// of mappings, and either may be written as an alias.
-func mergedFrom(value *yaml.Node) []*yaml.Node {
-	for value.Kind == yaml.AliasNode && value.Alias != nil {
-		value = value.Alias
-	}
-	if value.Kind == yaml.SequenceNode {
-		return value.Content
-	}
-	return []*yaml.Node{value}
-}
-
-// kindOf says in words what YAML takes a scalar for.
-func kindOf(tag string) string {
-	switch tag {
-	case "!!int", "!!float":
-		return "a number"
-	case "!!bool":
-		return "a truth value"
-	case "!!timestamp":
-		return "a date"
-	}
-	return "no text (" + tag + ")"
-}
-
+// isNull reports whether a node is null: nothing, ~ or the word null, written without quotes.
 func isNull(n *yaml.Node) bool {
-	for n.Kind == yaml.AliasNode && n.Alias != nil {
-		n = n.Alias
-	}
-	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null"
+	w, _ := wordOf(n.Value)
+	return n.Kind == yaml.ScalarNode && plain(n) && w == wordNull
 }
 
 // ParseJSONL reads one manifest per line, each line strictly: no member the format does not

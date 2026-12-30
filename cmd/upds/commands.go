@@ -573,11 +573,15 @@ func cmdExplain(args []string, stdout io.Writer) error {
 		enc.SetEscapeHTML(false)
 		return enc.Encode(m)
 	case "yaml":
+		// Written so that it can be saved and read back: the reader of manifests refuses a word
+		// that readers of YAML do not all read alike, unless it stands in quotes.
+		raw, err := manifest.YAML(m)
+		if err != nil {
+			return err
+		}
 		fmt.Fprintf(stdout, "# %s\n", m.Origin)
-		enc := yaml.NewEncoder(stdout)
-		enc.SetIndent(2)
-		defer enc.Close()
-		return enc.Encode(m)
+		_, err = stdout.Write(raw)
+		return err
 	}
 	return exitCode{exitUsage, fmt.Sprintf("--format %q: want yaml or json", *format)}
 }
