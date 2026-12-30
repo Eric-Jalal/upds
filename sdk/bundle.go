@@ -17,6 +17,7 @@ import (
 
 	"github.com/Eric-Jalal/upds/internal/manifest"
 	"github.com/Eric-Jalal/upds/internal/registry"
+	"github.com/Eric-Jalal/upds/internal/strict"
 )
 
 // A bundle is how a provider ships its declarations inside its own binary, the way an app ships
@@ -128,7 +129,7 @@ func parseAt(data []byte) ([]*manifest.Manifest, int, error) {
 	// From here on the frame is right: this is a bundle, and what is wrong with it is said.
 	ms, err := manifestsOf(payload)
 	if err != nil {
-		if strings.Contains(err.Error(), "null where a value is expected") {
+		if errors.Is(err, strict.ErrNull) {
 			// upds 1.0 wrote a list that was never set as null: a call with no known
 			// permissions, in a bundle packed then. Said, so that the remedy is at hand.
 			err = fmt.Errorf("%w. A bundle packed by an earlier upds can hold null for a call with no known permissions: pack it again", err)

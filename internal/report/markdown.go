@@ -52,7 +52,7 @@ func writeRisky(b *strings.Builder, doc *Doc) {
 	if len(risky) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "> [!WARNING]\n> **%d permission%s can widen access, act as another identity or read secrets.** Check who and what they apply to before approving.\n>\n", len(risky), plural(len(risky)))
+	fmt.Fprintf(b, "> [!WARNING]\n> **%d permission%s can widen access, act as another identity or read secrets, or are marked as sensitive by their manifest.** Check who and what they apply to before approving.\n>\n", len(risky), plural(len(risky)))
 	b.WriteString("> | Permission | Risk | Needed by |\n> |---|---|---|\n")
 	for _, u := range risky {
 		fmt.Fprintf(b, "> | `%s` | %s | %s |\n", u.Permission, u.Risk, neededBy(u.NeededBy, 3))

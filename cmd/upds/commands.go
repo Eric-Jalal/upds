@@ -210,7 +210,7 @@ func cmdPermissions(args []string, stdout io.Writer) error {
 	baseline := fs.String("baseline", "", "JSON report of the last approved change: show what is new")
 	title := fs.String("title", "", "heading of the Markdown report")
 	failClosed := fs.Bool("fail-closed", false, "exit 3 if a planned resource has no declaration or an incomplete one")
-	failRisk := fs.Bool("fail-on-risk", false, "exit 4 if the change needs a permission that can widen access")
+	failRisk := fs.Bool("fail-on-risk", false, "exit 4 if the change needs a risky permission: one that can widen access, act as another identity or read secrets, or that its manifest marks as sensitive")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitCode{exitUsage, ""}
@@ -260,7 +260,7 @@ func cmdPermissions(args []string, stdout io.Writer) error {
 		fmt.Fprintf(os.Stderr, "upds: --fail-closed does not stop on data sources with no declaration. The apply reads %s, and is refused the call if one of them makes any\n", strings.Join(doc.UndeclaredData, ", "))
 	}
 	if *failRisk && doc.Summary.Risky > 0 {
-		return exitCode{exitRisky, fmt.Sprintf("%d permission(s) can widen access or act as another identity (--fail-on-risk)", doc.Summary.Risky)}
+		return exitCode{exitRisky, fmt.Sprintf("%d risky permission(s): they can widen access, act as another identity or read secrets, or their manifest marks them as sensitive (--fail-on-risk)", doc.Summary.Risky)}
 	}
 	return nil
 }

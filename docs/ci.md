@@ -43,9 +43,10 @@ The comment lists, risky ones first, every permission the change needs and the o
 it, says which resources are destroyed, and folds the full operation chain per resource. It is
 updated in place on every push.
 
-`fail-on-risk: "true"` fails the check when the change needs a permission that can widen access or
-act as another identity (`*.setIamPolicy`, `iam.serviceAccounts.actAs`, `iam:PassRole`, ...), which
-is a simple way to require a security review for exactly those changes.
+`fail-on-risk: "true"` fails the check when the change needs a risky permission: one that can
+widen access, act as another identity or read secrets (`*.setIamPolicy`,
+`iam.serviceAccounts.actAs`, `iam:PassRole`, ...), or one its manifest marks as sensitive. It is a
+simple way to require a security review for exactly those changes.
 
 ## 2. Least-privilege standing roles
 

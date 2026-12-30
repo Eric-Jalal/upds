@@ -167,13 +167,23 @@ func implied(l Layers) []*manifest.Manifest {
 		}
 		into[id][key] = true
 	}
+	// A type is named for a tool. Terraform and OpenTofu share their names, and a lookup for
+	// one falls back to the other, so a name under either is one name here. Otherwise a
+	// manifest that lists a type under opentofu alone would pass by one that lists it under
+	// terraform.
+	idOf := func(tool, n string) string {
+		if tool == "opentofu" {
+			tool = "terraform"
+		}
+		return tool + "|" + strings.ToLower(n)
+	}
 	// Whose type the catalog, the curated manifests and the operator's own say a name is.
 	owners := map[string]map[string]bool{}
 	for _, list := range [][]*manifest.Manifest{l.Generated, l.Curated, l.Operator} {
 		for _, m := range list {
 			for tool, names := range m.Aliases {
 				for _, n := range names {
-					add(owners, tool+"|"+strings.ToLower(n), keyOf(m))
+					add(owners, idOf(tool, n), keyOf(m))
 				}
 			}
 		}
@@ -193,7 +203,7 @@ func implied(l Layers) []*manifest.Manifest {
 		for tool, names := range m.Aliases {
 			for _, n := range names {
 				if ownName(m, n) {
-					add(claims, tool+"|"+strings.ToLower(n), keyOf(m))
+					add(claims, idOf(tool, n), keyOf(m))
 				}
 			}
 		}
@@ -207,7 +217,7 @@ func implied(l Layers) []*manifest.Manifest {
 		heard := map[string][]string{}
 		for tool, names := range m.Aliases {
 			for _, n := range names {
-				id := tool + "|" + strings.ToLower(n)
+				id := idOf(tool, n)
 				switch {
 				case !ownName(m, n):
 				case len(claims[id]) != 1: // another provider of the same name claims it too

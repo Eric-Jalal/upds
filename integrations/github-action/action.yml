@@ -28,7 +28,7 @@ inputs:
     description: Fail when a planned resource has no declaration or an incomplete one
     default: "false"
   fail-on-risk:
-    description: Fail when the change needs a permission that can widen access or act as another identity
+    description: Fail when the change needs a risky permission (it can widen access, act as another identity or read secrets, or its manifest marks it as sensitive)
     default: "false"
   baseline:
     description: JSON report of the last approved change, to show only what is new
@@ -38,7 +38,7 @@ outputs:
     description: Path of the JSON report (keep it as the next baseline, or hand it to the grant job)
     value: ${{ steps.report.outputs.json }}
   risky:
-    description: Number of permissions that can widen access
+    description: Number of risky permissions (they can widen access, act as another identity or read secrets, or their manifest marks them as sensitive)
     value: ${{ steps.report.outputs.risky }}
 runs:
   using: composite

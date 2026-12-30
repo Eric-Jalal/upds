@@ -18,6 +18,9 @@ import (
 	"sync"
 )
 
+// ErrNull is the refusal of null where the type says what stands there.
+var ErrNull = errors.New("null where a value is expected")
+
 // MaxDepth is how deep the objects and lists of a document may be nested. The document itself
 // is the first level: an object in a list in an object is three levels. A text or a number
 // inside adds none.
@@ -74,7 +77,7 @@ func names(dec *json.Decoder, t reflect.Type, unknown *error, depth int) error {
 		t = t.Elem()
 	}
 	if tok == nil && t != nil {
-		return errors.New("null where a value is expected")
+		return ErrNull
 	}
 	if t != nil && (t.Kind() == reflect.Interface || decodesItself(t)) {
 		t = nil // free from here on: anything may stand inside it

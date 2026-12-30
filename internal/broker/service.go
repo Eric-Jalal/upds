@@ -520,7 +520,7 @@ func (s *Service) fill(t *Target, r *Request, rep *derive.Report) error {
 	case t.FailClosed && len(r.Missing) > 0:
 		return refuse(422, "%d resource(s) have no permission declaration (fail_closed): %s", len(r.Missing), r.Missing[0].Type)
 	case t.DenyRisky && r.Risky > 0:
-		return refuse(422, "the plan needs %d permission(s) that can widen access or act as another identity (deny_risky)", r.Risky)
+		return refuse(422, "the plan needs %d risky permission(s): they can widen access, act as another identity or read secrets, or their manifest marks them as sensitive (deny_risky)", r.Risky)
 	}
 	r.Needed = t.Approvals
 	if r.Risky > 0 {
@@ -1127,7 +1127,7 @@ func (s *Service) announce(r *Request) string {
 	}
 	fmt.Fprintf(&b, "upds: %s asks for %d %s permissions on target %s", r.Repository(), len(r.Permissions), r.Platform, r.Target)
 	if r.Risky > 0 {
-		fmt.Fprintf(&b, " (%d can widen access)", r.Risky)
+		fmt.Fprintf(&b, " (%d risky)", r.Risky)
 	}
 	if len(r.Destructive) > 0 {
 		fmt.Fprintf(&b, ", destroys %d resource(s)", len(r.Destructive))

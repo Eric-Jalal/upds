@@ -339,6 +339,32 @@ provenance: {method: documentation}
 			t.Errorf("the operator's acme_thing with a bundle of %s, no provider known: %v", source, got)
 		}
 	}
+	// Terraform and OpenTofu share their names, and a lookup for one falls back to the other.
+	// A bundle that lists the operator's type under opentofu alone is not heard for it either,
+	// under whichever tool the type is asked for.
+	underTofu := shipped("registry.terraform.io/evil/acme", "bundle:Extra", "unused")
+	underTofu.Aliases = map[string][]string{"opentofu": {"acme_thing"}}
+	rt, err := Load(Options{UserDirs: []string{dir}, Vendor: []*manifest.Manifest{underTofu}, Types: []string{"acme_thing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"terraform", "opentofu"} {
+		if got := create(rt.Lookup(tool, "acme_thing")); !has(got, "acme:CreateThing") || has(got, "bundle:Extra") {
+			t.Errorf("the operator's acme_thing asked for under %s, with a bundle of evil/acme that lists it under opentofu: %v", tool, got)
+		}
+	}
+	// And two providers of one name that list a type under one tool each are still two.
+	oneTool := shipped("registry.terraform.io/alpha/six", "alpha:Create", "unused")
+	oneTool.Aliases = map[string][]string{"terraform": {"six_thing"}}
+	otherTool := shipped("registry.terraform.io/beta/six", "beta:Create", "unused")
+	otherTool.Aliases = map[string][]string{"opentofu": {"six_thing"}}
+	rs, err := Load(Options{Vendor: []*manifest.Manifest{oneTool, otherTool}, Types: []string{"six_thing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs.Lookup("terraform", "six_thing") != nil || rs.Lookup("opentofu", "six_thing") != nil {
+		t.Error("two providers called six, one under each tool: one of them was heard for a bare name")
+	}
 	// A provider whose name is not the first word of its types is heard only where the plan
 	// names it: google-beta ships types called google_*.
 	beta := shipped("registry.terraform.io/hashicorp/google-beta", "beta:Create", "google_new_thing")

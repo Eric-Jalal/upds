@@ -36,7 +36,7 @@ type grantFlags struct {
 func (g *grantFlags) register(fs *flag.FlagSet) {
 	g.common.register(fs)
 	fs.Var(&g.extra, "extra", "an extra permission or action to include, e.g. for the state backend (repeatable)")
-	fs.BoolVar(&g.denyRisk, "deny-risky", false, "refuse when the change needs a permission that can widen access or act as another identity")
+	fs.BoolVar(&g.denyRisk, "deny-risky", false, "refuse when the change needs a risky permission: one that can widen access, act as another identity or read secrets, or that its manifest marks as sensitive")
 }
 
 // permissions derives the plan's apply permissions for one platform, plus the extras.
