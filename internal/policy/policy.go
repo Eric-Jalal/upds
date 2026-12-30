@@ -34,14 +34,29 @@ func NewGCPRole(perms []string, title, description string) (*GCPRole, []string, 
 	}
 	var warnings []string
 	for _, p := range perms {
-		if strings.HasPrefix(p, "resourcemanager.organizations.") || strings.HasPrefix(p, "resourcemanager.folders.") ||
-			strings.HasPrefix(p, "billing.") || strings.HasPrefix(p, "orgpolicy.") {
+		if AboveGCPProject(p) {
 			warnings = append(warnings, p+" applies at organization or folder level: grant it with an organization-level custom role")
 		}
 	}
 	sorted := append([]string{}, perms...)
 	sort.Strings(sorted)
 	return &GCPRole{Title: title, Description: description, Stage: "GA", IncludedPermissions: sorted}, warnings, nil
+}
+
+// AboveGCPProject reports whether a Google Cloud permission applies only above a project: at
+// an organization, a folder or a billing account. A role bound in a project gives no access to
+// such a thing. Workforce pools belong to an organization, like its folders and policies.
+//
+// It is the one list of these. The role a person makes by hand and the grant the approval
+// service makes go by it alike.
+func AboveGCPProject(permission string) bool {
+	for _, prefix := range []string{"resourcemanager.organizations.", "resourcemanager.folders.", "billing.", "orgpolicy.",
+		"iam.googleapis.com/workforcePool", "iam.workforcePool"} {
+		if strings.HasPrefix(permission, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidRoleID reports whether an id is acceptable to Google Cloud as a custom role id.

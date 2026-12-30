@@ -4,16 +4,16 @@
  "iam_dataset_ref": "ef8d42f31316b51fc5233def99c316a10fc37def",
  "generated": "2026-12-16",
  "types": 1421,
- "types_complete": 897,
- "types_with_gaps": 273,
+ "types_complete": 903,
+ "types_with_gaps": 267,
  "types_empty": 251,
  "requests": 13636,
  "requests_matched": 12228,
  "methods": 10676,
  "methods_by_permission_source": {
-  "convention": 2393,
-  "documented": 7001,
-  "none": 1282
+  "convention": 2440,
+  "documented": 6995,
+  "none": 1241
  },
  "gap_reasons": {
   "URL not recoverable from source": 98,
@@ -21,7 +21,7 @@
   "client not analysed": 34,
   "no discovery document": 297,
   "no discovery method matches": 66,
-  "no permission known for method": 523,
+  "no permission known for method": 503,
   "not an API URL": 12
  },
  "gaps": [
@@ -2362,24 +2362,6 @@
    ]
   },
   {
-   "type": "google_iam_oauth_client",
-   "gaps": [
-    "no permission known for method: iam.projects.locations.oauthClients.create",
-    "no permission known for method: iam.projects.locations.oauthClients.get",
-    "no permission known for method: iam.projects.locations.oauthClients.patch",
-    "no permission known for method: iam.projects.locations.oauthClients.delete"
-   ]
-  },
-  {
-   "type": "google_iam_oauth_client_credential",
-   "gaps": [
-    "no permission known for method: iam.projects.locations.oauthClients.credentials.create",
-    "no permission known for method: iam.projects.locations.oauthClients.credentials.get",
-    "no permission known for method: iam.projects.locations.oauthClients.credentials.patch",
-    "no permission known for method: iam.projects.locations.oauthClients.credentials.delete"
-   ]
-  },
-  {
    "type": "google_iam_organization_access_policy",
    "gaps": [
     "no permission known for method: iam.organizations.locations.accessPolicies.create",
@@ -2445,30 +2427,7 @@
   {
    "type": "google_iam_workload_identity_pool",
    "gaps": [
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.listAttestationRules",
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.patch",
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.setAttestationRules"
-   ]
-  },
-  {
-   "type": "google_iam_workload_identity_pool_iam_binding",
-   "gaps": [
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.getIamPolicy",
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.setIamPolicy"
-   ]
-  },
-  {
-   "type": "google_iam_workload_identity_pool_iam_member",
-   "gaps": [
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.getIamPolicy",
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.setIamPolicy"
-   ]
-  },
-  {
-   "type": "google_iam_workload_identity_pool_iam_policy",
-   "gaps": [
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.getIamPolicy",
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.setIamPolicy"
+    "no permission known for method: iam.projects.locations.workloadIdentityPools.listAttestationRules"
    ]
   },
   {
@@ -2480,15 +2439,6 @@
     "no permission known for method: iam.projects.locations.workloadIdentityPools.namespaces.managedIdentities.patch",
     "no permission known for method: iam.projects.locations.workloadIdentityPools.namespaces.managedIdentities.setAttestationRules",
     "no permission known for method: iam.projects.locations.workloadIdentityPools.namespaces.managedIdentities.delete"
-   ]
-  },
-  {
-   "type": "google_iam_workload_identity_pool_namespace",
-   "gaps": [
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.namespaces.create",
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.namespaces.get",
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.namespaces.patch",
-    "no permission known for method: iam.projects.locations.workloadIdentityPools.namespaces.delete"
    ]
   },
   {

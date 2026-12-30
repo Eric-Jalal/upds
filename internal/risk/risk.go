@@ -80,6 +80,19 @@ var awsExact = map[string]string{
 	"kms:Decrypt":                   SecretAccess,
 }
 
+// GCPCommonName is a Google permission's name in the common shape, service.resource.verb.
+// Google writes the permissions of a few services with the service's address before a slash:
+// iam.googleapis.com/workloadIdentityPools.create. Rules that are written for the common shape,
+// here and in a ceiling, hold for such a permission under the name
+// iam.workloadIdentityPools.create. A name with another party's address stays as it is.
+func GCPCommonName(permission string) string {
+	service, rest, ok := strings.Cut(permission, ".googleapis.com/")
+	if !ok || service == "" || rest == "" || strings.ContainsAny(service, "./") {
+		return permission
+	}
+	return service + "." + rest
+}
+
 // Classify returns the risk category of a permission, or "" when it is ordinary.
 func Classify(platform, permission string) string {
 	if strings.ContainsAny(permission, "*?") {
@@ -87,10 +100,13 @@ func Classify(platform, permission string) string {
 	}
 	switch platform {
 	case "gcp":
-		if c, ok := gcpExact[permission]; ok {
+		// Google writes the permissions of a few services with the service's address before a
+		// slash. Such a name is judged as the one it stands for.
+		name := GCPCommonName(permission)
+		if c, ok := gcpExact[name]; ok {
 			return c
 		}
-		if strings.HasSuffix(permission, ".setIamPolicy") {
+		if strings.HasSuffix(name, ".setIamPolicy") {
 			return PermissionManagement
 		}
 	case "aws":

@@ -50,6 +50,14 @@
   </section>
   {{end}}
 
+  {{if .R.Unlisted}}
+  <section class="warn">
+    <h2>{{len .R.Unlisted}} {{plural (len .R.Unlisted) "permission is" "permissions are"}} not in Google's list of permissions</h2>
+    <p>Google's list was read on {{.Listed}}. A name that is not in it may be a newer permission, or no permission at all. If it is none, Google refuses the whole grant after the approval, and nothing is granted.</p>
+    <ul>{{range .R.Unlisted}}<li><code>{{.}}</code></li>{{end}}</ul>
+  </section>
+  {{end}}
+
   {{if .Risky}}
   <section class="risky">
     <h2>{{len .Risky}} {{plural (len .Risky) "permission" "permissions"}} can widen access, act as another identity or read secrets</h2>
@@ -91,6 +99,14 @@
       <summary><h2>{{len .R.Gaps}} {{plural (len .R.Gaps) "declaration is" "declarations are"}} incomplete</h2></summary>
       <ul>{{range .R.Gaps}}<li><code>{{.Address}}</code>: {{range $i, $g := .Gaps}}{{if $i}}; {{end}}{{$g}}{{end}}</li>{{end}}</ul>
     </details>
+  </section>
+  {{end}}
+
+  {{if .R.AboveProject}}
+  <section class="warn">
+    <h2>{{len .R.AboveProject}} {{plural (len .R.AboveProject) "permission applies" "permissions apply"}} above the project</h2>
+    <p>What belongs to an organization, a folder or a billing account cannot be given by a grant in a project. These are left out of the grant, and the run is told. The change gets them from somewhere else, or fails.</p>
+    <ul>{{range .R.AboveProject}}<li><code>{{.}}</code></li>{{end}}</ul>
   </section>
   {{end}}
 

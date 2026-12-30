@@ -22,6 +22,7 @@ const (
 // permIndex maps Google API methods to IAM permissions.
 type permIndex struct {
 	byMethod map[string][]string // method id -> documented permissions
+	nothing  map[string]bool     // method id -> the reference says it needs no permission
 	valid    map[string]bool     // every permission the platform knows
 	prefix   map[string]string   // method id prefix (sql) -> permission prefix (cloudsql)
 	ref      string              // dataset commit
@@ -48,7 +49,7 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		}
 		raw[name] = b
 	}
-	idx := &permIndex{byMethod: map[string][]string{}, valid: map[string]bool{}, prefix: map[string]string{}, ref: ref}
+	idx := &permIndex{byMethod: map[string][]string{}, nothing: map[string]bool{}, valid: map[string]bool{}, prefix: map[string]string{}, ref: ref}
 
 	var m struct {
 		API map[string]struct {
@@ -67,11 +68,19 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		for id, method := range api.Methods {
 			idPrefix, _, _ := strings.Cut(id, ".")
 			for _, p := range method.Permissions {
-				if p.Name == "" {
+				if needsNothing(p.Name) {
+					// Not a name, and not nothing either: the reference says the method
+					// needs no permission, which is knowledge and not a gap.
+					idx.nothing[id] = true
 					continue
 				}
-				idx.byMethod[id] = append(idx.byMethod[id], p.Name)
-				permPrefix, _, _ := strings.Cut(p.Name, ".")
+				name, ok := documentedName(p.Name)
+				if !ok {
+					continue
+				}
+				name = forMethod(id, name)
+				idx.byMethod[id] = append(idx.byMethod[id], name)
+				permPrefix, _, _ := strings.Cut(name, ".")
 				if prefixVotes[idPrefix] == nil {
 					prefixVotes[idPrefix] = map[string]int{}
 				}
@@ -92,9 +101,68 @@ func loadPermIndex(cacheDir, ref string) (*permIndex, error) {
 		return nil, fmt.Errorf("gcp/permissions.json: %w", err)
 	}
 	for p := range perms {
-		idx.valid[p] = true
+		// The dataset writes a dash where Google has a slash, here as in the other file. In
+		// the dataset's spelling the naming rule would never find a name with an address.
+		if name, ok := documentedName(p); ok {
+			idx.valid[name] = true
+		}
 	}
 	return idx, nil
+}
+
+// forMethod corrects a documented permission that belongs to another kind of pool than the
+// method. The dataset has the patch methods of workload identity pool providers and of workforce
+// pool providers the wrong way round: each is given the other's permissions. A method on a
+// workforce pool needs a workforce pool permission, and one on a workload identity pool a
+// workload identity pool permission.
+func forMethod(methodID, name string) string {
+	switch {
+	case strings.Contains(methodID, ".workforcePools.") && strings.Contains(name, "workloadIdentityPool"):
+		return strings.Replace(name, "workloadIdentityPool", "workforcePool", 1)
+	case strings.Contains(methodID, ".workloadIdentityPools.") && strings.Contains(name, "workforcePool"):
+		return strings.Replace(name, "workforcePool", "workloadIdentityPool", 1)
+	}
+	return name
+}
+
+// known reports whether a method with no permissions is known to need none, by the reference
+// or by what kind of method it is. Such a method is no gap in what the catalog knows.
+func (idx *permIndex) known(methodID string) bool {
+	return idx.nothing[methodID] || needsNoPermission(methodID)
+}
+
+// needsNothing reports whether the dataset's entry says that a method needs no permission.
+func needsNothing(name string) bool {
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(name), "."), "No permissions required")
+}
+
+// documentedName turns a permission's name as the dataset writes it into the name Google gives
+// it, or says that it is no permission.
+//
+// The dataset has a few entries that are notes, not names: "CALLBACK", "No permissions
+// required.", "<service>.<resource>.getIamPolicy". It writes the permissions Google names with a
+// service's address with a dash where Google has a slash
+// (iam.googleapis.com-workloadIdentityPools.create for
+// iam.googleapis.com/workloadIdentityPools.create). And it puts a service's address before some
+// names that have none (looker.googleapis.com/looker.instances.get for looker.instances.get).
+// Each of these was held against Google's own table of permissions on 2026-12-29.
+func documentedName(name string) (string, bool) {
+	if name == "" || strings.ContainsAny(name, " <>") || !strings.Contains(name, ".") {
+		return "", false
+	}
+	if name == "iam.permissions.none" {
+		// A placeholder that stands where no permission is written down for a method. It is
+		// not in Google's table of permissions, so a role that names it may be refused whole.
+		// The naming rule is asked instead, and the method is a gap if that finds nothing.
+		return "", false
+	}
+	if service, rest, ok := strings.Cut(name, ".googleapis.com-"); ok && service != "" && rest != "" {
+		return service + ".googleapis.com/" + rest, true
+	}
+	if service, rest, ok := strings.Cut(name, ".googleapis.com/"); ok && strings.HasPrefix(rest, service+".") {
+		return rest, true
+	}
+	return name, true
 }
 
 // permPrefixAliases are APIs whose permissions use another service name than their method ids.
@@ -133,6 +201,12 @@ func (idx *permIndex) permissions(methodID string) ([]string, string) {
 	if ps := idx.byMethod[methodID]; len(ps) > 0 {
 		return ps, permDocumented
 	}
+	if idx.nothing[methodID] {
+		// Documented as needing none. No name is made up for it by the naming rule. It is
+		// written as an operation with no permissions, which the format takes only with the
+		// source "none", and it is no gap (see known).
+		return nil, permNone
+	}
 	parts := strings.Split(methodID, ".")
 	if len(parts) < 3 {
 		return nil, permNone
@@ -159,6 +233,19 @@ func (idx *permIndex) permissions(methodID string) ([]string, string) {
 		for _, collection := range collections {
 			for _, v := range verbs {
 				candidate := prefix + "." + collection + "." + v
+				if idx.valid[candidate] {
+					return []string{candidate}, permConvention
+				}
+			}
+		}
+	}
+	// Google writes the permissions of a few services with the service's address before a
+	// slash (iam.googleapis.com/workloadIdentityPools.update). Where the plain name is no
+	// permission, the name with the address is tried, by the same rule.
+	for _, prefix := range prefixes {
+		for _, collection := range collections {
+			for _, v := range verbs {
+				candidate := prefix + ".googleapis.com/" + collection + "." + v
 				if idx.valid[candidate] {
 					return []string{candidate}, permConvention
 				}

@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -28,6 +29,8 @@ func main() {
 		err = runAWS(os.Args[2:])
 	case "awscc":
 		err = runAWSCC(os.Args[2:])
+	case "gcp-custom-roles":
+		err = runGCPCustomRoles(os.Args[2:])
 	case "gcp-dump":
 		if len(os.Args) < 3 {
 			usage()
@@ -47,8 +50,92 @@ func usage() {
   upds-gen gcp -provider <terraform-provider-google checkout> -version <tag> -iam-dataset <commit> [-out catalog]
   upds-gen aws -autopilot <awslabs/iam-policy-autopilot commit> [-out catalog]
   upds-gen awscc -provider <terraform-provider-awscc checkout> -version <tag> [-out catalog]
+  upds-gen gcp-custom-roles [-from page.html] [-read 2026-12-29] [-out internal/grant/gcp-custom-role-support.txt]
   upds-gen gcp-dump <checkout> [terraform type...]`)
 	os.Exit(2)
+}
+
+// readDay is the day a page of Google's was read, by the clock of UTC. The day goes into every
+// refusal and onto the approval page, so it has to be the true one. A page fetched now was read
+// today, and no other day is taken for it. A page from a file was read some other day, which
+// only whoever saved it knows: it has to be given. It may be one day ahead of UTC, which it is
+// for a person east of Greenwich in the first hours of their day, and no further.
+func readDay(from, read string, now time.Time) (string, error) {
+	now = now.UTC()
+	today := now.Format("2006-01-02")
+	switch {
+	case from == "" && read != "" && read != today:
+		return "", fmt.Errorf("gcp-custom-roles: a page fetched now is stamped with today's date in UTC, %s: leave -read out, it goes with -from", today)
+	case from == "":
+		return today, nil
+	case read == "":
+		return "", errors.New("gcp-custom-roles: with -from, give -read: the day that page was read")
+	}
+	day, err := time.Parse("2006-01-02", read)
+	if err != nil {
+		return "", fmt.Errorf("gcp-custom-roles: -read %q is no day such as 2026-12-29", read)
+	}
+	if day.After(now.AddDate(0, 0, 1)) {
+		return "", fmt.Errorf("gcp-custom-roles: -read %s is a day that has not come yet (today in UTC is %s)", read, today)
+	}
+	return read, nil
+}
+
+// runGCPCustomRoles writes Google's table of which permissions a custom role can hold, as the
+// file the grant code carries.
+func runGCPCustomRoles(args []string) error {
+	fs := flag.NewFlagSet("gcp-custom-roles", flag.ExitOnError)
+	from := fs.String("from", "", "read the page from this file, not from Google")
+	read := fs.String("read", "", "with -from: the day the page was read, such as 2026-12-29 (a page fetched now is stamped with today's date in UTC)")
+	out := fs.String("out", "internal/grant/gcp-custom-role-support.txt", "the file to write")
+	_ = fs.Parse(args)
+	day, err := readDay(*from, *read, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	*read = day
+	var table map[string]string
+	if *from != "" {
+		var page []byte
+		if page, err = os.ReadFile(*from); err == nil {
+			table, err = gcp.ParseCustomRoleSupport(string(page))
+		}
+	} else {
+		table, err = gcp.FetchCustomRoleSupport()
+	}
+	if err != nil {
+		return err
+	}
+	if err := writeWhole(*out, func(f *os.File) error { return gcp.WriteCustomRoleSupport(f, table, *read) }); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "upds-gen: %d permissions written to %s\n", len(table), *out)
+	return nil
+}
+
+// writeWhole writes a file beside the one it is to become and moves it into place when it is
+// whole. The table is built into the grant code: a write that stops halfway must not leave a
+// short table where the last whole one was.
+func writeWhole(path string, write func(*os.File) error) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := write(tmp); err != nil {
+		tmp.Close()
+		return err
+	}
+	// A temporary file is readable by its owner alone. The table is a file of the source tree,
+	// built into the grant code by whoever builds it.
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func runGCP(args []string) error {

@@ -366,6 +366,12 @@ func statusDoc(svc *Service, r *Request) map[string]any {
 	if len(r.ReportedDropped) > 0 {
 		doc["reported_dropped"] = r.ReportedDropped
 	}
+	if len(r.Unlisted) > 0 {
+		doc["unlisted"] = r.Unlisted
+	}
+	if len(r.AboveProject) > 0 {
+		doc["above_project"] = r.AboveProject
+	}
 	if r.PR > 0 {
 		doc["pr"] = r.PR
 	}
@@ -764,6 +770,8 @@ type pageView struct {
 	Outcome string
 	// PRURL links to the pull request of the comment flow.
 	PRURL string
+	// Listed is the day Google's table of permissions was read, for the request's unlisted names.
+	Listed string
 	// Reported is what the runner said about the run, in a fixed order.
 	Reported []reportedDetail
 }
@@ -846,7 +854,7 @@ func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, id string, s
 			req.event(s.Svc.now(), why)
 		}
 	}
-	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req)}
+	v := pageView{R: req, RunURL: req.RunURL(), Pending: req.Status == StatusPending, Error: msg, PRURL: req.prURL(), Reported: reportedView(req), Listed: req.UnlistedRead}
 	if perr == nil && v.Pending {
 		if names, err := s.Svc.deciders(r.Context(), p, req); err == nil {
 			v.Approvers = names

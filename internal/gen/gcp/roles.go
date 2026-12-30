@@ -23,17 +23,33 @@ const rolesIndexURL = "https://cloud.google.com/iam/docs/roles-permissions"
 
 var (
 	servicePageLink = regexp.MustCompile(`href="/iam/docs/roles-permissions/([a-z0-9]+)"`)
-	permissionName  = regexp.MustCompile(`class="permission-name add-link" id="([a-zA-Z0-9_.]+)"`)
-	roleTitle       = regexp.MustCompile(`class="role-title add-link" id="([a-zA-Z0-9_.]+)"`)
-	codeEntry       = regexp.MustCompile(`<code translate="no" dir="ltr">([^<]*(?:<wbr>[^<]*)*)</code>`)
+	// The id is the name made safe for an address: a slash in it is written as an underscore.
+	// Where a name has one, the page gives the name itself in data-text.
+	permissionName = regexp.MustCompile(`class="permission-name add-link" id="([a-zA-Z0-9_.]+)"(?: data-text="([^"]+)")?`)
+	roleTitle      = regexp.MustCompile(`class="role-title add-link" id="([a-zA-Z0-9_.]+)"`)
+	codeEntry      = regexp.MustCompile(`<code translate="no" dir="ltr">([^<]*(?:<wbr>[^<]*)*)</code>`)
 )
 
-// loadGoogleRoles reads the compiled list from the cache, or scrapes the index pages once.
+// compiledFromIDs reports whether a compiled list was made by the earlier reader, which took the
+// id of a heading for the permission's name. Where a name has a slash, the id has an underscore
+// in its place (iam.googleapis.com_workloadIdentityPools.create), which is no name. Such a list
+// is not used: the pages are read again.
+func compiledFromIDs(gr *googleRoles) bool {
+	for _, p := range gr.Permissions {
+		if strings.Contains(p, ".com_") {
+			return true
+		}
+	}
+	return false
+}
+
+// loadGoogleRoles reads the compiled list from the cache, or scrapes the index pages once. A
+// list that the earlier reader compiled is scraped anew.
 func loadGoogleRoles(cacheDir, date string) (*googleRoles, error) {
 	compiled := filepath.Join(cacheDir, "google-roles", date+".json")
 	if b, err := os.ReadFile(compiled); err == nil {
 		var gr googleRoles
-		if err := json.Unmarshal(b, &gr); err == nil {
+		if err := json.Unmarshal(b, &gr); err == nil && !compiledFromIDs(&gr) {
 			return &gr, nil
 		}
 	}
@@ -92,6 +108,15 @@ func loadGoogleRoles(cacheDir, date string) (*googleRoles, error) {
 // parseRolesPage collects a service page's permissions and its roles' permission lists.
 func parseRolesPage(page string, perms map[string]bool, roles map[string][]string) {
 	for _, m := range permissionName.FindAllStringSubmatch(page, -1) {
+		if m[2] != "" && listedPermission.MatchString(m[2]) {
+			perms[m[2]] = true // the name as Google writes it, with its slash
+			continue
+		}
+		if strings.Contains(m[1], ".com_") {
+			// An id that stands for a name with a slash, and the name was not beside it. The
+			// id is no permission's name, so it is left out and not taken for one.
+			continue
+		}
 		perms[m[1]] = true
 	}
 	titles := roleTitle.FindAllStringSubmatchIndex(page, -1)
@@ -112,7 +137,8 @@ func parseRolesPage(page string, perms map[string]bool, roles map[string][]strin
 		var rp []string
 		for _, c := range codeEntry.FindAllStringSubmatch(section, -1) {
 			p := strings.ReplaceAll(c[1], "<wbr>", "")
-			if strings.Count(p, ".") >= 2 && !strings.ContainsAny(p, " */") {
+			// A slash belongs to the names Google writes with a service's address.
+			if strings.Count(p, ".") >= 2 && !strings.ContainsAny(p, " *") && listedPermission.MatchString(p) {
 				rp = append(rp, p)
 				perms[p] = true
 			}

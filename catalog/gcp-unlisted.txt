@@ -1,0 +1,38 @@
+# Permissions the Google catalog names that Google's own table of permissions does not have
+# (internal/grant/gcp-custom-role-support.txt, read 2026-12-29). Each is most likely a name the
+# generator made by its naming rule where Google's name is another. A test holds the catalog to
+# this list: a name that is fixed is taken off here, and no new one may appear.
+accesscontextmanager.accessPolicies.create
+accesscontextmanager.accessPolicies.delete
+accesscontextmanager.accessPolicies.get
+accesscontextmanager.accessPolicies.getIamPolicy
+accesscontextmanager.accessPolicies.setIamPolicy
+accesscontextmanager.accessPolicies.update
+analyticshub.subscriptions.getIamPolicy
+analyticshub.subscriptions.setIamPolicy
+apigee.dnszones.create
+apigee.dnszones.get
+backupdr.backupPlanAssociations.get
+compute.firewallPolicies.addAssociation
+compute.firewallPolicies.removeAssociation
+compute.forwardingRules.pscSetTarget
+compute.globalForwardingRules.pscSetTarget
+compute.routers.deleteNamedSet
+compute.routers.getNamedSet
+compute.routers.updateNamedSet
+documentai.schemaversions.delete
+documentai.schemaversions.get
+eventarc.googleChannelConfig.get
+networkconnectivity.groups.update
+networkconnectivity.hubGroups.get
+orgpolicy.policies.get
+osconfig.instanceTasks.check
+run.domainmappings.create
+run.domainmappings.delete
+run.domainmappings.get
+secretmanager.secrets.disable
+secretmanager.secrets.enable
+securitycenter.eventthreatdetectioncustommodules.create
+securitycenter.eventthreatdetectioncustommodules.delete
+securitycenter.eventthreatdetectioncustommodules.get
+securitycenter.eventthreatdetectioncustommodules.update
