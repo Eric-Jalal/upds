@@ -620,6 +620,11 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision, approve boo
 		// stands counts from it, and a denial ends what was decided before it.
 		d.At = s.now()
 	}
+	// Which enrolment decides is noted now, by the service, whatever the caller put there.
+	d.Enrolment = ""
+	if who != nil {
+		d.Enrolment = who.Enrolment
+	}
 	t := (*Target)(nil)
 	grantNow, tookBack := false, false
 	r, err := update(ctx, s.Store, "requests/"+id+".json", func(r *Request) error {

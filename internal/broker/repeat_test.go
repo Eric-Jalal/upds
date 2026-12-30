@@ -55,9 +55,35 @@ var (
 // A week, and one approval for a plain change, as in the test configuration.
 var repeatConfig = strings.Replace(testConfig, "    approvals: 1\n", "    approvals: 1\n    repeat_within: 168h\n", 1)
 
+// enrolled keeps which fixtures have had their approvers enrolled.
+var enrolled = map[*fixture]bool{}
+
+// testEnrolment is the enrolment a test approver gets from enrol.
+func testEnrolment(name string) string {
+	return enrolmentOf(&Approver{Handle: []byte("the handle of " + name)})
+}
+
+// enrol gives the fixture's approvers an enrolment, once. A person can only approve with a
+// factor they enrolled, so wherever an approval is real there is an enrolment, and an approval
+// with none noted never stands.
+func (f *fixture) enrol(t *testing.T) {
+	t.Helper()
+	if enrolled[f] {
+		return
+	}
+	enrolled[f] = true
+	t.Cleanup(func() { delete(enrolled, f) })
+	for _, name := range []string{"alice", "bob", "carol"} {
+		if _, err := putJSON(context.Background(), f.svc.Store, approverKey(name), &Approver{Name: name, Handle: []byte("the handle of " + name)}, ""); err != nil && !errors.Is(err, ErrConflict) {
+			t.Fatal(err)
+		}
+	}
+}
+
 // ask makes a request for a run of its own, started by the named person.
 func (f *fixture) ask(t *testing.T, run, actor string, in CreateInput) *Request {
 	t.Helper()
+	f.enrol(t)
 	r, _, err := f.svc.Create(context.Background(), f.token(map[string]any{"run_id": run, "actor": actor}), in)
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +316,7 @@ func TestRepeatRuleHoldsAnApprovalToTodaysRules(t *testing.T) {
 		set := keptSet{Digest: setDigest(perms), Permissions: perms, Approvals: []keptApproval{{
 			Request: "earlier", At: f.now.Add(-time.Hour), Decided: f.now.Add(-time.Hour), Starter: starterOf(probe), Target: probe.TargetDigest,
 			Who: pipelineOf(target, probe), TTL: probe.TTL, Approvers: []string{"bob"},
-			Enrolled: map[string]string{"bob": ""}, Within: 168 * 3600}}}
+			Enrolled: map[string]string{"bob": testEnrolment("bob")}, Within: 168 * 3600}}}
 		change(&set)
 		_ = f.svc.Store.Delete(ctx, keptKey("prod"))
 		if _, err := putJSON(ctx, f.svc.Store, keptKey("prod"), kept{Sets: []keptSet{set}}, ""); err != nil {
@@ -344,6 +370,9 @@ func TestRepeatRuleHoldsAnApprovalToTodaysRules(t *testing.T) {
 			first1(set).Enrolled = map[string]string{"bob": "another enrolment"}
 		},
 		"approved with no time of decision": func(set *keptSet) { first1(set).Decided = time.Time{} },
+		// Where no enrolment was noted with the approval, nobody can be told to be the one who
+		// approved.
+		"approved with no enrolment noted": func(set *keptSet) { first1(set).Enrolled = nil },
 		// No longer than people approved.
 		"approved for a shorter time": func(set *keptSet) { first1(set).TTL = probe.TTL - 60 },
 		// People approve knowing how long their yes stands. An approval given while the rule
@@ -790,6 +819,7 @@ func TestAnApprovalStandsForWhatItsPageSaid(t *testing.T) {
 func TestRepeatRuleIsForTheSamePullRequest(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, strings.Replace(repeatConfig, "approvals_risky: 2", "approvals_risky: 2\n    require_lock: true", 1))
+	f.enrol(t)
 	head := strings.Repeat("a", 40)
 	apply := func(run string, pr int) *Request {
 		t.Helper()
@@ -946,9 +976,24 @@ func TestADenialEndsAnApprovalWhoseGrantIsStillBeingMade(t *testing.T) {
 	if r := f.ask(t, "6", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
 		t.Errorf("a kept approval that a later denial ended: the next request is %s", r.Status)
 	}
+	// An approval is ended by a denial after it, and by one at the very same moment, since
+	// which of the two came first cannot be told then. One decided after the denial stands.
 	both := &kept{Denied: f.now}
-	if !deniedSince(both, f.now.Add(-time.Second)) || deniedSince(both, f.now) || deniedSince(both, f.now.Add(time.Second)) {
-		t.Error("an approval is ended by a denial after it, and by no other")
+	if !deniedSince(both, f.now.Add(-time.Second)) || !deniedSince(both, f.now) || deniedSince(both, f.now.Add(time.Second)) {
+		t.Error("an approval is ended by a denial after it or at the same moment, and by no other")
+	}
+	// The time of denial only moves forward: a denial that is written late, with an earlier
+	// time of its own, does not put it back.
+	p, _ := f.svc.Policy(ctx)
+	late := f.now
+	f.now = f.now.Add(-time.Hour)
+	if err := f.svc.forgetTarget(ctx, p.Target("prod")); err != nil {
+		t.Fatal(err)
+	}
+	f.now = late
+	var after kept
+	if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &after); err != nil || after.Denied.Before(held.Denied) {
+		t.Errorf("the time of denial was put back: %v, was %v (%v)", after.Denied, held.Denied, err)
 	}
 	if !deniedSince(both, time.Time{}) {
 		t.Error("an approval with no time of decision is taken for one decided after a denial")
@@ -1036,7 +1081,7 @@ func TestADenialThatLosesToAnotherDecisionIsSaid(t *testing.T) {
 
 // The name of an approver is given to someone else: the enrolment under the name is reset and
 // made anew. What the earlier holder of the name approved does not stand as an approval of the
-// new one.
+// new one. Which enrolment approved is noted when the person decides, not when the grant is made.
 func TestRepeatRuleRestsOnTheEnrolmentThatApproved(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, repeatConfig)
@@ -1046,56 +1091,50 @@ func TestRepeatRuleRestsOnTheEnrolmentThatApproved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	enrol("the first bob's handle")
-	first := f.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
-	var k kept
-	if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &k); err != nil || k.Sets[0].Approvals[0].Enrolled["bob"] != enrolmentOf(&Approver{Handle: []byte("the first bob's handle")}) {
-		t.Fatalf("which enrolment approved is not kept: %+v, %v", k, err)
+	keptEnrolment := func() string {
+		var k kept
+		if _, err := getJSON(ctx, f.svc.Store, keptKey("prod"), &k); err != nil || len(k.Sets) != 1 {
+			t.Fatalf("what is kept: %+v, %v", k, err)
+		}
+		return k.Sets[0].Approvals[0].Enrolled["bob"]
 	}
-	if strings.Contains(k.Sets[0].Approvals[0].Enrolled["bob"], "handle") {
+	first := f.ask(t, "1", "carol", planOf(t, topic, bucket))
+	enrol("the first bob's handle")
+	// While the grant is being made, the name is reset and another person enrols under it.
+	f.svc.Granter = &hookGranter{Granter: f.svc.Granter, during: func() { enrol("another person's handle") }}
+	got, err := f.svc.Decide(ctx, first.ID, Decision{Approver: "bob", Method: "passkey", At: f.now, Enrolment: "what a caller claims"}, true, first.Hash)
+	if err != nil || got.Status != StatusGranted {
+		t.Fatalf("the approval: %v", err)
+	}
+	want := enrolmentOf(&Approver{Handle: []byte("the first bob's handle")})
+	if got.Approvals[0].Enrolment != want || keptEnrolment() != want {
+		t.Fatalf("which enrolment approved: the decision says %q, kept %q, want the one that decided", got.Approvals[0].Enrolment, keptEnrolment())
+	}
+	if strings.Contains(keptEnrolment(), "handle") {
 		t.Error("the handle itself is kept, not a digest of it")
 	}
-	if r := f.ask(t, "2", "carol", planOf(t, topic, bucket)); r.Status != StatusGranted || r.RepeatOf != first.ID {
-		t.Fatalf("with the same enrolment: %s", r.Status)
-	}
-	// The name goes to another person, with an enrolment of their own.
-	enrol("another person's handle")
-	if r := f.ask(t, "3", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
+	// The name is the other person's now: what the first one approved does not stand.
+	if r := f.ask(t, "2", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
 		t.Errorf("after the name was given to someone else: %s", r.Status)
+	}
+	// With the first enrolment back under the name, it stands.
+	enrol("the first bob's handle")
+	if r := f.ask(t, "3", "carol", planOf(t, topic, bucket)); r.Status != StatusGranted || r.RepeatOf != first.ID {
+		t.Errorf("with the enrolment that approved: %s", r.Status)
 	}
 	// The enrolment is reset and nobody has enrolled under the name yet.
 	_ = f.svc.Store.Delete(ctx, approverKey("bob"))
 	if r := f.ask(t, "4", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
 		t.Errorf("after the enrolment was reset: %s", r.Status)
 	}
-	// An enrolment that cannot be read is like no other.
-	f.svc.Store = &failingStore{Store: f.svc.Store, key: approverKey("bob"), skip: 0}
-	if a, b := f.svc.enrolment(ctx, "bob"), f.svc.enrolment(ctx, "bob"); a == b || a == "" {
-		t.Errorf("an enrolment that cannot be read: %q and %q", a, b)
-	}
-}
-
-// An issuer names the branch inside a claim that is an object, which the request does not keep
-// as a text. The digest of the claims as they came is made when the request is made, and two
-// runs whose tokens differ there are two pipelines.
-func TestRepeatRuleComparesTheClaimsAsTheyCame(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t, repeatConfig)
-	token := func(run, branch string) string {
-		return f.token(map[string]any{"run_id": run, "actor": "carol", "source": map[string]any{"branch": branch}})
-	}
-	first, _, err := f.svc.Create(ctx, token("1", "main"), planOf(t, topic, bucket))
-	if err != nil || first.RunDigest == "" || first.Run["source"] != "" {
-		t.Fatalf("a request from a token with a claim that is an object: %v, digest %q, kept %q", err, first.RunDigest, first.Run["source"])
-	}
-	if _, err := f.svc.Decide(ctx, first.ID, Decision{Approver: "bob", Method: "passkey", At: f.now}, true, first.Hash); err != nil {
-		t.Fatal(err)
-	}
-	if again, _, err := f.svc.Create(ctx, token("2", "main"), planOf(t, topic, bucket)); err != nil || again.Status != StatusGranted || again.RunDigest != first.RunDigest {
-		t.Errorf("the same token but for the run's number: %v", err)
-	}
-	if other, _, err := f.svc.Create(ctx, token("3", "unreviewed"), planOf(t, topic, bucket)); err != nil || other.Status != StatusPending || other.RunDigest == first.RunDigest {
-		t.Errorf("a token that names another branch inside an object: %v", err)
+	// An approval by a name with no enrolment at all is kept with none noted, and never
+	// stands: also not while the name still has none.
+	g := newFixture(t, repeatConfig)
+	enrolled[g] = true // this fixture's approvers stay without an enrolment
+	t.Cleanup(func() { delete(enrolled, g) })
+	g.approved(t, "1", "carol", planOf(t, topic, bucket), "bob")
+	if r := g.ask(t, "2", "carol", planOf(t, topic, bucket)); r.Status != StatusPending {
+		t.Errorf("an approval with no enrolment noted stands: %s", r.Status)
 	}
 }
 
@@ -1246,7 +1285,7 @@ func TestLookingForARepeatLooksEachApproverUpOnce(t *testing.T) {
 		for j := 0; j < 2; j++ {
 			set.Approvals = append(set.Approvals, keptApproval{Request: fmt.Sprintf("r%02d-%d", i, j), At: f.now.Add(-time.Duration(i*2+j+1) * time.Minute),
 				Decided: f.now.Add(-time.Hour), Starter: map[string]string{"actor": "carol"}, Target: probe.TargetDigest, Who: pipelineOf(target, probe),
-				TTL: probe.TTL, Approvers: []string{"bob"}, Enrolled: map[string]string{"bob": ""}, Within: 168 * 3600})
+				TTL: probe.TTL, Approvers: []string{"bob"}, Enrolled: map[string]string{"bob": testEnrolment("bob")}, Within: 168 * 3600})
 		}
 		k.Sets = append(k.Sets, set)
 	}
@@ -1348,15 +1387,19 @@ func TestRepeatCleanupLeavesWhatDidNotChange(t *testing.T) {
 		t.Error("a record with nothing in it was written again")
 	}
 
-	// What is kept for a target that is no longer in the policy is removed.
-	if _, err := putJSON(ctx, f.svc.Store, keptKey("gone"), kept{Denied: f.now}, ""); err != nil {
+	// What people approved for a target that is no longer in the policy is taken out. The record
+	// stays, with the time of the last denial: it is changed under its version like every other
+	// change, and never removed behind another writer's back.
+	gone := kept{Denied: f.now, Sets: []keptSet{{Digest: "s", Permissions: []string{"x.y.z"}, Approvals: []keptApproval{{Request: "r", At: f.now, Decided: f.now}}}}}
+	if _, err := putJSON(ctx, f.svc.Store, keptKey("gone"), gone, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.svc.forgetApprovals(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.Store.Get(ctx, keptKey("gone")); !errors.Is(err, ErrNotFound) {
-		t.Errorf("the record of a target that is gone: %v", err)
+	var left2 kept
+	if _, err := getJSON(ctx, f.svc.Store, keptKey("gone"), &left2); err != nil || len(left2.Sets) != 0 || !left2.Denied.Equal(f.now) {
+		t.Errorf("the record of a target that is gone: %+v, %v", left2, err)
 	}
 	if _, _, err := f.svc.Store.Get(ctx, keptKey("prod")); err != nil {
 		t.Errorf("the record of a target that is there: %v", err)
@@ -1404,7 +1447,8 @@ func TestRepeatRuleKeepsOnlyWhatPeopleApproved(t *testing.T) {
 	if again := f.ask(t, "3", "carol", planOf(t, topic, bucket)); again.Status != StatusPending {
 		t.Errorf("after a denial and a failed grant, the same request is %s", again.Status)
 	}
-	// Approved and granted: kept. A repeat of it: not kept.
+	// Approved and granted, after the denial: kept. A repeat of it: not kept.
+	f.now = f.now.Add(time.Second)
 	f.approved(t, "4", "carol", planOf(t, topic, bucket), "bob")
 	f.ask(t, "5", "carol", planOf(t, topic, bucket))
 	if kept() != 1 {

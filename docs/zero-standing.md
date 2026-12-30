@@ -115,13 +115,13 @@ days. With it, an apply is granted without a person when all of this holds:
   did not like. Which other runs that says something about, the service cannot tell, so
   everything that stood for the target ends: every pipeline of it is asked for once more,
   whichever branch, pull request or way of starting the denied run had. The denial is recorded
-  only once that has taken hold. An approval that was decided before a denial does not come to
-  stand afterwards either, when its grant was still being made. A denial that loses to an
+  only once that has taken hold. An approval that was decided before a denial, or at the very
+  same moment, does not come to stand afterwards either, when its grant was still being made. A denial that loses to an
   approval given at the very same moment is not recorded on the request, and ends what stood
   all the same: the log says so;
 * as many of those people as the target asks for today are still approvers of the target, each
   under the same enrolment as then: a name that was reset or given to someone else since is not
-  the person who approved. On a
+  the person who approved. Which enrolment decided is noted at the moment of the decision. On a
   target with `distinct_approver`, whoever started this run does not count among them, and
   neither does whoever started the run they approved then, also if the target did not ask for
   that yet. A run whose starter cannot be told is never a repeat, and no repeat rests on one;
@@ -158,8 +158,9 @@ people approved, at most 200 of them, of each the latest two approvals per pipel
 64, and the time of the last denial. A pipeline is kept as a digest, an approver as a name with
 a digest of their enrolment, and of who started a run the login and the id that such a check
 compares, no address and no groups. Nothing older than thirty
-days stays, and nothing of a target that has left the policy. A document that cannot be read
-is replaced by an empty one: nothing of it stands. Looking for a repeat reads that document
+days stays, and of a target that has left the policy nothing that people approved: its
+document stays, small and empty. A document that cannot be read is replaced by an empty one:
+nothing of it stands. Looking for a repeat reads that document
 once and each approver it names once, however many applies a target has had.
 
 ### A ceiling per target

@@ -249,14 +249,19 @@ func (s *Service) forgetTarget(ctx context.Context, t *Target) error {
 	now := s.now()
 	return s.changeKept(ctx, t.Name, func(k *kept) {
 		k.Sets = nil
-		k.Denied = now
+		// The time only moves forward. Two denials at nearly the same moment may be written in
+		// the other order, and the later one's time must not be put back by the earlier one.
+		if now.After(k.Denied) {
+			k.Denied = now
+		}
 	})
 }
 
 // deniedSince reports whether a person denied a request of the target after an approval was
-// decided. An approval with no time of decision counts as decided before everything.
+// decided. The same moment counts as after: which of the two came first cannot be told then.
+// An approval with no time of decision counts as decided before everything.
 func deniedSince(k *kept, decided time.Time) bool {
-	return decided.Before(k.Denied)
+	return !k.Denied.IsZero() && !decided.After(k.Denied)
 }
 
 // starterOf is who started a run: the claims that are compared when the service asks whether an
@@ -275,18 +280,9 @@ func starterOf(r *Request) map[string]string {
 	return starter
 }
 
-// enrolment says which enrolment an approver's name stands for now: a digest of the random
-// handle the enrolment got when it was made. It is "" for a name with no enrolment. When the
-// record cannot be read, it is a value that equals nothing, so that an approval is never laid
-// at the door of an enrolment that could not be told.
-func (s *Service) enrolment(ctx context.Context, name string) string {
-	a, err := loadApprover(ctx, s.Store, name)
-	if err != nil {
-		return "unread " + newToken(8)
-	}
-	return enrolmentOf(a)
-}
-
+// enrolmentOf says which enrolment an approver's record is: a digest of the random handle the
+// enrolment got when it was made. It is "" where there is none. The service notes it with each
+// decision, at the moment the person decides (see Decide).
 func enrolmentOf(a *Approver) string {
 	if a == nil || len(a.Handle) == 0 {
 		return ""
@@ -342,8 +338,13 @@ func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 	sort.Strings(perms)
 	a := keptApproval{Request: r.ID, At: s.now(), Decided: decidedAt(r), Starter: starterOf(r), Target: r.TargetDigest, Who: pipelineOf(t, r),
 		TTL: r.TTL, Approvers: names, Enrolled: map[string]string{}, Within: within}
-	for _, name := range names {
-		a.Enrolled[name] = s.enrolment(ctx, name)
+	// Which enrolment approved was noted with each decision, when it was taken. Reading it now,
+	// when the grant has been made, could find another one: the name may have been reset or
+	// given to someone else in the meantime.
+	for _, d := range r.Approvals {
+		if d.Approver != "policy" {
+			a.Enrolled[d.Approver] = d.Enrolment
+		}
 	}
 	err := s.changeKept(ctx, t.Name, func(k *kept) {
 		if deniedSince(k, a.Decided) {
@@ -369,7 +370,7 @@ func (s *Service) remember(ctx context.Context, t *Target, r *Request) {
 // older than any target may let an approval stand, a few approvals per set, and the sets that
 // were approved last.
 func (s *Service) changeKept(ctx context.Context, target string, change func(*kept)) error {
-	for attempt := 0; attempt < 12; attempt++ {
+	for attempt := 0; attempt < 20; attempt++ {
 		var k kept
 		unreadable := false
 		raw, ver, err := s.Store.Get(ctx, keptKey(target))
@@ -551,9 +552,11 @@ func (s *Service) stillApproved(p *Policy, t *Target, r *Request, a *keptApprova
 		if err != nil || !p.MayDecide(t, who) {
 			continue
 		}
-		if who == nil || who.Enrolment != a.Enrolled[name] {
+		if who == nil || a.Enrolled[name] == "" || who.Enrolment != a.Enrolled[name] {
 			// The name is held by another enrolment today than the one that approved: it
 			// was reset, or given to someone else. The one who approved is not this person.
+			// Where no enrolment was noted with the approval, nobody can be told to be the
+			// one who approved, also not a name that has no enrolment today.
 			continue
 		}
 		if t.DistinctApprover {
@@ -586,7 +589,8 @@ func repeatNote(a *repeat) string {
 }
 
 // forgetApprovals clears what is kept for the repeat rule of approvals that are older than any
-// target may let one stand, and of targets that are no longer in the policy.
+// target may let one stand, and of targets that are no longer in the policy. A small record with
+// nothing in it stays for each target that ever had one.
 func (s *Service) forgetApprovals(ctx context.Context) error {
 	keys, err := s.Store.List(ctx, "approved/")
 	if err != nil {
@@ -599,15 +603,16 @@ func (s *Service) forgetApprovals(ctx context.Context) error {
 		if !ok || strings.Contains(target, "/") {
 			continue
 		}
-		if perr == nil && p.Target(target) == nil {
-			// The target is gone from the policy. What people approved for it stands for
-			// nothing, and its record is not read again every hour for ever.
-			if err := s.Store.Delete(ctx, key); err != nil && !errors.Is(err, ErrNotFound) {
-				errs = append(errs, fmt.Errorf("removing what was kept for target %s: %w", target, err))
+		gone := perr == nil && p.Target(target) == nil
+		// For a target that is gone from the policy, what people approved stands for nothing,
+		// and is taken out. The record itself stays, with the time of the last denial while
+		// that still matters: it is changed under the version that was read, like every other
+		// change, and never removed behind another writer's back.
+		if err := s.changeKept(ctx, target, func(k *kept) {
+			if gone {
+				k.Sets = nil
 			}
-			continue
-		}
-		if err := s.changeKept(ctx, target, func(*kept) {}); err != nil {
+		}); err != nil {
 			errs = append(errs, fmt.Errorf("clearing old approvals of target %s: %w", target, err))
 		}
 	}

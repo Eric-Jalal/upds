@@ -123,6 +123,10 @@ type Decision struct {
 	Approver string    `json:"approver"`
 	Method   string    `json:"method"` // passkey or totp
 	At       time.Time `json:"at"`
+	// Enrolment says which enrolment under the approver's name decided: a digest of the
+	// enrolment's own random handle, noted by the service when the decision is taken. A name
+	// that is reset or given to someone else later is another enrolment.
+	Enrolment string `json:"enrolment,omitempty"`
 	// For a passkey decision, the signed data: the challenge inside client_data is
 	// Challenge(request hash, decision, nonce), so the signature proves what was approved.
 	Nonce      string `json:"nonce,omitempty"`
