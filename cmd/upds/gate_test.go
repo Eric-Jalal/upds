@@ -1159,4 +1159,25 @@ func TestGatePlanTooLargeToKeep(t *testing.T) {
 	if out, err := g.asks("prod"); err != nil {
 		t.Fatalf("upds request --gate with the largest plan the service keeps: %v\n%s", err, out)
 	}
+
+	// The limit is the gate's alone. A job that waits itself keeps its plan and sends only the
+	// plan's SHA-256, so its plan may be as large as it likes.
+	g = newGateLoop(t)
+	if err := os.WriteFile(g.planFile, make([]byte, maxKeptPlan+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.job.Store(&jobThatPlans)
+	var said bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--plan-file", g.planFile, "--broker", g.ts.URL, "--target", "prod",
+			"--wait", "1m", "--wait-iam", "0", "-o", filepath.Join(t.TempDir(), "request.json")}, &said)
+	}()
+	g.decide("approve", done)
+	if err := <-done; err != nil {
+		t.Fatalf("upds request without --gate and with a plan larger than the service keeps: %v\n%s", err, said.String())
+	}
+	if r := g.theRequest(); r.Gate != nil || r.Status != broker.StatusGranted {
+		t.Fatalf("the request of a job that waits itself: %s, at a gate %v", r.Status, r.Gate != nil)
+	}
 }
