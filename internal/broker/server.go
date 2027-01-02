@@ -271,6 +271,11 @@ func (s *Server) apiClaim(w http.ResponseWriter, r *http.Request) {
 	doc := statusDoc(s.Svc, req)
 	// The digest of the approved plan: a job that gets the plan from here holds it against this.
 	doc["plan_sha256"] = req.PlanSHA256
+	if req.PollHash != in.PollHash {
+		// The job has this request already, by a token from a claim before, and that token is
+		// the one it goes on with.
+		doc["held_hash"] = req.PollHash
+	}
 	writeJSON(w, http.StatusOK, doc)
 }
 

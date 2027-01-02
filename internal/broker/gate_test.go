@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -180,8 +181,11 @@ type flakyStore struct {
 	fail func(key string) bool
 	// after is called after a write that worked.
 	after func(key string)
-	// beforeDelete is called right before a key is deleted.
+	// beforeDelete is called right before a key is deleted. failDelete says whether the
+	// deleting fails, and loseDelete whether it works and only its answer is lost.
 	beforeDelete func(key string)
+	failDelete   func(key string) bool
+	loseDelete   func(key string) bool
 	// failGet says whether reading a key fails, and hangList whether listing a prefix never
 	// answers: it then waits until its context is over.
 	failGet  func(key string) bool
@@ -237,12 +241,33 @@ func (s *flakyStore) hangingList(hang func(prefix string) bool) {
 
 func (s *flakyStore) Delete(ctx context.Context, key string) error {
 	s.mu.Lock()
-	before := s.beforeDelete
+	before, fail, lose := s.beforeDelete, s.failDelete, s.loseDelete
 	s.mu.Unlock()
 	if before != nil {
 		before(key)
 	}
-	return s.Store.Delete(ctx, key)
+	if fail != nil && fail(key) {
+		return errors.New("the store is away")
+	}
+	err := s.Store.Delete(ctx, key)
+	if lose != nil && lose(key) {
+		return errors.New("the store did not answer")
+	}
+	return err
+}
+
+// losingDelete makes the deleting of some keys work and its answer get lost.
+func (s *flakyStore) losingDelete(lose func(key string) bool) {
+	s.mu.Lock()
+	s.loseDelete = lose
+	s.mu.Unlock()
+}
+
+// failingDelete makes the deleting of some keys fail.
+func (s *flakyStore) failingDelete(fail func(key string) bool) {
+	s.mu.Lock()
+	s.failDelete = fail
+	s.mu.Unlock()
 }
 
 // deleting has the test called right before a key is deleted.
@@ -474,6 +499,16 @@ func (f *gateFixture) get(r *Request) *Request {
 		f.t.Fatal(err)
 	}
 	return cur
+}
+
+// markOf is the key of the mark that keeps a gate's latest asking open for the sweep.
+func (f *gateFixture) markOf(target, id string) string {
+	f.t.Helper()
+	var g Gate
+	if _, err := getJSON(context.Background(), f.svc.Store, gateKey(target, id), &g); err != nil {
+		f.t.Fatal(err)
+	}
+	return gateOpenKey(target, id, g.Asking)
 }
 
 func (f *gateFixture) open() bool {
@@ -992,6 +1027,28 @@ func TestGateWhenARunIsStartedAgain(t *testing.T) {
 			t.Fatalf("GitHub was told %q, last %+v", f.gh.answers(), no)
 		}
 	})
+	// The job of the first attempt was let go and failed before it took the request. Run again,
+	// it is let go again. GitHub takes that answer, and that it did is lost. The job takes the
+	// request: it runs, and is not rejected as if another job had taken it.
+	t.Run("let go again, and GitHub's word on that is lost", func(t *testing.T) {
+		f := newGateFixture(t)
+		r, _ := f.ask("1")
+		f.approve(r)
+		if got := f.asked(1001); got != GateApproved {
+			t.Fatalf("the first attempt's job: %q", got)
+		}
+		f.gh.set(errors.New("the connection broke"), nil)
+		if got := f.askedIn(2, 2001); got != GateWaiting {
+			t.Fatalf("the second attempt's job while GitHub's answers are lost: %q", got)
+		}
+		f.later(time.Minute)
+		f.claim("2", r)
+		f.gh.set(nil, nil)
+		f.sweep()
+		if g := f.gate(); f.gh.answers() != "approved" || g.Answer != GatePassed || f.open() {
+			t.Fatalf("GitHub was told %q, the gate: %+v, open %v", f.gh.answers(), g, f.open())
+		}
+	})
 	// A job took the request over before GitHub ever asked: the environment had no rule yet.
 	// When the rule is there and the job is run again alone, the request is as used as any.
 	t.Run("the request was taken before GitHub ever asked", func(t *testing.T) {
@@ -1022,14 +1079,28 @@ func TestGateWhenARunIsStartedAgain(t *testing.T) {
 		if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateApproved || f.gh.answers() != "note approved" {
 			t.Fatalf("the same delivery again: %q %v, told %q", got, err, f.gh.answers())
 		}
-		// And the same deployment under another delivery is the same question too.
-		ev = gateQuestion(1001)
-		ev.Delivery = "sent-once-more"
-		if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateApproved || f.gh.answers() != "note approved" {
-			t.Fatalf("the same deployment under another delivery: %q %v, told %q", got, err, f.gh.answers())
-		}
 		if g := f.gate(); g.Asking != asking {
 			t.Fatalf("the same question got another name: %+v", g)
+		}
+		// Another delivery is another event of GitHub's, whatever deployment it names. It is a
+		// question of its own and gets an answer of its own: taken for the earlier one, it
+		// would get none, and a job would wait for it.
+		ev = gateQuestion(1001)
+		ev.Delivery = "another-event"
+		if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateApproved || f.gh.answers() != "note approved approved" {
+			t.Fatalf("another event about the same deployment: %q %v, told %q", got, err, f.gh.answers())
+		}
+		if g := f.gate(); g.Asking == asking {
+			t.Fatalf("another event got the earlier question's name: %+v", g)
+		}
+		// An event with no delivery of its own, which GitHub does not send, is never taken for
+		// an earlier one.
+		ev.Delivery = ""
+		for range 2 {
+			before := f.gate().Asking
+			if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateApproved || f.gate().Asking == before {
+				t.Fatalf("an event with no delivery: %q %v", got, err)
+			}
 		}
 	})
 }
@@ -1075,8 +1146,9 @@ func TestGateRunAsksAgain(t *testing.T) {
 			t.Fatalf("the earlier request: %s, %d revoked", cur.Status, len(f.granter.revoked))
 		}
 	})
-	// A workflow need not order its two jobs: the plan travels through the service. Then
-	// GitHub may ask about the job that applies before the job that plans has asked again.
+	// The guide asks for an order of the two jobs. Without it GitHub asks about the job that
+	// applies before the job that plans has asked again. Where the earlier request is used up, the
+	// job waits for the new one.
 	t.Run("GitHub asks before the job that plans has asked again", func(t *testing.T) {
 		f := newGateFixture(t)
 		first, _ := f.ask("1")
@@ -1769,7 +1841,7 @@ func TestGateEventIsNotLost(t *testing.T) {
 		if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateWaiting {
 			t.Fatalf("an unknown environment while GitHub takes no answer: %q %v", got, err)
 		}
-		if keys, _ := f.svc.Store.List(ctx, "gate-open/"); len(keys) != 1 || keys[0] != gateOpenKey(noTarget, gateID(noTarget, 777, "preview")) {
+		if keys, _ := f.svc.Store.List(ctx, "gate-open/"); len(keys) != 1 || keys[0] != f.markOf(noTarget, gateID(noTarget, 777, "preview")) {
 			t.Fatalf("the question is not kept for the sweep: %v", keys)
 		}
 		f.gh.set(nil, nil)
@@ -1814,45 +1886,188 @@ func TestGateEventIsNotLost(t *testing.T) {
 	})
 }
 
-// A job that is run again is asked about again. If GitHub's marks of the question are the same
-// as the first time, the attempt still tells the two apart: nothing says that GitHub gives a
-// job that is run again a deployment of its own.
-func TestGateAskingOfALaterAttemptWithTheSameMarks(t *testing.T) {
-	f := newGateFixture(t)
-	r, _ := f.ask("1")
-	f.asked(1001)
-	f.deny(r)
-	first := f.gate()
-	if first.Answer != GateRejected {
-		t.Fatalf("the first asking: %+v", first)
-	}
-	// The run is started again, and the same deployment and delivery come with attempt 2.
-	if got := f.askedIn(2, 1001); got != GateWaiting {
-		t.Fatalf("the same marks in a later attempt: %q", got)
-	}
-	if g := f.gate(); g.Asking == first.Asking || g.Answer != "" || g.Attempt != 2 || !f.open() {
-		t.Fatalf("the later attempt's asking: %+v, open %v", g, f.open())
-	}
-	second, _ := f.ask("2")
-	f.approve(second)
-	if g := f.gate(); f.gh.answers() != "note rejected note note approved" || g.Answer != GateApproved {
-		t.Fatalf("GitHub was told %q, the gate: %+v", f.gh.answers(), g)
-	}
-	// The same marks in the same attempt are the same question, also when GitHub did not say
-	// the attempt one of the two times.
-	f.gh.noAttempt = errors.New("github: 502")
-	f.later(time.Minute)
-	if got := f.asked(1001); got != GateApproved || f.gh.answers() != "note rejected note note approved" {
-		t.Fatalf("the same marks with the attempt unknown: %q, GitHub was told %q", got, f.gh.answers())
+// A job that is run again is asked about again. The delivery of the event tells the two questions
+// apart, and nothing else does: GitHub's pages do not say that a job that is run again has a
+// deployment of its own, and GitHub may not say which attempt the run is in.
+func TestGateAskingOfAJobThatIsRunAgain(t *testing.T) {
+	ctx := context.Background()
+	for name, silent := range map[string]bool{"GitHub says the attempt": false, "GitHub does not say the attempt": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t)
+			if silent {
+				f.gh.noAttempt = errors.New("github: 502")
+			}
+			r, _ := f.ask("1")
+			f.asked(1001)
+			f.deny(r)
+			first := f.gate()
+			if first.Answer != GateRejected {
+				t.Fatalf("the first asking: %+v", first)
+			}
+			// The run is started again, and its job is asked about with the same deployment.
+			f.later(time.Minute)
+			if !silent {
+				f.gh.inAttempt(2)
+			}
+			ev := gateQuestion(1001)
+			ev.Delivery = "delivery-of-attempt-2"
+			if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateWaiting {
+				t.Fatalf("the question about the job that is run again: %q %v", got, err)
+			}
+			if g := f.gate(); g.Asking == first.Asking || g.Answer != "" || !f.open() {
+				t.Fatalf("the later asking: %+v, open %v", g, f.open())
+			}
+			second, _ := f.ask("2")
+			f.approve(second)
+			if g := f.gate(); f.gh.answers() != "note rejected note note approved" || g.Answer != GateApproved {
+				t.Fatalf("GitHub was told %q, the gate: %+v", f.gh.answers(), g)
+			}
+			// The same event sent again is the same question, whatever attempt the run is in by
+			// then.
+			f.later(time.Minute)
+			if !silent {
+				f.gh.inAttempt(3)
+			}
+			if got, err := f.svc.GateAsked(ctx, ev); err != nil || got != GateApproved || f.gh.answers() != "note rejected note note approved" {
+				t.Fatalf("the same event again: %q %v, GitHub was told %q", got, err, f.gh.answers())
+			}
+		})
 	}
 }
 
-// A mark that keeps a gate open for the sweep, and has no gate, is taken away: nothing else
-// would, and every sweep would read it again.
+// An event that is sent again is no new question, also when another one came after it. The gate
+// remembers the deliveries of its earlier questions, as many as it says.
+func TestGateEarlierEventSentAgain(t *testing.T) {
+	f := newGateFixture(t)
+	// The grant lasts two hours, so that it outlasts the hour its approval is tried for.
+	r, poll, err := f.askOnly("1", func(in *CreateInput) { in.TTL = "2h" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.keep(r, poll)
+	f.approve(r)
+	f.asked(1001)
+	f.askedIn(2, 1002)
+	latest := f.gate()
+	if latest.Answer != GateApproved || f.gh.answers() != "approved approved" {
+		t.Fatalf("two questions about a granted request: %+v, told %q", latest, f.gh.answers())
+	}
+	f.later(time.Minute)
+	if got := f.asked(1001); got != GateApproved || f.gh.answers() != "approved approved" || f.gate().Asking != latest.Asking {
+		t.Fatalf("the earlier event again: %q, GitHub was told %q, the gate: %+v", got, f.gh.answers(), f.gate())
+	}
+	// It brings a gate back whose answer was given up, as the latest one does.
+	f.gh.set(errors.New("github: 502"), nil)
+	f.asked(1003)
+	f.later(gateApprovalPatience + time.Minute)
+	f.sweep()
+	if g := f.gate(); g.Answer != GateDropped {
+		t.Fatalf("the gate after an hour in which GitHub took nothing: %+v", g)
+	}
+	f.gh.set(nil, nil)
+	if got := f.asked(1001); got != GateApproved || f.gh.answers() != "approved approved approved" {
+		t.Fatalf("the earlier event for a gate that was given up: %q, GitHub was told %q", got, f.gh.answers())
+	}
+	// What a gate remembers has a bound.
+	for i := range maxEarlier + 10 {
+		f.asked(int64(2000 + i))
+	}
+	if g := f.gate(); len(g.Earlier) != maxEarlier || g.Earlier[maxEarlier-1] != fmt.Sprintf("delivery-%d", 2000+maxEarlier+8) {
+		t.Fatalf("after %d questions the gate remembers %d, the latest %q", maxEarlier+13, len(g.Earlier), g.Earlier[len(g.Earlier)-1])
+	}
+}
+
+// The run asks again at the moment the service looks at what it asked before: between the read
+// of which request is the run's and the read of that request. The earlier request then reads as
+// ended, and the job that waits is not rejected for that: the later request can still serve it.
+func TestGateRequestReplacedWhileItIsLookedAt(t *testing.T) {
+	for name, decided := range map[string]bool{"before it was decided": false, "after it was granted": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t)
+			store := f.flaky()
+			r, _, err := f.askOnly("1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := f.asked(1001); got != GateWaiting {
+				t.Fatalf("GitHub asks about a request nobody decided: %q", got)
+			}
+			if decided {
+				f.approve(r) // its plan is not kept yet, so the job still waits
+			}
+			var later *Request
+			store.failingGet(func(key string) bool {
+				if key == "requests/"+r.ID+".json" && later == nil {
+					later = &Request{} // this read only
+					again, _, err := f.askOnly("1", nil)
+					if err != nil {
+						t.Error(err)
+					}
+					later = again
+				}
+				return false
+			})
+			f.sweep()
+			store.failingGet(nil)
+			if cur := f.get(r); later == nil || !Final(cur.Status) {
+				t.Fatalf("the run did not ask again in the middle: the earlier request is %s", cur.Status)
+			}
+			if got := f.gh.answers(); strings.Contains(got, GateRejected) || f.gate().Answer != "" || !f.open() {
+				t.Fatalf("GitHub was told %q, and the gate: %+v", got, f.gate())
+			}
+			// The later request serves the job.
+			if _, linked, err := f.svc.runRequest(context.Background(), "prod", 777); err != nil || linked == nil || linked.ID != later.ID {
+				t.Fatalf("the request of the run: %+v %v", linked, err)
+			}
+			if got := f.get(later).Status; got != StatusPending {
+				t.Fatalf("the later request is %s", got)
+			}
+		})
+	}
+}
+
+// The plan of a request that has ended cannot be deleted right now. The sweep keeps the request in
+// its list, and deletes the plan when it comes by again. That is said in the log and is no failure
+// of the sweep: in a bucket that keeps everything for a time it would be one every minute.
+func TestGatePlanThatCannotBeDeletedIsTriedAgain(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	store := f.flaky()
+	r, _ := f.ask("1")
+	kept := func() bool {
+		_, _, err := f.svc.Store.Get(ctx, gatePlanKey("prod", r.ID))
+		return err == nil
+	}
+	store.failingDelete(func(key string) bool { return strings.HasPrefix(key, "plans/") })
+	f.deny(r)
+	if !kept() {
+		t.Fatal("the plan is gone, so the next lines say nothing")
+	}
+	var log bytes.Buffer
+	f.svc.Log = slog.New(slog.NewTextHandler(&log, nil))
+	if err := f.svc.Sweep(ctx); err != nil || !strings.Contains(log.String(), "event=gate.plan_left") || !strings.Contains(log.String(), r.ID) {
+		t.Fatalf("a sweep that could not delete a plan: %v, and its log:\n%s", err, log.String())
+	}
+	if keys, _ := f.svc.Store.List(ctx, "open/"); len(keys) != 1 {
+		t.Fatalf("the sweep has no request in its list whose plan is still there: %v", keys)
+	}
+	store.failingDelete(nil)
+	f.sweep()
+	if kept() {
+		t.Fatal("the plan is still kept after a sweep that could delete it")
+	}
+	if keys, _ := f.svc.Store.List(ctx, "open/"); len(keys) != 0 {
+		t.Fatalf("the sweep still looks at a request that has ended and has no plan: %v", keys)
+	}
+}
+
+// A mark that keeps a gate open for the sweep is taken away when it has no gate, and when GitHub
+// has asked anew since: that asking has a mark of its own. Nothing else would take it away, and
+// every sweep would read it again.
 func TestGateMarksWithNoGate(t *testing.T) {
 	ctx := context.Background()
 	f := newGateFixture(t)
-	for _, key := range []string{gateOpenKey("prod", "777"), "gate-open/prod/not-a-run", "gate-open/stray"} {
+	for _, key := range []string{gateOpenKey("prod", "777", "asking"), gateOpenKey("prod", "778", "earlier"), "gate-open/prod/777", "gate-open/prod/not-a-run/asking", "gate-open/stray"} {
 		if _, err := f.svc.Store.Put(ctx, key, []byte("{}"), ""); err != nil {
 			t.Fatal(err)
 		}
@@ -1863,7 +2078,7 @@ func TestGateMarksWithNoGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sweep()
-	if keys, _ := f.svc.Store.List(ctx, "gate-open/"); len(keys) != 1 || keys[0] != gateOpenKey("prod", "778") {
+	if keys, _ := f.svc.Store.List(ctx, "gate-open/"); len(keys) != 1 || keys[0] != f.markOf("prod", "778") {
 		t.Fatalf("the marks after a sweep: %v", keys)
 	}
 }
@@ -1991,7 +2206,7 @@ func TestGateEventAgainKeepsTheGateOpen(t *testing.T) {
 	ctx := context.Background()
 	f := newGateFixture(t)
 	f.asked(1001)
-	if err := f.svc.Store.Delete(ctx, gateOpenKey("prod", "777")); err != nil {
+	if err := f.svc.Store.Delete(ctx, f.markOf("prod", "777")); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.asked(1001); got != GateWaiting || !f.open() {
@@ -2796,9 +3011,9 @@ func TestGateFirstQuestionsAtOneMoment(t *testing.T) {
 	}
 }
 
-// The mark that keeps a gate open for the sweep is one mark for every asking of the gate. When
-// it is taken away for an asking that has its answer, and GitHub asks anew at that very moment,
-// the new asking keeps its mark: without it no sweep would ever look at the gate again.
+// Each asking of a gate has a mark of its own. When the one of an asking that has its answer is
+// taken away, and GitHub asks anew at that very moment, the new asking keeps its mark: without it
+// no sweep would ever look at the gate again.
 func TestGateMarkOfANewAskingIsNotTakenAway(t *testing.T) {
 	ctx := context.Background()
 	for name, look := range map[string]func(f *gateFixture){
@@ -2829,7 +3044,7 @@ func TestGateMarkOfANewAskingIsNotTakenAway(t *testing.T) {
 			f.approve(r)
 			raced := false
 			store.deleting(func(key string) {
-				if key == gateOpenKey("prod", "777") && !raced {
+				if strings.HasPrefix(key, "gate-open/prod/777/") && !raced {
 					raced = true
 					// GitHub asks about the job of a second attempt, right now.
 					f.later(time.Minute)
@@ -2847,26 +3062,6 @@ func TestGateMarkOfANewAskingIsNotTakenAway(t *testing.T) {
 				t.Fatalf("after the sweep GitHub was told %q, open %v, gate %+v", got, f.open(), f.gate())
 			}
 		})
-	}
-	// A mark that could not be put back is said loudly: nothing else would bring the gate up.
-	f := newGateFixture(t)
-	store := f.flaky()
-	var log bytes.Buffer
-	f.svc.Log = slog.New(slog.NewTextHandler(&log, nil))
-	r, _ := f.ask("1")
-	f.approve(r)
-	store.deleting(func(key string) {
-		if key == gateOpenKey("prod", "777") {
-			f.later(time.Minute)
-			if _, _, err := f.svc.writeAsking(ctx, gateQuestion(2002), 777, 2); err != nil {
-				t.Error(err)
-			}
-			store.failing(func(key string) bool { return strings.HasPrefix(key, "gate-open/") })
-		}
-	})
-	f.asked(1001)
-	if !strings.Contains(log.String(), "level=ERROR") || !strings.Contains(log.String(), "event=gate.unmarked") {
-		t.Fatalf("a mark that could not be put back is not in the log as an error:\n%s", log.String())
 	}
 }
 
@@ -2998,9 +3193,14 @@ func TestSweepEndsInTime(t *testing.T) {
 }
 
 // A gate whose answer was given up is asked about again at the moment its mark is taken away: a
-// person had GitHub send the event once more. It is the same asking, with no answer again, and
-// it keeps its mark.
+// person had GitHub send the event once more. The answer is tried anew, and the gate has a mark.
 func TestGateGivenUpAndAskedAgainKeepsItsMark(t *testing.T) {
+	for name, lost := range map[string]bool{"the mark is taken away": false, "the store's answer to that is lost": true} {
+		t.Run(name, func(t *testing.T) { gateGivenUpAndAskedAgain(t, lost) })
+	}
+}
+
+func gateGivenUpAndAskedAgain(t *testing.T, lost bool) {
 	f := newGateFixture(t)
 	store := f.flaky()
 	ctx := context.Background()
@@ -3017,15 +3217,17 @@ func TestGateGivenUpAndAskedAgainKeepsItsMark(t *testing.T) {
 	}
 	raced := false
 	store.deleting(func(key string) {
-		if key == gateOpenKey("prod", "777") && !raced {
+		if strings.HasPrefix(key, "gate-open/prod/777/") && !raced {
 			raced = true
 			if _, _, err := f.svc.writeAsking(ctx, gateQuestion(1001), 777, 1); err != nil {
 				t.Error(err)
 			}
 		}
 	})
+	store.losingDelete(func(key string) bool { return lost && strings.HasPrefix(key, "gate-open/prod/777/") })
 	f.later(gateApprovalPatience + time.Minute)
 	f.sweep()
+	store.losingDelete(nil)
 	if g := f.gate(); !raced || g.Answer != "" || !f.open() {
 		t.Fatalf("raced %v, the gate's answer is %q, and it has its mark: %v", raced, g.Answer, f.open())
 	}
@@ -3033,29 +3235,6 @@ func TestGateGivenUpAndAskedAgainKeepsItsMark(t *testing.T) {
 	f.sweep()
 	if got := f.gh.answers(); got != "approved" || f.open() {
 		t.Fatalf("after GitHub came back it was told %q, open %v", got, f.open())
-	}
-}
-
-// The gate cannot be read once its mark is gone: the mark is put back, and the next sweep looks
-// at the gate again.
-func TestGateThatCannotBeReadKeepsItsMark(t *testing.T) {
-	f := newGateFixture(t)
-	store := f.flaky()
-	r, _ := f.ask("1")
-	f.approve(r)
-	store.deleting(func(key string) {
-		if key == gateOpenKey("prod", "777") {
-			store.failingGet(func(key string) bool { return key == gateKey("prod", "777") })
-		}
-	})
-	if got := f.asked(1001); got != GateApproved || !f.open() {
-		t.Fatalf("the gate could not be read after its answer: %q, and it has its mark: %v", got, f.open())
-	}
-	store.deleting(nil)
-	store.failingGet(nil)
-	f.sweep()
-	if got := f.gh.answers(); got != "approved" || f.open() {
-		t.Fatalf("after the sweep GitHub was told %q, open %v", got, f.open())
 	}
 }
 
@@ -3204,5 +3383,573 @@ func TestGateRequestDecidedByARuleTellsGitHubOnce(t *testing.T) {
 	}
 	if g.Tries != 1 || g.FailingAs != GateRejected {
 		t.Fatalf("after the request was made and decided at once, GitHub was tried %d times with %q (the request: %+v)", g.Tries, g.FailingAs, again)
+	}
+}
+
+// A claim names a token the job has made up for it, and may name tokens the job holds from claims
+// before. Those get the job its request back. They never take one: they come out of a file, and
+// whoever can put a file there must not choose the token a request answers to.
+func TestGateClaimWithTokensTheJobHolds(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	r, _ := f.ask("1")
+	f.approve(r)
+	token := f.applyJob("1", nil)
+	lost, other, fresh := newToken(32), newToken(32), newToken(32)
+	claim := func(pollHash string, held ...string) (*Request, error) {
+		return f.svc.Claim(ctx, token, ClaimInput{Target: "prod", PollHash: pollHash, Held: held})
+	}
+	// Nobody has taken the request. To ask for what is held takes nothing.
+	if _, err := claim("", digest(lost)); status(err) != 404 || !strings.Contains(err.Error(), "has not taken") {
+		t.Fatalf("a job that asks for what it holds, and holds nothing: %v", err)
+	}
+	if cur := f.get(r); !cur.Gate.Claimed.IsZero() {
+		t.Fatal("asking for what is held took the request")
+	}
+	// A first claim takes it, by the token made up for it and by no other that is named.
+	got, err := claim(digest(lost), digest(other))
+	if err != nil || got.PollHash != digest(lost) {
+		t.Fatalf("a first claim: %v", err)
+	}
+	// A later claim with the token among the held ones gets it back, and the request goes on
+	// answering to that token.
+	for name, held := range map[string][]string{"with a new token beside it": {digest(other), digest(lost)}, "alone": {digest(lost)}} {
+		pollHash := digest(fresh)
+		if name == "alone" {
+			pollHash = ""
+		}
+		if got, err := claim(pollHash, held...); err != nil || got.ID != r.ID || got.PollHash != digest(lost) {
+			t.Fatalf("the request by a token that is held, %s: %v", name, err)
+		}
+	}
+	// Tokens that hold nothing are told that another job has it.
+	if _, err := claim(digest(fresh), digest(other)); status(err) != 409 || !strings.Contains(err.Error(), "taken by a job already") {
+		t.Fatalf("a claim with tokens that hold nothing: %v", err)
+	}
+	// What is no digest, too many of them, and none at all.
+	many := make([]string, maxHeld+1)
+	for i := range many {
+		many[i] = digest(newToken(32))
+	}
+	for name, in := range map[string]ClaimInput{
+		"no digest":             {Target: "prod"},
+		"a held token in clear": {Target: "prod", PollHash: digest(fresh), Held: []string{lost}},
+		"too many held ones":    {Target: "prod", PollHash: digest(fresh), Held: many},
+	} {
+		if _, err := f.svc.Claim(ctx, token, in); status(err) != 400 {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := claim(digest(fresh), many[:maxHeld]...); status(err) != 409 {
+		t.Errorf("as many held tokens as may be named: %v", err)
+	}
+}
+
+// A job that asks again for a request that is over is told that, as a first claim is, and not
+// that the request is granted: a command would be started under a grant that has run out.
+func TestGateClaimAgainWhenTheRequestIsOver(t *testing.T) {
+	for name, over := range map[string]struct {
+		do   func(f *gateFixture, r *Request, poll string)
+		want string
+	}{
+		"its grant ran out":      {func(f *gateFixture, _ *Request, _ string) { f.later(2 * time.Hour) }, "has run out"},
+		"the sweep has come by":  {func(f *gateFixture, _ *Request, _ string) { f.later(2 * time.Hour); f.sweep() }, "is expired"},
+		"the job has ended it":   {func(f *gateFixture, r *Request, poll string) { f.done(r, poll) }, "is revoked"},
+		"it is being ended now":  {func(f *gateFixture, r *Request, _ string) { f.change(r, func(x *Request) { x.EndRequested = true }) }, "is being ended"},
+		"GitHub is at attempt 1": {func(*gateFixture, *Request, string) {}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t)
+			r, _ := f.ask("1")
+			f.approve(r)
+			_, poll := f.claim("1", r)
+			over.do(f, f.get(r), poll)
+			_, err := f.svc.Claim(context.Background(), f.applyJob("1", nil), ClaimInput{Target: "prod", PollHash: digest(newToken(32)), Held: []string{digest(poll)}})
+			if over.want == "" {
+				if err != nil {
+					t.Fatalf("the request lives, and the job asks for it again: %v", err)
+				}
+				return
+			}
+			if status(err) != 409 || !strings.Contains(err.Error(), over.want) {
+				t.Fatalf("the job asks again: %v", err)
+			}
+		})
+	}
+}
+
+// change writes a request as a test wants it.
+func (f *gateFixture) change(r *Request, how func(*Request)) {
+	f.t.Helper()
+	if _, err := update(context.Background(), f.svc.Store, "requests/"+r.ID+".json", func(x *Request) error { how(x); return nil }); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// The run asks again, and after its earlier request was looked at, right before the new one takes
+// its place, the job that applies takes the earlier one. The job works under it, so it stays: the
+// new request gives way, and the run's request is the earlier one again.
+func TestGateRequestTakenAsTheRunAsksAgain(t *testing.T) {
+	ctx := context.Background()
+	for name, decided := range map[string]bool{"before it was decided": false, "after it was granted": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t)
+			store := f.flaky()
+			r, _ := f.ask("1")
+			if decided {
+				f.approve(r)
+			}
+			var taken *Request
+			var poll string
+			store.failing(func(key string) bool {
+				if key == gateRunKey("prod", 777) && taken == nil {
+					taken = &Request{}
+					taken, poll = f.claim("1", r)
+				}
+				return false
+			})
+			_, _, err := f.askOnly("1", nil)
+			store.failing(nil)
+			if status(err) != 409 || taken == nil || !strings.Contains(err.Error(), "was taken by a job of this attempt already") {
+				t.Fatalf("the run asks again as its earlier request is taken: %v", err)
+			}
+			cur := f.get(r)
+			if Final(cur.Status) || cur.EndRequested || len(f.granter.revoked) != 0 {
+				t.Fatalf("the request the job works under is %s, %d grants taken away", cur.Status, len(f.granter.revoked))
+			}
+			if _, linked, err := f.svc.runRequest(ctx, "prod", 777); err != nil || linked == nil || linked.ID != r.ID {
+				t.Fatalf("the run's request is %+v, %v", linked, err)
+			}
+			for id, state := range f.others(r) {
+				if state != StatusWithdrawn {
+					t.Errorf("the request that gave way, %.6s, is %s", id, state)
+				}
+			}
+			f.done(r, poll)
+		})
+	}
+}
+
+// Once a request is being ended no job can take it, also while its grant is still there: the
+// cloud takes its time, and a job that took it then would lose its rights a moment later.
+func TestGateRequestBeingEndedIsNotHandedOver(t *testing.T) {
+	f := newGateFixture(t)
+	first, _ := f.ask("1")
+	f.approve(first)
+	var during error
+	f.granter.revoking = func() {
+		// The claim names the earlier request's plan. It is told of the run's request, which
+		// is the new one by now, and the earlier one is refused by itself.
+		_, during = update(context.Background(), f.svc.Store, gateRunKey("prod", 777), func(l *runLink) error { l.Request = first.ID; return nil })
+		if during == nil {
+			_, _, during = f.tryClaim(f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: first.PlanSHA256})
+		}
+	}
+	if _, _, err := f.askOnly("1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if status(during) != 409 || !strings.Contains(during.Error(), "is being ended") {
+		t.Fatalf("a claim while the grant is being taken away: %v", during)
+	}
+}
+
+// The job that asked takes its request back, and right before that the job that applies takes it
+// over. It is that job's then, and the asking job's token ends nothing any more.
+func TestGateRequestTakenAsItsAskerEndsIt(t *testing.T) {
+	f := newGateFixture(t)
+	store := f.flaky()
+	r, asker := f.ask("1")
+	f.approve(r)
+	reads := 0
+	store.failingGet(func(key string) bool {
+		if key == "requests/"+r.ID+".json" {
+			if reads++; reads == 2 { // after the token was looked at, before the request is written
+				f.claim("1", r)
+			}
+		}
+		return false
+	})
+	_, err := f.svc.Done(context.Background(), r.ID, asker)
+	store.failingGet(nil)
+	if status(err) != 404 {
+		t.Fatalf("the asking job ends a request that was taken over at that moment: %v", err)
+	}
+	if cur := f.get(r); cur.Status != StatusGranted || cur.EndRequested || len(f.granter.revoked) != 0 {
+		t.Fatalf("the request is %s, %d grants taken away", cur.Status, len(f.granter.revoked))
+	}
+}
+
+// The cloud did not take a grant away when its run ended. The sweep does, when the cloud is back,
+// and does not wait for the grant's own end.
+func TestGrantThatCouldNotBeTakenAwayIsTakenAwayLater(t *testing.T) {
+	f := newGateFixture(t)
+	r, poll := f.ask("1")
+	f.approve(r)
+	f.granter.revokeFail = errors.New("the cloud is away")
+	if _, err := f.svc.Done(context.Background(), r.ID, poll); err == nil {
+		t.Fatal("the grant was taken away by a cloud that is away")
+	}
+	if err := f.svc.Sweep(context.Background()); err == nil || f.get(r).Status != StatusGranted {
+		t.Fatalf("a sweep while the cloud is away: %v, the request is %s", err, f.get(r).Status)
+	}
+	f.granter.revokeFail = nil
+	f.sweep()
+	if cur := f.get(r); cur.Status != StatusRevoked || len(f.granter.revoked) != 1 {
+		t.Fatalf("after the cloud came back the request is %s, %d grants taken away", cur.Status, len(f.granter.revoked))
+	}
+}
+
+// A cloud that never answers for some requests does not keep the sweep from the others, nor from
+// the jobs GitHub holds. Each request has its time, the requests together have half of the
+// sweep's, and what there was no time for comes first in the next one.
+func TestSweepGoesOnPastWhatHangs(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	limit, one := sweepLimit, sweepOne
+	sweepLimit, sweepOne = 400*time.Millisecond, 110*time.Millisecond
+	defer func() { sweepLimit, sweepOne = limit, one }()
+	// Three requests whose grants have run out, one more than half a sweep has time for, and
+	// whose cloud does not answer.
+	in := planInput(t, examplePlan)
+	in.Target = "plain"
+	hanging := map[string]bool{}
+	for i := range 3 {
+		r, _, err := f.svc.Create(ctx, f.planJob("1", map[string]any{"run_id": fmt.Sprint(900 + i)}), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r = f.approve(r); r.Grant == nil {
+			t.Fatalf("request %d is %s: %s", i, r.Status, r.Error)
+		}
+		hanging[r.Grant.ID] = true
+	}
+	tried := map[string]int{}
+	f.granter.hang = func(ctx context.Context, id string) error {
+		tried[id]++
+		if !hanging[id] {
+			return nil
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	f.later(3 * time.Hour)
+	// A job GitHub holds, whose request somebody denies while GitHub takes no answer.
+	r, _ := f.ask("1")
+	f.asked(1001)
+	f.gh.set(errors.New("github: 502"), nil)
+	f.deny(r)
+	f.gh.set(nil, nil)
+	if err := f.svc.Sweep(ctx); err == nil {
+		t.Fatal("a sweep with a cloud that does not answer has nothing to say")
+	}
+	if got := f.gh.answers(); got != "note rejected" || f.open() {
+		t.Fatalf("after one sweep GitHub was told %q, open %v", got, f.open())
+	}
+	// Every one of them has its turn, and none is tried over and over in front of the others.
+	for range 4 {
+		f.later(time.Minute)
+		f.svc.Sweep(ctx)
+	}
+	least, most := 1000, 0
+	for id := range hanging {
+		least, most = min(least, tried[id]), max(most, tried[id])
+	}
+	if least == 0 || most-least > 1 {
+		t.Fatalf("over five sweeps the requests that hang were tried between %d and %d times", least, most)
+	}
+	// The cloud answers again: everything is cleaned up.
+	hanging = map[string]bool{}
+	sweepLimit, sweepOne = limit, one
+	f.sweep()
+	if keys, _ := f.svc.Store.List(ctx, "open/"); len(keys) != 0 {
+		t.Fatalf("the sweep still looks at %v", keys)
+	}
+}
+
+// The order in which a sweep looks at things: from where the last one had no time left, and
+// around.
+func TestInTurn(t *testing.T) {
+	for _, c := range []struct {
+		from, want string
+	}{{"", "a b c d"}, {"c", "c d a b"}, {"bb", "c d a b"}, {"a", "a b c d"}, {"z", "a b c d"}} {
+		from := c.from
+		if got := strings.Join(inTurn([]string{"b", "d", "a", "c"}, &from), " "); got != c.want || from != "" {
+			t.Errorf("from %q: %s, and then from %q", c.from, got, from)
+		}
+	}
+	from := "x"
+	if got := inTurn(nil, &from); len(got) != 0 {
+		t.Errorf("nothing to look at: %v", got)
+	}
+}
+
+// A caller whose time is over asks GitHub nothing. That is no refusal of GitHub's, and the time an
+// answer is tried for does not begin with it.
+func TestGateNoTimeLeftIsNotGitHubRefusing(t *testing.T) {
+	f := newGateFixture(t)
+	r, _ := f.ask("1")
+	f.gh.set(errors.New("github: 502"), nil)
+	f.asked(1001)
+	f.approve(r)
+	tries, notes := f.gate().Tries, f.gate().NoteTries
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 20 { // the slot is free, so some of these get past it
+		f.svc.settleGate(over, "prod", "777")
+	}
+	if g := f.gate(); g.Tries != tries || g.NoteTries != notes {
+		t.Fatalf("callers with no time left count as %d tries and %d notes that failed", g.Tries-tries, g.NoteTries-notes)
+	}
+}
+
+// A change of the policy makes a request that waits one that nobody can approve any more. Its page
+// says so, and the job GitHub holds for it is told within a sweep, not when the request's own time
+// is over. A request that waits with its own job is left for that job to find out, as before.
+//
+// That is for a policy in the store, which is one for every instance of the service. With a policy
+// in a file, an old instance would end what was asked for under the new policy.
+func TestGateRequestThatLapsedIsToldByTheSweep(t *testing.T) {
+	ctx := context.Background()
+	settings, policy, _ := strings.Cut(gateConfig, "approvers:\n")
+	policy = "admins:\n  approvers: [alice, bob]\n  approvals: 1\napprovers:\n" + policy
+	f := newGateFixtureOf(t, settings+"policy: store\n")
+	if _, err := SetPolicy(ctx, f.svc.Store, []byte(policy), "first policy", f.now, true); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := f.ask("1")
+	f.asked(1001)
+	in := planInput(t, examplePlan)
+	in.Target = "plain"
+	plain, _, err := f.svc.Create(ctx, f.planJob("1", nil), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sweep()
+	if got := f.gh.answers(); got != "note" || f.get(r).Status != StatusPending {
+		t.Fatalf("before the change GitHub was told %q, the request is %s", got, f.get(r).Status)
+	}
+	longer := strings.ReplaceAll(policy, "    approvals: 1\n", "    approvals: 1\n    ttl: 45m\n")
+	if _, err := SetPolicy(ctx, f.svc.Store, []byte(longer), "longer grants", f.now, false); err != nil {
+		t.Fatal(err)
+	}
+	f.later(time.Minute)
+	f.sweep()
+	if cur := f.get(r); cur.Status != StatusSuperseded || !strings.Contains(history(cur), "changed since this request") {
+		t.Fatalf("after the change the request is %s:\n%s", cur.Status, history(cur))
+	}
+	if no := f.gh.last(t); f.gh.answers() != "note rejected" || !strings.Contains(no.Comment, "or its target changed") {
+		t.Fatalf("after the change GitHub was told %q, last %+v", f.gh.answers(), no)
+	}
+	if cur := f.get(plain); cur.Status != StatusPending {
+		t.Fatalf("the request that waits with its own job is %s", cur.Status)
+	}
+
+	// The same change of a policy in a file.
+	f = newGateFixture(t)
+	r, _ = f.ask("1")
+	f.svc.Config.Target("prod").TTL = Duration(45 * time.Minute)
+	f.later(time.Minute)
+	f.sweep()
+	if cur := f.get(r); cur.Status != StatusPending {
+		t.Fatalf("with the policy in a file the sweep made the request %s", cur.Status)
+	}
+}
+
+// The policy changed after the request was granted. Its job would be started for nothing, in an
+// environment nobody approved a job for, and its claim refused. GitHub is told to reject it.
+func TestGateGrantedRequestOfATargetThatChanged(t *testing.T) {
+	for name, change := range map[string]func(t *Target){
+		"its gate is another environment": func(t *Target) { t.Gate = &TargetGate{Environment: "canary"} },
+		"it takes other branches":         func(t *Target) { t.Claims = map[string]string{"repository": "acme/infra", "ref": "refs/tags/*"} },
+		"only the case of its gate":       func(t *Target) { t.Gate = &TargetGate{Environment: "Production"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t)
+			r, _ := f.ask("1")
+			f.approve(r)
+			change(f.svc.Config.Target("prod"))
+			ev := gateQuestion(1001)
+			ev.Environment = f.svc.Config.Target("prod").Gate.Environment
+			got, err := f.svc.GateAsked(context.Background(), ev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "only the case of its gate" {
+				if got != GateApproved {
+					t.Fatalf("the same environment in other letters: %q", got)
+				}
+				return
+			}
+			if no := f.gh.last(t); got != GateRejected || !strings.Contains(no.Comment, "the target changed after this run asked") {
+				t.Fatalf("GitHub asks about a request of a target that changed: %q, told %+v", got, no)
+			}
+		})
+	}
+}
+
+// The time for a grant is over before the cloud has answered. That the grant failed is written down
+// all the same, and the job GitHub holds is told. Left as a grant that is being made, the request
+// would keep the job waiting until long after the approval window.
+func TestGateGrantThatTookTooLongIsSaid(t *testing.T) {
+	f := newGateFixture(t)
+	store := f.flaky()
+	r, _ := f.ask("1")
+	f.asked(1001)
+	store.mu.Lock()
+	store.obeys = true
+	store.mu.Unlock()
+	f.granter.granting = func(ctx context.Context) error {
+		f.granter.cutShort()
+		return context.DeadlineExceeded
+	}
+	cut, cancel := context.WithCancel(context.Background())
+	f.granter.cutShort = cancel
+	p, err := f.svc.Policy(cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.change(r, func(x *Request) { x.Status = StatusGranting })
+	out, err := f.svc.grant(cut, p.Target("prod"), f.get(r))
+	if err != nil || out.Status != StatusFailed {
+		t.Fatalf("a grant whose time was over: %+v %v", out, err)
+	}
+	if cur := f.get(r); cur.Status != StatusFailed || cur.Error == "" {
+		t.Fatalf("the request is %s (%s)", cur.Status, cur.Error)
+	}
+	f.sweep()
+	if got := f.gh.answers(); got != "note rejected" {
+		t.Fatalf("GitHub was told %q", got)
+	}
+}
+
+// A plan may be left when its request has ended and nothing else names it: its deleting failed, or
+// it came when the request was over and the service stopped. Within the hour it is found by itself.
+// Plans of requests that live stay, and so do the plans of the comment flow.
+func TestGatePlansThatWereLeftAreFound(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	f.sweep() // the hour begins
+	over, overPoll := f.ask("1")
+	f.done(over, overPoll)
+	f.sweep()
+	lives, _ := f.ask("1")
+	sealed, err := f.keys.SealBytes([]byte("a plan"), "gate-plan:"+over.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := planKey("prod", strings.Repeat("ab", 32))
+	for _, key := range []string{gatePlanKey("prod", over.ID), gatePlanKey("prod", "nosuchrequest"), comment} {
+		if _, err := f.svc.Store.Put(ctx, key, sealed, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.later(10 * time.Minute)
+	f.sweep()
+	if keys, _ := f.svc.Store.List(ctx, "plans/"); len(keys) != 4 {
+		t.Fatalf("within the hour the plans are %v", keys)
+	}
+	f.later(time.Hour)
+	// The request that lives is past its time by now, so it is given more.
+	f.change(lives, func(x *Request) { x.Deadline = f.now.Add(time.Hour) })
+	f.sweep()
+	keys, _ := f.svc.Store.List(ctx, "plans/")
+	if len(keys) != 2 || !slices.Contains(keys, comment) || !slices.Contains(keys, gatePlanKey("prod", lives.ID)) {
+		t.Fatalf("after the hour the plans are %v", keys)
+	}
+}
+
+// A grant's time runs from the approval, and at a gate the job starts some time after that. One
+// that would begin in the last minutes is not started, and its claim is refused: its apply would
+// lose its rights half-way. A job that has the request already keeps it to the end.
+func TestGateGrantThatIsAboutToEnd(t *testing.T) {
+	for name, c := range map[string]struct {
+		ttl  string
+		wait time.Duration
+		ok   bool
+	}{
+		"most of the time is left":         {"1h", 20 * time.Minute, true},
+		"just over five minutes are left":  {"1h", 54 * time.Minute, true},
+		"just under five minutes are left": {"1h", 56 * time.Minute, false},
+		"half of a short one is left":      {"6m", 2 * time.Minute, true},
+		"less than half of a short one":    {"6m", 4 * time.Minute, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t)
+			r, poll, err := f.askOnly("1", func(in *CreateInput) { in.TTL = c.ttl })
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.keep(r, poll)
+			f.approve(r)
+			f.later(c.wait)
+			want := GateApproved
+			if !c.ok {
+				want = GateRejected
+			}
+			got := f.asked(1001)
+			if got != want || (!c.ok && !strings.Contains(f.gh.last(t).Comment, "--ttl")) {
+				t.Fatalf("GitHub asks with %s of %s gone: %q, told %+v", c.wait, c.ttl, got, f.gh.last(t))
+			}
+			_, mine, err := f.tryClaim(f.applyJob("1", nil), ClaimInput{Target: "prod", PlanSHA256: r.PlanSHA256})
+			if c.ok {
+				if err != nil {
+					t.Fatalf("the claim: %v", err)
+				}
+				// The job goes on with its request in the last minutes too.
+				f.later(f.get(r).Grant.Expires.Sub(f.now) - time.Minute)
+				if _, err := f.svc.Claim(context.Background(), f.applyJob("1", nil), ClaimInput{Target: "prod", Held: []string{digest(mine)}}); err != nil {
+					t.Fatalf("the job asks for its request again in the last minute: %v", err)
+				}
+				return
+			}
+			if status(err) != 409 || !strings.Contains(err.Error(), "--ttl") {
+				t.Fatalf("the claim: %v", err)
+			}
+		})
+	}
+}
+
+// The grant was made and could not be written down. It is taken away again, and the request has
+// failed: its slot is free and the job GitHub holds is told. Left as a grant that is being made, it
+// would hold both for a long time. Where the grant could not be taken away either, the request is
+// not written off: a live grant must not be forgotten.
+func TestGateGrantThatCouldNotBeWrittenDown(t *testing.T) {
+	for name, stuck := range map[string]bool{"it is taken away again": false, "it cannot be taken away": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture(t)
+			store := f.flaky()
+			r, _ := f.ask("1")
+			f.asked(1001)
+			if stuck {
+				f.granter.revokeFail = errors.New("the cloud is away")
+			}
+			failed := false
+			store.failing(func(key string) bool {
+				if !failed && len(f.granter.grants) == 1 && key == "requests/"+r.ID+".json" {
+					failed = true // the one write that says that the grant is there
+					return true
+				}
+				return false
+			})
+			out, err := f.svc.Decide(context.Background(), r.ID, Decision{Approver: "bob", Method: "passkey"}, true, r.Hash)
+			if !failed {
+				t.Fatal("no write failed, so the next lines say nothing")
+			}
+			if stuck {
+				if err == nil || f.get(r).Status != StatusGranting || f.gh.answers() != "note" {
+					t.Fatalf("a grant that is there and not written down: %v, the request is %s, GitHub was told %q", err, f.get(r).Status, f.gh.answers())
+				}
+				// Nothing makes the grant any more. Ten minutes after the approval the request ends.
+				f.later(11 * time.Minute)
+				f.sweep()
+				if f.get(r).Status != StatusFailed || f.gh.answers() != "note rejected" {
+					t.Fatalf("ten minutes later the request is %s, GitHub was told %q", f.get(r).Status, f.gh.answers())
+				}
+				return
+			}
+			if err != nil || out.Status != StatusFailed || len(f.granter.revoked) != 1 || f.gh.answers() != "note rejected" {
+				t.Fatalf("a grant that was taken away again: %v, the request is %s, %d grants taken away, GitHub was told %q", err, f.get(r).Status, len(f.granter.revoked), f.gh.answers())
+			}
+		})
 	}
 }

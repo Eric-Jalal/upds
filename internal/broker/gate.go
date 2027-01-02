@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,10 +43,10 @@ import (
 //
 //   - The request, then the link that makes it the request of its run (Create, gateJoin). A
 //     request that could not be linked is withdrawn. A link names no request that is not stored.
-//   - The gate, then the mark that keeps it open for the sweep (writeAsking). The mark is put
-//     each time GitHub asks, also when it asks the same again. It is taken away by closeGate,
-//     which reads the gate once more after the mark is gone, and puts the mark back if the gate
-//     has no answer.
+//   - The gate, then the mark that keeps it open for the sweep (writeAsking). Each asking has a
+//     mark of its own, so taking one away never touches another's. The mark is put each time
+//     GitHub asks, also when it asks the same again. Where the service stops between the two,
+//     GitHub's event has failed, and GitHub shows it as one that can be sent again.
 //   - The saved plan, then the request's word that it is kept (KeepPlan). GitHub is told to
 //     start the job only on that word, and a plan the request does not own up to is handed to
 //     nobody. Whatever the request says, its end deletes the plan.
@@ -94,6 +95,9 @@ const maxGateNotes = 3
 // that its rejection is tried again when GitHub does not take it the first time.
 const noTarget = "_none"
 
+// maxEarlier is how many deliveries of earlier questions a gate remembers.
+const maxEarlier = 64
+
 // How often writing an event down is tried, and the pause between two tries. An event that is
 // not written down is a job that waits for good: GitHub does not send it again by itself.
 const eventTries = 3
@@ -112,11 +116,14 @@ type Gate struct {
 	Run         int64  `json:"run"`
 	// Asking names this question of GitHub's among all others, also the earlier ones about
 	// the same run: a job that is run again is asked about again. Asked is when it came, and
-	// Deployment and Delivery are how the same question is known when GitHub sends it twice.
+	// Delivery is how the same question is known when GitHub is made to send it twice. Earlier
+	// has the deliveries of the questions before this one, the latest last: one of them that is
+	// sent again is no new question either.
 	Asking     string    `json:"asking"`
 	Asked      time.Time `json:"asked"`
 	Deployment int64     `json:"deployment,omitempty"`
 	Delivery   string    `json:"delivery,omitempty"`
+	Earlier    []string  `json:"earlier,omitempty"`
 	// Attempt is the attempt of the run the held job is of, as GitHub said when it was asked.
 	// Zero: GitHub did not say.
 	Attempt int `json:"attempt,omitempty"`
@@ -151,10 +158,12 @@ type RequestGate struct {
 	// workflow run the request belongs to.
 	Environment string `json:"environment"`
 	Run         int64  `json:"run"`
-	// Released is when GitHub was told to start the job, and ReleasedFor the asking that
-	// answer was given to.
-	Released    time.Time `json:"released,omitzero"`
-	ReleasedFor string    `json:"released_for,omitempty"`
+	// Released is when GitHub was told to start the job, ReleasedFor the asking that answer
+	// was given to, and ReleasedAttempt the attempt of the run that asking was about, where
+	// GitHub said it.
+	Released        time.Time `json:"released,omitzero"`
+	ReleasedFor     string    `json:"released_for,omitempty"`
+	ReleasedAttempt int       `json:"released_attempt,omitempty"`
 	// Claimed is when the job that applies took the request over, and ClaimedBy what its
 	// token said about it. A request is taken once.
 	Claimed   time.Time         `json:"claimed,omitzero"`
@@ -196,8 +205,10 @@ func (g *Gate) where() string {
 	return "the environment " + g.Environment
 }
 
-func gateKey(target, id string) string     { return "gate/" + target + "/" + id + ".json" }
-func gateOpenKey(target, id string) string { return "gate-open/" + target + "/" + id }
+func gateKey(target, id string) string { return "gate/" + target + "/" + id + ".json" }
+func gateOpenKey(target, id, asking string) string {
+	return "gate-open/" + target + "/" + id + "/" + asking
+}
 func gateRunKey(target string, run int64) string {
 	return fmt.Sprintf("gate-run/%s/%d.json", target, run)
 }
@@ -238,20 +249,29 @@ func sameRun(r *Request, run map[string]string) bool {
 
 // runRequest reads which request is the one of a run at a target's gate: the version of the
 // link, for a write that depends on it, and the request, if the link names one that is stored.
+//
+// The link and the request are two reads, and the run may ask again between them. The earlier
+// request then reads as ended, by the run's asking again, and is no longer the run's. The link
+// is moved before the earlier request is ended, so it names the later one by then. So where the
+// request has ended, the link is read once more.
 func (s *Service) runRequest(ctx context.Context, target string, run int64) (ver string, r *Request, err error) {
-	var link runLink
-	ver, err = getJSON(ctx, s.Store, gateRunKey(target, run), &link)
-	if errors.Is(err, ErrNotFound) {
-		return "", nil, nil
-	} else if err != nil {
-		return "", nil, err
+	for ended := ""; ; ended = r.ID {
+		var link runLink
+		ver, err = getJSON(ctx, s.Store, gateRunKey(target, run), &link)
+		if errors.Is(err, ErrNotFound) {
+			return "", nil, nil
+		} else if err != nil {
+			return "", nil, err
+		}
+		r, err = s.Get(ctx, link.Request)
+		var gone *Error
+		if errors.As(err, &gone) && gone.Status == 404 {
+			return ver, nil, nil // the request the link names was never stored
+		}
+		if err != nil || !Final(r.Status) || r.ID == ended {
+			return ver, r, err
+		}
 	}
-	r, err = s.Get(ctx, link.Request)
-	var gone *Error
-	if errors.As(err, &gone) && gone.Status == 404 {
-		return ver, nil, nil // the request the link names was never stored
-	}
-	return ver, r, err
 }
 
 // inTheWay says why a new request cannot become the request of its run while an earlier one of
@@ -332,20 +352,35 @@ func (s *Service) gateJoin(ctx context.Context, t *Target, r *Request) error {
 				return err
 			}
 		}
-		if _, err := putJSON(ctx, s.Store, key, runLink{Request: r.ID, Attempt: r.Run["run_attempt"]}, ver); errors.Is(err, ErrConflict) {
+		mine, err := putJSON(ctx, s.Store, key, runLink{Request: r.ID, Attempt: r.Run["run_attempt"]}, ver)
+		if errors.Is(err, ErrConflict) {
 			continue // another request of the run came in at the same moment: look again
 		} else if err != nil {
 			return err
 		}
-		if live {
-			// The run asked again. What it asked before is ended. If that fails, the new
-			// request stands all the same, and the earlier grant runs out by itself.
-			left, err := s.leave(ctx, earlier.ID, StatusSuperseded, "the run asked again", "the run asked again")
-			if err != nil {
-				s.Log.Error("the request a run made earlier could not be ended", "event", "gate.left", "request", earlier.ID, "later", r.ID, "error", err.Error())
-			}
-			s.forgetPlanOf(ctx, left)
+		if !live {
+			return nil
 		}
+		// The run asked again. What it asked before is ended, if it still gives way: a job may
+		// have taken it since it was looked at, and works under it now.
+		var stays error
+		left, err := s.leave(ctx, earlier.ID, StatusSuperseded, "the run asked again", "the run asked again", func(x *Request) error {
+			stays = inTheWay(t, x, r)
+			return stays
+		})
+		if stays != nil {
+			// The earlier request stays the run's, and this one is refused. (A link that
+			// another request has moved on by now is that request's matter.)
+			if _, err := putJSON(ctx, s.Store, key, runLink{Request: earlier.ID, Attempt: earlier.Run["run_attempt"]}, mine); err != nil && !errors.Is(err, ErrConflict) {
+				s.Log.Error("the request a job works under could not be made its run's again", "event", "gate.left", "request", earlier.ID, "later", r.ID, "error", err.Error())
+			}
+			return stays
+		}
+		if err != nil {
+			// The new request stands all the same, and the earlier grant runs out by itself.
+			s.Log.Error("the request a run made earlier could not be ended", "event", "gate.left", "request", earlier.ID, "later", r.ID, "error", err.Error())
+		}
+		s.forgetPlanOf(ctx, left)
 		return nil
 	}
 	return refuse(409, "another request of this run for target %s is being made at the same moment", t.Name)
@@ -477,26 +512,37 @@ func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, atte
 	again := false
 	write := func(g *Gate) error {
 		// The same asking, delivered again: what is written stays, and so does its answer.
-		// It is the same when GitHub's own marks are the same and the attempt is: nothing
-		// here says that GitHub gives a job that is run again a deployment of its own.
-		again = ((asked.Deployment != 0 && asked.Deployment == g.Deployment) || (asked.Delivery != "" && asked.Delivery == g.Delivery)) &&
-			(asked.Attempt == 0 || g.Attempt == 0 || asked.Attempt == g.Attempt)
+		// It is known by the delivery's id alone, which GitHub's pages say is one event's own
+		// and stays when the event is sent again. The deployment is no such mark: nothing says
+		// that a job that is run again has one of its own, and a question that is taken for an
+		// earlier one is never answered.
+		latest := asked.Delivery == g.Delivery
+		again = asked.Delivery != "" && (latest || slices.Contains(g.Earlier, asked.Delivery))
 		switch {
 		case !again:
+			earlier := g.Earlier
+			if g.Delivery != "" {
+				earlier = append(earlier, g.Delivery)
+			}
 			*g = asked
+			g.Earlier = earlier[max(0, len(earlier)-maxEarlier):]
 		case g.Answer == GateDropped:
 			// A person had GitHub send the event again after the service gave the answer
 			// up. The answer is tried anew, for as long as a first one.
+			g.Asking = asked.Asking
 			g.Answer, g.Why, g.Answered, g.Request = "", "", time.Time{}, ""
 			g.Failing, g.FailingAs, g.Tries, g.Error = time.Time{}, "", 0, ""
 		}
-		if again && g.Attempt == 0 {
+		if again && latest && g.Attempt == 0 {
 			g.Attempt = asked.Attempt
 		}
 		return nil
 	}
+	stored := &asked
 	for try := 0; try < 8; try++ {
-		if _, err = update(ctx, s.Store, key, write); !errors.Is(err, ErrNotFound) {
+		var g *Gate
+		if g, err = update(ctx, s.Store, key, write); !errors.Is(err, ErrNotFound) {
+			stored = g
 			break
 		}
 		// The gate's first question. If another event of the same gate writes it at this very
@@ -508,9 +554,9 @@ func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, atte
 	}
 	if err == nil {
 		// Marked as open for the sweep, also when the event comes again: the mark may be
-		// missing if the service stopped between the two writes the first time. The mark of a
-		// gate that has its answer is taken away again where the gate is settled.
-		_, err = s.Store.Put(ctx, gateOpenKey(target, id), []byte("{}"), "")
+		// missing if the service stopped between the two writes the first time. The mark of an
+		// asking that has its answer is taken away again where the gate is settled.
+		_, err = s.Store.Put(ctx, gateOpenKey(target, id, stored.Asking), []byte("{}"), "")
 		if errors.Is(err, ErrConflict) {
 			err = nil // open already
 		}
@@ -525,27 +571,10 @@ func (s *Service) writeAsking(ctx context.Context, ev GateEvent, run int64, atte
 	return target, id, nil
 }
 
-// closeGate takes away the mark that keeps a gate open for the sweep, when the gate has its
-// answer or when a mark has no gate. GitHub may ask anew at that very moment, and the mark of
-// the new asking is the same mark. So the gate is read once more after the mark is gone, and the
-// mark is put back if the gate has no answer then. A question is written down before its mark,
-// so one of the two, the writer or this, sees what the other did.
-func (s *Service) closeGate(ctx context.Context, target, id string) {
-	ctx = context.WithoutCancel(ctx)
-	mark := gateOpenKey(target, id)
-	if err := s.Store.Delete(ctx, mark); err != nil {
-		return // the mark stays: a later sweep comes by again
-	}
-	var g Gate
-	_, err := getJSON(ctx, s.Store, gateKey(target, id), &g)
-	if errors.Is(err, ErrNotFound) || (err == nil && g.Answer != "") {
-		return
-	}
-	// A gate with no answer, or one that could not be read: marked again, and the sweep looks
-	// at it.
-	if _, err := s.Store.Put(ctx, mark, []byte("{}"), ""); err != nil && !errors.Is(err, ErrConflict) {
-		s.Log.Error("a gate could not be marked for the sweep again", "event", "gate.unmarked", "target", target, "gate", id, "error", err.Error())
-	}
+// closeGate takes away the mark that keeps an asking of a gate open for the sweep, when it has its
+// answer. Where that fails the mark stays, and a later sweep comes by again.
+func (s *Service) closeGate(ctx context.Context, g *Gate) {
+	_ = s.Store.Delete(context.WithoutCancel(ctx), gateOpenKey(g.Target, g.id(), g.Asking))
 }
 
 // settleRequest answers the gate a request goes through, if GitHub has asked, and deletes the
@@ -608,7 +637,7 @@ func (s *Service) settleGate(ctx context.Context, target, id string) (string, er
 		return "", err
 	}
 	if g.Answer != "" {
-		s.closeGate(ctx, target, id)
+		s.closeGate(ctx, &g)
 		return g.Answer, nil
 	}
 	p, err := s.Policy(ctx)
@@ -693,12 +722,14 @@ func (s *Service) gateVerdict(ctx context.Context, p *Policy, g *Gate) (gateVerd
 	}
 	if !r.Gate.Claimed.IsZero() {
 		taker := attemptOf(r.Gate.ClaimedBy["run_attempt"])
+		// started: this service has it on record that GitHub was told to start a job for the
+		// request, and not just a job of an attempt before the taker's.
+		started := r.Gate.ReleasedFor != "" && (r.Gate.ReleasedAttempt == 0 || r.Gate.ReleasedAttempt >= taker)
 		switch {
-		case since(r.Gate.Claimed) && r.Gate.ReleasedFor == "":
-			// A job took the request after GitHub asked, and this service never told
-			// GitHub to start one: someone with the right let the job pass the
-			// environment's rules, or the answer was delivered and nothing of it could be
-			// written. The job runs. A job that runs is not rejected.
+		case since(r.Gate.Claimed) && !started:
+			// A job took the request after GitHub asked, and no start of it is on record:
+			// someone with the right let the job pass the environment's rules, or the answer
+			// was delivered and that was lost. The job runs. A job that runs is not rejected.
 			return gateVerdict{state: GatePassed, comment: "the job that applies took the request over with no answer of this service on record", request: r, told: true}, nil
 		case since(r.Gate.Claimed), held != 0 && taker == held:
 			// Another job of the same attempt was let go for the request and took it.
@@ -713,9 +744,18 @@ func (s *Service) gateVerdict(ctx context.Context, p *Policy, g *Gate) (gateVerd
 	}
 	switch r.Status {
 	case StatusGranted:
+		if ok, _ := t.Matches(r.Run); !ok || !strings.EqualFold(r.Gate.Environment, g.Environment) {
+			// The policy changed after the run asked: the gate is another environment now, or
+			// the target takes other runs. Nobody approved a job here, and the claim of one
+			// would be refused.
+			return reject(nil, "the target changed after this run asked. %s", again)
+		}
 		if r.Grant != nil && s.now().After(r.Grant.Expires) {
 			// The sweep has not come by yet to write it down.
 			return reject(r, "the grant of this run's request ran out before the job started. %s", again)
+		}
+		if left, short := s.tooShort(r); short {
+			return reject(r, "only %s of the grant of this run's request are left, and an apply would lose its rights half-way. %s Ask for a longer grant with --ttl", human(left), again)
 		}
 		if r.Gate.PlanKept == 0 {
 			// The saved plan is still on its way from the job that asked. A job that
@@ -748,7 +788,7 @@ func (s *Service) gateVerdict(ctx context.Context, p *Policy, g *Gate) (gateVerd
 // run then says where to approve, or what the job waits for. A report that does not reach
 // GitHub costs nothing but the hint.
 func (s *Service) noteGate(ctx context.Context, g *Gate, v gateVerdict) {
-	if v.request == nil || v.comment == "" || g.Noted == v.request.ID || (g.NoteFor == v.request.ID && g.NoteTries >= maxGateNotes) {
+	if v.request == nil || v.comment == "" || g.Noted == v.request.ID || (g.NoteFor == v.request.ID && g.NoteTries >= maxGateNotes) || ctx.Err() != nil {
 		return
 	}
 	err := s.Deployments.ReviewDeployment(ctx, g.Repository, g.Run, g.Environment, "", v.comment)
@@ -775,16 +815,16 @@ func (s *Service) noteGate(ctx context.Context, g *Gate, v gateVerdict) {
 	}
 	s.Log.Info("GitHub holds the job", "event", "gate.waiting", "target", g.Target, "run", g.Run, "request", v.request.ID)
 	if v.history != "" {
-		s.gateEvent(wctx, v.request.ID, time.Time{}, "", v.history)
+		s.gateEvent(wctx, v.request.ID, nil, v.history)
 	}
 }
 
-// gateEvent writes a line into a request's history, once. With a time and an asking it also
-// writes down that GitHub was told to start the request's job, and for which asking.
-func (s *Service) gateEvent(ctx context.Context, id string, released time.Time, asking, what string) {
+// gateEvent writes a line into a request's history, once. With a gate it also writes down that
+// GitHub was told to start the request's job, for that gate's asking.
+func (s *Service) gateEvent(ctx context.Context, id string, started *Gate, what string) {
 	if _, err := update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
-		if x.Gate != nil && !released.IsZero() {
-			x.Gate.Released, x.Gate.ReleasedFor = released, asking
+		if x.Gate != nil && started != nil {
+			x.Gate.Released, x.Gate.ReleasedFor, x.Gate.ReleasedAttempt = s.now(), started.Asking, started.Attempt
 		}
 		for _, ev := range x.Events {
 			if ev.What == what {
@@ -801,6 +841,10 @@ func (s *Service) gateEvent(ctx context.Context, id string, released time.Time, 
 // answerGate tells GitHub the verdict and writes down what became of it. An answer GitHub does
 // not take is tried again by the sweep, and given up after a time.
 func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (string, error) {
+	if err := ctx.Err(); err != nil {
+		// No time was left to ask GitHub. That is not GitHub refusing, and does not count as it.
+		return "", fmt.Errorf("no time left to answer GitHub: %w", err)
+	}
 	err := s.Deployments.ReviewDeployment(ctx, g.Repository, g.Run, g.Environment, v.state, v.comment)
 	// Whatever GitHub said is written down with time of its own. The caller's time may be
 	// over by now, and an answer that was delivered and not written down would be given again,
@@ -847,7 +891,7 @@ func (s *Service) answerGate(ctx context.Context, g *Gate, v gateVerdict) (strin
 		return told, nil
 	}
 	if dropped {
-		s.closeGate(wctx, g.Target, g.id())
+		s.closeGate(wctx, g)
 		level := slog.LevelError
 		if v.state == GateRejected {
 			level = slog.LevelWarn
@@ -878,11 +922,11 @@ func (s *Service) writeAnswer(ctx context.Context, g *Gate, v gateVerdict) (stri
 		case GateApproved:
 			// With the asking the answer was given to: a later asking of the run is not
 			// taken for answered because of it.
-			s.gateEvent(ctx, id, now, g.Asking, fmt.Sprintf("GitHub was told to start the job that applies at %s", g.where()))
+			s.gateEvent(ctx, id, g, fmt.Sprintf("GitHub was told to start the job that applies at %s", g.where()))
 		case GateRejected:
-			s.gateEvent(ctx, id, time.Time{}, "", fmt.Sprintf("GitHub was told to reject the job that waits at %s", g.where()))
+			s.gateEvent(ctx, id, nil, fmt.Sprintf("GitHub was told to reject the job that waits at %s", g.where()))
 		case GatePassed:
-			s.gateEvent(ctx, id, time.Time{}, "", fmt.Sprintf("the job that applies got through %s with no answer of this service on record", g.where()))
+			s.gateEvent(ctx, id, nil, fmt.Sprintf("the job that applies got through %s with no answer of this service on record", g.where()))
 		}
 	}
 	same := false
@@ -897,7 +941,7 @@ func (s *Service) writeAnswer(ctx context.Context, g *Gate, v gateVerdict) (stri
 	if !same {
 		return GateWaiting, nil // GitHub has asked anew: that asking is looked at by itself
 	}
-	s.closeGate(ctx, g.Target, g.id())
+	s.closeGate(ctx, g)
 	s.Log.Info("a gate has its answer", "event", "gate."+v.state, "target", g.Target, "repository", g.Repository, "environment", g.Environment,
 		"run", g.Run, "request", id, "why", v.comment, "told_before", v.told)
 	return v.state, nil
@@ -914,16 +958,29 @@ func (s *Service) sweepGates(ctx context.Context) error {
 		return err
 	}
 	var errs []error
-	for _, key := range keys {
-		target, id, ok := strings.Cut(strings.TrimPrefix(key, "gate-open/"), "/")
-		if !ok || !gateIDPattern.MatchString(id) {
+	for _, key := range inTurn(keys, &s.gatesFrom) {
+		if ctx.Err() != nil {
+			s.gatesFrom = key
+			errs = append(errs, fmt.Errorf("no time for the other gates: %w", ctx.Err()))
+			break
+		}
+		name := strings.Split(strings.TrimPrefix(key, "gate-open/"), "/")
+		if len(name) != 3 || !gateIDPattern.MatchString(name[1]) {
 			_ = s.Store.Delete(ctx, key) // no mark of a gate: nothing would ever take it away
+			continue
+		}
+		target, id := name[0], name[1]
+		var g Gate
+		if _, err := getJSON(ctx, s.Store, gateKey(target, id), &g); errors.Is(err, ErrNotFound) || (err == nil && g.Asking != name[2]) {
+			// The gate is not there, or GitHub has asked anew, and that asking has a mark of
+			// its own. This one is of no use any more.
+			_ = s.Store.Delete(ctx, key)
 			continue
 		}
 		// Each gate gets its own time: GitHub being slow for one does not hold up the rest
 		// for long.
 		one, cancel := context.WithTimeout(ctx, 15*time.Second)
-		answer, err := s.settleGate(one, target, id)
+		_, err := s.settleGate(one, target, id)
 		cancel()
 		var waiting *notTold
 		switch {
@@ -933,8 +990,6 @@ func (s *Service) sweepGates(ctx context.Context) error {
 			s.Log.Warn("GitHub did not take a gate's answer; the sweep tries again", "event", "gate.retry", "target", target, "gate", id, "error", err.Error())
 		case err != nil:
 			errs = append(errs, fmt.Errorf("gate %s of %s: %w", id, target, err))
-		case answer == "":
-			s.closeGate(ctx, target, id) // a mark whose gate is not there
 		}
 	}
 	return errors.Join(errs...)
@@ -946,12 +1001,21 @@ type ClaimInput struct {
 	// PlanSHA256 is the digest of the saved plan the job is about to apply. A job that holds
 	// no plan leaves it out, and gets the plan the service keeps.
 	PlanSHA256 string `json:"plan_sha256,omitempty"`
-	// PollHash is the SHA-256, in hexadecimal digits, of the poll token the job has made up
-	// for itself. The job keeps the token and the service never sees it here. So a job whose
+	// PollHash is the SHA-256, in hexadecimal digits, of a poll token the job has made up for
+	// this claim. The job keeps the token and the service never sees it here. So a job whose
 	// claim was taken and whose answer was lost on the way asks again with the same digest and
-	// is told the same, and no other job can.
-	PollHash string `json:"poll_hash"`
+	// is told the same, and no other job can. Left out, nothing is taken: the job only asks
+	// for what it holds.
+	PollHash string `json:"poll_hash,omitempty"`
+	// Held are the digests of poll tokens the job has from claims before: by an earlier step,
+	// or by a claim whose answer never came. They get the job back a request that such a token
+	// has taken. They never take one. A job reads them from a file, and whoever can put a file
+	// there must not be able to choose the token that a request answers to.
+	Held []string `json:"held_hashes,omitempty"`
 }
+
+// maxHeld is how many tokens a claim may name as held.
+const maxHeld = 10
 
 // MaxKeptPlan is the largest saved plan the service keeps for a request at a gate, in bytes.
 const MaxKeptPlan = maxPlanFile
@@ -1054,16 +1118,66 @@ func (s *Service) KeptPlan(ctx context.Context, keys *Keys, id, poll string) ([]
 }
 
 // forgetPlanOf deletes the plan kept for a request that has ended. A plan is of no use to
-// anyone then, and it holds sensitive values.
-func (s *Service) forgetPlanOf(ctx context.Context, r *Request) {
+// anyone then, and it holds sensitive values. Where that fails, the sweep comes by again: it
+// keeps a request in its list until the plan is gone.
+func (s *Service) forgetPlanOf(ctx context.Context, r *Request) error {
 	// Whatever the request says of its plan: a plan may be in the store that the request
 	// could not be told of.
 	if r == nil || r.Gate == nil || !Final(r.Status) {
-		return
+		return nil
 	}
-	if err := s.Store.Delete(context.WithoutCancel(ctx), gatePlanKey(r.Target, r.ID)); err != nil {
-		s.Log.Warn("a kept plan could not be deleted", "event", "gate.plan_left", "request", r.ID, "error", err.Error())
+	err := s.Store.Delete(context.WithoutCancel(ctx), gatePlanKey(r.Target, r.ID))
+	if err != nil {
+		s.Log.Warn("a kept plan could not be deleted; the sweep tries again", "event", "gate.plan_left", "request", r.ID, "error", err.Error())
 	}
+	return err
+}
+
+// forgetLeftPlans deletes the plans that are still kept for a request that has ended, or that is
+// not there. A plan goes when its request ends. This is for one whose deleting failed then and
+// one that came when its request had ended already, where the service stopped before it could
+// take the plan out again.
+func (s *Service) forgetLeftPlans(ctx context.Context) error {
+	keys, err := s.Store.List(ctx, "plans/")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, key := range keys {
+		_, name, _ := strings.Cut(strings.TrimPrefix(key, "plans/"), "/")
+		id, ours := strings.CutPrefix(strings.TrimSuffix(name, ".bin"), "gate-")
+		if !ours {
+			continue // a plan of the comment flow, which goes with the next one or its lock
+		}
+		r, err := s.Get(ctx, id)
+		var gone *Error
+		switch {
+		case errors.As(err, &gone) && gone.Status == 404, err == nil && Final(r.Status):
+			if err := s.Store.Delete(ctx, key); err != nil {
+				s.Log.Warn("a plan that was left could not be deleted; tried again in an hour", "event", "gate.plan_left", "request", id, "error", err.Error())
+			}
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s: %w", key, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// leastLeft is how much of a grant has to be left for a job to start with it.
+const leastLeft = 5 * time.Minute
+
+// tooShort reports a grant that has too little time left for a job to begin with it, and how
+// much that is. A grant's time runs from the approval. At a gate the job starts some time after
+// that: it waits for a runner, or behind another job, or GitHub does not take the answer at once.
+// How long an apply takes nobody here knows. One that begins in the last minutes of its grant
+// loses its rights in the middle, and leaves a change half made.
+func (s *Service) tooShort(r *Request) (time.Duration, bool) {
+	if r.Status != StatusGranted || r.Grant == nil {
+		return 0, false
+	}
+	least := min(leastLeft, time.Duration(r.TTL)*time.Second/2)
+	left := r.Grant.Expires.Sub(s.now())
+	return max(left, 0).Round(time.Second), left < least
 }
 
 // Claim hands a run's request to the job that applies. The job proves with its own token that
@@ -1110,8 +1224,11 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 	if in.PlanSHA256 != "" && !hexPattern(in.PlanSHA256) {
 		return refused(400, "plan_sha256: the SHA-256 of the saved plan, in hexadecimal digits")
 	}
-	if !hexPattern(in.PollHash) {
+	if (in.PollHash == "" && len(in.Held) == 0) || (in.PollHash != "" && !hexPattern(in.PollHash)) {
 		return refused(400, "poll_hash: the SHA-256, in hexadecimal digits, of a poll token the job makes up and keeps")
+	}
+	if len(in.Held) > maxHeld || slices.ContainsFunc(in.Held, func(h string) bool { return !hexPattern(h) }) {
+		return refused(400, "held_hashes: the SHA-256, in hexadecimal digits, of up to %d poll tokens the job has from claims before", maxHeld)
 	}
 	var link runLink
 	if _, err := getJSON(ctx, s.Store, gateRunKey(t.Name, number), &link); errors.Is(err, ErrNotFound) {
@@ -1129,9 +1246,18 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 		case in.PlanSHA256 == "" && r.Gate.PlanKept == 0:
 			return refuse(409, "the approval service keeps no plan for this request, so this job has to bring the saved plan and name its SHA-256")
 		case in.PlanSHA256 != "" && subtle.ConstantTimeCompare([]byte(r.PlanSHA256), []byte(in.PlanSHA256)) != 1:
-			return refuse(409, "the plan this job holds is not the plan the request was made for (SHA-256 %s). Nothing is handed over", r.PlanSHA256)
+			return refuse(409, "the plan this job holds is not the plan the request was made for (SHA-256 %s). Nothing is handed over. A runner that keeps its files between jobs may hold the plan of an earlier run: with that file gone, the job gets the approved plan from here", r.PlanSHA256)
 		}
 		return nil
+	}
+	// The request answers to a token of this job already.
+	holds := func(r *Request) bool {
+		for _, h := range append([]string{in.PollHash}, in.Held...) {
+			if h != "" && subtle.ConstantTimeCompare([]byte(r.PollHash), []byte(h)) == 1 {
+				return true
+			}
+		}
+		return false
 	}
 	r, err := update(ctx, s.Store, "requests/"+link.Request+".json", func(r *Request) error {
 		again = false
@@ -1143,7 +1269,13 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 			return refuse(409, "the gate of target %s changed after the request was made. Run the workflow again from the job that plans", t.Name)
 		case mine == 0 || mine < made:
 			return refuse(409, "the request was made by attempt %d of this run, and this job is of attempt %s. Run the workflow again from the job that plans", made, run["run_attempt"])
-		case !r.Gate.Claimed.IsZero() && subtle.ConstantTimeCompare([]byte(r.PollHash), []byte(in.PollHash)) == 1:
+		case Final(r.Status):
+			return refuse(409, "the request of this run is %s. Run the workflow again from the job that plans", r.Status)
+		case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
+			return refuse(409, "the grant of this run's request has run out. Run the workflow again from the job that plans")
+		case r.EndRequested:
+			return refuse(409, "the request of this run is being ended. Run the workflow again from the job that plans")
+		case !r.Gate.Claimed.IsZero() && holds(r):
 			// The job that took the request asks again: the answer to its claim never
 			// reached it, or one of its steps is run again. It is told the same once more,
 			// and nothing changes.
@@ -1152,12 +1284,13 @@ func (s *Service) Claim(ctx context.Context, token string, in ClaimInput) (*Requ
 			}
 			again = true
 			return nil
-		case Final(r.Status):
-			return refuse(409, "the request of this run is %s. Run the workflow again from the job that plans", r.Status)
-		case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
-			return refuse(409, "the grant of this run's request has run out. Run the workflow again from the job that plans")
 		case !r.Gate.Claimed.IsZero():
 			return refuse(409, "the request of this run was taken by a job already. A request is taken once")
+		case in.PollHash == "":
+			return refuse(404, "this job has not taken the request of its run")
+		}
+		if left, short := s.tooShort(r); short {
+			return refuse(409, "only %s of the grant of this run's request are left, and an apply would lose its rights half-way. Run the workflow again from the job that plans, and ask for a longer grant with --ttl: its time runs from the approval, also while the job waits for a runner", human(left))
 		}
 		if err := thePlan(r); err != nil {
 			return err

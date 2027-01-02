@@ -73,11 +73,14 @@ type Service struct {
 	gateOnce  sync.Once
 	gateSlots [32]chan struct{}
 
-	// One sweep at a time: sweeping is the turn, held for the length of a sweep. swept is when
-	// the last sweep began, read and written by whoever holds the turn.
+	// One sweep at a time: sweeping is the turn, held for the length of a sweep. What follows is
+	// read and written by whoever holds the turn. swept is when the last sweep began. sweepFrom
+	// and gatesFrom are where it had no time left, among the requests and among the gates.
 	sweepOnce sync.Once
 	sweeping  chan struct{}
 	swept     time.Time
+	sweepFrom string
+	gatesFrom string
 }
 
 // knownPermissions returns every permission the registry's declarations name for a platform.
@@ -635,7 +638,13 @@ func (s *Service) link(ctx context.Context, prev *PreviousRequest, r *Request) e
 	if err != nil {
 		return nil // not this job's: nothing to link
 	}
-	if p.Target != r.Target || p.Run["iss"] != r.Run["iss"] || p.Run["sub"] != r.Run["sub"] || p.Run["run_id"]+p.Run["pipeline_id"] != r.Run["run_id"]+r.Run["pipeline_id"] {
+	// A request that was taken over at a gate is the job's that took it. That job's token has
+	// another subject than the token of the job that asked: it names the environment.
+	sub := p.Run["sub"]
+	if p.Gate != nil && !p.Gate.Claimed.IsZero() {
+		sub = p.Gate.ClaimedBy["sub"]
+	}
+	if p.Target != r.Target || p.Run["iss"] != r.Run["iss"] || sub != r.Run["sub"] || p.Run["run_id"]+p.Run["pipeline_id"] != r.Run["run_id"]+r.Run["pipeline_id"] {
 		return nil
 	}
 	p, err = update(ctx, s.Store, "requests/"+p.ID+".json", func(x *Request) error {
@@ -690,10 +699,18 @@ func (s *Service) ForPipeline(ctx context.Context, id, poll string) (*Request, e
 	if err != nil {
 		return nil, err
 	}
-	if subtle.ConstantTimeCompare([]byte(digest(poll)), []byte(r.PollHash)) != 1 {
-		return nil, refuse(404, "no such request")
+	if err := answersTo(r, poll); err != nil {
+		return nil, err
 	}
 	return r, nil
+}
+
+// answersTo has nothing against a poll token that is the request's.
+func answersTo(r *Request, poll string) error {
+	if subtle.ConstantTimeCompare([]byte(digest(poll)), []byte(r.PollHash)) != 1 {
+		return refuse(404, "no such request")
+	}
+	return nil
 }
 
 // Decide records an approver's decision. The approver's identity has been verified by the
@@ -983,6 +1000,11 @@ func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, e
 		return s.fail(ctx, r.ID, err)
 	}
 	rec, err := s.Granter.Grant(ctx, t, r)
+	// What is written from here on gets time of its own: the time for the grant may be what is
+	// over. A request that is left as one whose grant is being made keeps its run waiting, and a
+	// job at a gate with it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
 	if err != nil {
 		s.releaseSlot(ctx, t.Name, slot, r.ID)
 		return s.fail(ctx, r.ID, err)
@@ -995,10 +1017,14 @@ func (s *Service) grant(ctx context.Context, t *Target, r *Request) (*Request, e
 	})
 	if err != nil {
 		// The grant exists but could not be recorded: take it away rather than leave it unseen.
-		if rerr := s.Granter.Revoke(context.WithoutCancel(ctx), rec); rerr != nil {
+		if rerr := s.Granter.Revoke(ctx, rec); rerr != nil {
+			// It is there still, so the request is not written off: nothing would look at a
+			// request that has failed again.
 			s.Log.Error("grant made but not recorded, and revoking it failed", "event", "grant.orphan", "request", r.ID, "error", rerr.Error())
+			return nil, err
 		}
-		return nil, err
+		s.releaseSlot(ctx, t.Name, slot, r.ID)
+		return s.fail(ctx, r.ID, fmt.Errorf("the grant was made and could not be written down, so it was taken away again: %w", err))
 	}
 	s.Log.Info("granted", "event", "request.granted", "request", r.ID, "grantee", r.Grantee, "permissions", len(rec.Permissions), "expires", rec.Expires,
 		"repeat_of", out.RepeatOf)
@@ -1038,7 +1064,9 @@ func (s *Service) Done(ctx context.Context, id, poll string) (*Request, error) {
 	if _, err := s.ForPipeline(ctx, id, poll); err != nil {
 		return nil, err
 	}
-	r, err := s.leave(ctx, id, StatusWithdrawn, "withdrawn by the run", "the run is done")
+	// The token is looked at again when the request is written: the job that applies may take the
+	// request over at this very moment, and it is that job's then.
+	r, err := s.leave(ctx, id, StatusWithdrawn, "withdrawn by the run", "the run is done", func(x *Request) error { return answersTo(x, poll) })
 	// A job GitHub holds for a request that was withdrawn is told.
 	s.settleRequest(ctx, r)
 	return r, err
@@ -1062,14 +1090,25 @@ func (s *Service) takeBack(ctx context.Context, id, what string) {
 // status, with what as its last line. A grant that is being made is taken away as soon as it
 // exists, and a grant that exists is taken away now, for the reason why. The grants of the job's
 // earlier requests go with it.
-func (s *Service) leave(ctx context.Context, id, status, what, why string) (*Request, error) {
+//
+// The request is ended only if may has nothing against it. That is asked of the request as it is
+// when it is written, so nothing can come in between. From then on the request says that it is
+// being ended, and no job can take it over while its grant is taken away.
+func (s *Service) leave(ctx context.Context, id, status, what, why string, may func(*Request) error) (*Request, error) {
 	r, err := update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+		if !Final(x.Status) {
+			if err := may(x); err != nil {
+				return err
+			}
+		}
 		switch x.Status {
 		case StatusPending:
 			x.end(s.now(), status, what)
 		case StatusGranting:
 			x.EndRequested = true
 			x.event(s.now(), "the run ended while the grant was being made")
+		case StatusGranted:
+			x.EndRequested = true
 		}
 		return nil
 	})
@@ -1143,57 +1182,22 @@ func (s *Service) sweepTurn(ctx context.Context) (release func(), err error) {
 	}
 }
 
+// sweepOne is the longest the sweep spends on one request: on a cloud that does not answer, say.
+var sweepOne = 30 * time.Second
+
 // sweepNow is a sweep, by whoever holds the turn.
 func (s *Service) sweepNow(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sweepLimit)
 	defer cancel()
 	s.swept = s.now()
-	keys, err := s.Store.List(ctx, "open/")
-	if err != nil {
-		return err
-	}
 	var errs []error
-	for _, key := range keys {
-		id := strings.TrimPrefix(key, "open/")
-		r, err := s.Get(ctx, id)
-		if err != nil {
-			var e *Error
-			if errors.As(err, &e) && e.Status == 404 {
-				s.Store.Delete(ctx, key)
-				continue
-			}
-			errs = append(errs, err)
-			continue
-		}
-		now := s.now()
-		switch {
-		case r.Status == StatusPending && now.After(r.Deadline):
-			_, err = update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
-				if x.Status == StatusPending {
-					x.end(now, StatusExpired, "expired without a decision")
-				}
-				return nil
-			})
-			if err == nil {
-				err = s.endPrevious(ctx, r, "the job's later request expired")
-			}
-		case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
-			err = s.revokeRequest(ctx, id, "expired")
-		case r.Status == StatusGranting && now.Sub(r.Created) > time.Duration(s.Config.ApprovalWindow)+10*time.Minute:
-			if r.Kind == KindPolicy {
-				err = s.sweepPolicy(ctx, r)
-				break
-			}
-			_, err = s.fail(ctx, id, errors.New("the grant did not finish; any binding it made carries its own expiry"))
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", id, err))
-			continue
-		}
-		if r, err = s.Get(ctx, id); err == nil && Final(r.Status) {
-			s.forgetPlanOf(ctx, r)
-			s.Store.Delete(ctx, key)
-		}
+	// The requests get half of the time at the most. A cloud that does not answer for some of
+	// them does not keep the jobs waiting that GitHub holds for the others.
+	deadline, _ := ctx.Deadline()
+	half, cancel := context.WithTimeout(ctx, time.Until(deadline)/2)
+	defer cancel()
+	if err := s.sweepRequests(half); err != nil {
+		errs = append(errs, err)
 	}
 	if err := s.sweepOrders(ctx); err != nil {
 		errs = append(errs, err)
@@ -1203,12 +1207,13 @@ func (s *Service) sweepNow(ctx context.Context) error {
 	if err := s.sweepGates(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	// Once an hour is often enough to clear out approvals that no rule may rest on any more.
+	// Once an hour is often enough to clear out approvals that no rule may rest on any more, and
+	// plans that were left behind.
 	s.forgetMu.Lock()
 	due := s.now().Sub(s.forgotten) >= time.Hour
 	s.forgetMu.Unlock()
 	if due {
-		if err := s.forgetApprovals(ctx); err != nil {
+		if err := errors.Join(s.forgetApprovals(ctx), s.forgetLeftPlans(ctx)); err != nil {
 			errs = append(errs, err) // tried again at the next sweep
 		} else {
 			s.forgetMu.Lock()
@@ -1217,6 +1222,113 @@ func (s *Service) sweepNow(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// sweepRequests ends the requests whose time is over, and takes the ones that have ended out of the
+// list. Each gets a time of its own. What there is no time for is looked at first the next time.
+func (s *Service) sweepRequests(ctx context.Context) error {
+	keys, err := s.Store.List(ctx, "open/")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, key := range inTurn(keys, &s.sweepFrom) {
+		if ctx.Err() != nil {
+			s.sweepFrom = key
+			errs = append(errs, fmt.Errorf("no time for the other requests: %w", ctx.Err()))
+			break
+		}
+		one, cancel := context.WithTimeout(ctx, sweepOne)
+		if err := s.sweepRequest(one, key); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", strings.TrimPrefix(key, "open/"), err))
+		}
+		cancel()
+	}
+	return errors.Join(errs...)
+}
+
+// inTurn puts the keys in the order the sweep looks at them: from where the last sweep had no
+// time left, and then around. It clears that place: a sweep that gets through all sets none.
+func inTurn(keys []string, from *string) []string {
+	slices.Sort(keys)
+	i, _ := slices.BinarySearch(keys, *from)
+	*from = ""
+	return append(slices.Clone(keys[i:]), keys[:i]...)
+}
+
+// sweepRequest looks at one request of the sweep's list, by its key there.
+func (s *Service) sweepRequest(ctx context.Context, key string) error {
+	id := strings.TrimPrefix(key, "open/")
+	r, err := s.Get(ctx, id)
+	if err != nil {
+		var e *Error
+		if errors.As(err, &e) && e.Status == 404 {
+			return s.Store.Delete(ctx, key)
+		}
+		return err
+	}
+	now := s.now()
+	switch {
+	case r.Status == StatusPending && now.After(r.Deadline):
+		if _, err = update(ctx, s.Store, "requests/"+id+".json", func(x *Request) error {
+			if x.Status == StatusPending {
+				x.end(now, StatusExpired, "expired without a decision")
+			}
+			return nil
+		}); err == nil {
+			err = s.endPrevious(ctx, r, "the job's later request expired")
+		}
+	case r.Status == StatusPending && r.Gate != nil && s.Config.InStore():
+		// A change of the policy may have made it a request nobody can approve any more. The
+		// page says so, and the job GitHub holds for it has to hear it as well. Only with the
+		// policy in the store, which is one for all instances: with a policy in a file, an
+		// instance that is about to be replaced would end what was asked for under the new one.
+		err = s.sweepLapsed(ctx, r)
+	case r.Status == StatusGranted && r.Grant != nil && now.After(r.Grant.Expires):
+		err = s.revokeRequest(ctx, id, "expired")
+	case r.Status == StatusGranted && r.EndRequested:
+		// Its run is over, and the cloud did not take the grant away when it was asked to.
+		err = s.revokeRequest(ctx, id, "asked to end earlier")
+	case r.Status == StatusGranting && r.Kind == KindPolicy && now.Sub(r.Created) > time.Duration(s.Config.ApprovalWindow)+10*time.Minute:
+		err = s.sweepPolicy(ctx, r)
+	case r.Status == StatusGranting && r.Kind != KindPolicy && now.Sub(r.decided()) > 10*time.Minute:
+		// Making a grant is given two minutes. Nothing makes this one any more.
+		_, err = s.fail(ctx, id, errors.New("the grant did not finish; any binding it made carries its own expiry"))
+	}
+	if err != nil {
+		return err
+	}
+	if r, err = s.Get(ctx, id); err != nil || !Final(r.Status) {
+		return err
+	}
+	if s.forgetPlanOf(ctx, r) != nil {
+		// The log says so, and the request stays in the list: the next sweep tries again. It is
+		// no failure of the sweep. In a bucket that keeps everything for a time it would be one
+		// every minute.
+		return nil
+	}
+	return s.Store.Delete(ctx, key)
+}
+
+// sweepLapsed ends a request that nobody can approve any more, because the policy changed.
+func (s *Service) sweepLapsed(ctx context.Context, r *Request) error {
+	p, err := s.Policy(ctx)
+	if err != nil {
+		return err
+	}
+	why, err := s.lapsed(ctx, p, r)
+	if err != nil || why == "" {
+		return err
+	}
+	if _, err := update(ctx, s.Store, "requests/"+r.ID+".json", func(x *Request) error {
+		if x.Status == StatusPending {
+			x.end(s.now(), StatusSuperseded, why)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return s.endPrevious(ctx, r, "the job's later request was superseded")
 }
 
 // SweepIfDue sweeps if the last sweep began at least so long ago, and says whether it did. It is
