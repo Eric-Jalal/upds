@@ -581,7 +581,11 @@ func (p *Policy) checkAdmins(approvers map[string]string, teams map[string]bool)
 // matches everyone on the issuer's platform.
 var probes = []string{"upds-probe", "upds-probe/upds-probe", "123456789",
 	"repo:upds-probe/upds-probe:ref:refs/heads/main", "repo:upds-probe/upds-probe:environment:production",
-	"repo:upds-probe/upds-probe:pull_request", "project_path:upds-probe/upds-probe:ref_type:branch:ref:main"}
+	"repo:upds-probe/upds-probe:pull_request", "project_path:upds-probe/upds-probe:ref_type:branch:ref:main",
+	// GitHub's subject with the ids of the owner and of the repository, which every repository
+	// created after 15 July 2026 gets.
+	"repo:upds-probe@123456789/upds-probe@123456789:ref:refs/heads/main", "repo:upds-probe@123456789/upds-probe@123456789:environment:production",
+	"repo:upds-probe@123456789/upds-probe@123456789:pull_request"}
 
 func restricts(pattern string) bool {
 	for _, p := range probes {

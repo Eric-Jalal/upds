@@ -43,6 +43,16 @@ variable "github_repository" {
   }
 }
 
+variable "github_repository_ids" {
+  description = "The ids of the repository's owner and of the repository, as OWNER-ID/REPOSITORY-ID, where the subject of its tokens carries them. GitHub writes them for a repository created after 15 July 2026, for an older one that was renamed or transferred since, and for one that opted in. Leave empty for a repository whose subjects have its name alone"
+  type        = string
+  default     = ""
+  validation {
+    condition     = can(regex("^$|^[1-9][0-9]*/[1-9][0-9]*$", var.github_repository_ids))
+    error_message = "Give both ids as OWNER-ID/REPOSITORY-ID, such as 123456/456789, or leave it empty."
+  }
+}
+
 variable "github_environment" {
   description = "The GitHub environment the deploy job runs in. With it, only a job that passed the environment's rules can become the role. Leave empty to trust a branch instead"
   type        = string
@@ -154,7 +164,16 @@ locals {
   target       = var.target_name == "" ? var.name : var.target_name
   grantor_name = element(split("/", var.grantor_role_arn), length(split("/", var.grantor_role_arn)) - 1)
 
-  subject = var.github_environment != "" ? "repo:${var.github_repository}:environment:${var.github_environment}" : "repo:${var.github_repository}:ref:${var.github_ref}"
+  # How the subject of a token names the repository: by its name alone, or with the id of the
+  # owner and of the repository behind each part of the name. GitHub's reference page on the
+  # token gives the second form for a branch, and says that the ids are part of the subject's
+  # repo segment. So an environment is written here as in the first form.
+  repository_ids = split("/", var.github_repository_ids)
+  repository = join("/", [
+    for i, name in split("/", var.github_repository) :
+    var.github_repository_ids == "" ? name : "${name}@${element(local.repository_ids, i)}"
+  ])
+  subject = var.github_environment != "" ? "repo:${local.repository}:environment:${var.github_environment}" : "repo:${local.repository}:ref:${var.github_ref}"
 
   # Who may become the deploy role: one repository, one branch or environment, and where it is
   # named, one workflow file.

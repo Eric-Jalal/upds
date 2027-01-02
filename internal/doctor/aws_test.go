@@ -207,6 +207,12 @@ func TestAWSTrust(t *testing.T) {
 		"no workflow file named": {
 			trust(`{"Federated":"`+provider+`"}`, `,"Condition":{"StringEquals":{"token.actions.githubusercontent.com:sub":"repo:acme/infra:ref:refs/heads/main","token.actions.githubusercontent.com:aud":"sts.amazonaws.com"}}`),
 			PartBecome, "any workflow file", Warn},
+		"the repository's name alone": {
+			trust(`{"Federated":"`+provider+`"}`, `,"Condition":{"StringEquals":{"token.actions.githubusercontent.com:sub":"repo:acme/infra:environment:production","token.actions.githubusercontent.com:aud":"sts.amazonaws.com"}}`),
+			PartBecome, "by its name alone (repo:acme/infra:environment:production)", Warn},
+		"the name alone beside the ids": {
+			trust(`{"Federated":"`+provider+`"}`, `,"Condition":{"StringEquals":{"token.actions.githubusercontent.com:sub":["repo:acme@1/infra@2:ref:refs/heads/main","repo:acme/infra:ref:refs/heads/main"]}}`),
+			PartBecome, "by its name alone (repo:acme/infra:ref:refs/heads/main)", Warn},
 	} {
 		api := goodAccount(t)
 		api.Roles["terraform-apply"].Trust = c.trust

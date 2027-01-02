@@ -186,6 +186,21 @@ run "an_environment_and_a_workflow_narrow_the_trust" {
   }
 }
 
+# GitHub writes the subject with the ids of the owner and of the repository for repositories
+# created after 15 July 2026, and for older ones that were renamed, transferred or opted in.
+run "the_ids_of_a_repository_are_part_of_the_subject" {
+  command = apply
+
+  variables {
+    github_repository_ids = "123456/456789"
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.deploy.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:acme@123456/infra@456789:ref:refs/heads/main"
+    error_message = "The trust does not name the repository with its ids."
+  }
+}
+
 # Three documents the module writes for this setup are kept as files: the trust policy, the
 # boundary and the grantor's policy. upds doctor is tested against those same files, and the
 # documentation site prints the doctor's report on them. So those three cannot change in the
@@ -194,8 +209,9 @@ run "the_documents_are_the_ones_the_doctor_is_tested_with" {
   command = apply
 
   variables {
-    github_environment = "production"
-    job_workflow_ref   = "acme/infra/.github/workflows/deploy.yml@refs/heads/main"
+    github_repository_ids = "123456/456789"
+    github_environment    = "production"
+    job_workflow_ref      = "acme/infra/.github/workflows/deploy.yml@refs/heads/main"
   }
 
   assert {
@@ -294,6 +310,16 @@ run "a_grantor_without_a_full_arn_is_refused" {
   }
 
   expect_failures = [var.grantor_role_arn]
+}
+
+run "one_id_without_the_other_is_refused" {
+  command = plan
+
+  variables {
+    github_repository_ids = "456789"
+  }
+
+  expect_failures = [var.github_repository_ids]
 }
 
 run "a_wildcard_repository_is_refused" {

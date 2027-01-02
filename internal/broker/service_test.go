@@ -435,11 +435,22 @@ func TestConfigChecks(t *testing.T) {
 		"too many approvals":   strings.Replace(testConfig, "approvals_risky: 2", "approvals_risky: 3", 1),
 		"everyone pattern":     strings.Replace(testConfig, "repository: acme/infra", "repository: \"*/*\"", 1),
 		"everyone sub":         strings.Replace(testConfig, "repository: acme/infra", "sub: \"repo:*/*:ref:refs/heads/*\"", 1),
-		"no login, distinct":   strings.Replace(testConfig, "  - name: alice\n    login: alice-gh\n", "  - name: alice\n", 1),
+		// The same slips in the subject GitHub writes with the ids of the owner and the repository.
+		"everyone sub with ids":             strings.Replace(testConfig, "repository: acme/infra", "sub: \"repo:*@*/*@*:ref:refs/heads/*\"", 1),
+		"everyone sub with ids, a place":    strings.Replace(testConfig, "repository: acme/infra", "sub: \"repo:*@*/*@*:environment:production\"", 1),
+		"everyone sub with ids, a proposal": strings.Replace(testConfig, "repository: acme/infra", "sub: \"repo:*@*/*@*:pull_request\"", 1),
+		"no login, distinct":                strings.Replace(testConfig, "  - name: alice\n    login: alice-gh\n", "  - name: alice\n", 1),
 	}
 	for name, c := range bad {
 		if _, err := ParseConfig([]byte(strings.ReplaceAll(c, "ISSUER", "https://issuer.example"))); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Each form of the subject names one repository all the same.
+	for _, sub := range []string{"repo:acme/infra:ref:refs/heads/*", "repo:acme@123456/infra@456789:ref:refs/heads/*", "repo:acme@123456/infra@456789:environment:production"} {
+		c := strings.Replace(testConfig, "repository: acme/infra", "sub: \""+sub+"\"", 1)
+		if _, err := ParseConfig([]byte(strings.ReplaceAll(c, "ISSUER", "https://issuer.example"))); err != nil {
+			t.Errorf("the subject %s: %v", sub, err)
 		}
 	}
 }

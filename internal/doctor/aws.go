@@ -313,6 +313,10 @@ func isAccountOf(principal, roleARN string) bool {
 	return principal == account || strings.HasSuffix(principal, ":iam::"+account+":root")
 }
 
+// githubNameOnly matches the subject of a token of GitHub that has the repository's name and not
+// the ids of its owner and of the repository.
+var githubNameOnly = regexp.MustCompile(`^repo:[^/@:]+/[^/@:]+:`)
+
 // awsFederated judges one trust statement for a pipeline's identity provider.
 func awsFederated(r *Report, s statement, host string) {
 	exact := s.condition(host+":sub", "StringEquals", "ForAnyValue:StringEquals")
@@ -347,6 +351,17 @@ func awsFederated(r *Report, s statement, host string) {
 		if len(workflow) == 0 {
 			r.warn(PartBecome, "Add a condition on the token's job_workflow_ref that names the deploy workflow file.",
 				"any workflow file of the repository that runs there can become the role")
+		}
+		// GitHub Enterprise Server has no subjects with ids, so this is for github.com alone.
+		var names []string
+		for _, v := range who {
+			if host == "token.actions.githubusercontent.com" && githubNameOnly.MatchString(v) {
+				names = append(names, v)
+			}
+		}
+		if len(names) > 0 {
+			r.warn(PartBecome, "Opt the repository in to subjects with its ids, and name them in the trust: repo:OWNER@OWNER-ID/REPOSITORY@REPOSITORY-ID. deploy/aws-target writes that with github_repository_ids.",
+				"the trust names the repository by its name alone (%s). GitHub writes the ids too for a repository created after 15 July 2026, and for an older one once it is renamed or transferred: its jobs could not become the role then. And a name can pass to another owner", list(names))
 		}
 	}
 	if len(s.condition(host+":aud", "StringEquals", "ForAnyValue:StringEquals")) == 0 {

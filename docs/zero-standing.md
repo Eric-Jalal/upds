@@ -594,7 +594,10 @@ the role before the grant.
 
 [deploy/aws-target](../deploy/aws-target) sets all of this up: the role with a trust that names
 one deploy workflow, a permissions boundary as the ceiling that AWS itself enforces (it holds
-even if the broker is taken over), and the three actions for the broker's role.
+even if the broker is taken over), and the three actions for the broker's role. GitHub writes the
+subject of a job's token in two forms, with and without the ids of the repository, and the trust
+has to have the one your repository gets: see
+[the two forms](../deploy/aws-target#the-two-forms-of-the-subject).
 
 ## Checking a setup: upds doctor
 
@@ -616,7 +619,7 @@ The deploy identity holds nothing between runs
   ok    the role has no managed policy and no inline policy of its own
 
 Only the pipeline can become the deploy identity
-  ok    only repo:acme/infra:environment:production can become the role, through token.actions.githubusercontent.com, and only in the workflow acme/infra/.github/workflows/deploy.yml@refs/heads/main
+  ok    only repo:acme@123456/infra@456789:environment:production can become the role, through token.actions.githubusercontent.com, and only in the workflow acme/infra/.github/workflows/deploy.yml@refs/heads/main
 
 A ceiling that people set
   warn  under the boundary the role may use actions that no ceiling limits, on named resources: iam:PassRole on arn:aws:iam::111122223333:role/shop/*
@@ -653,7 +656,7 @@ What it looks for:
 | Part | AWS | Google Cloud |
 |---|---|---|
 | The deploy identity holds nothing between runs | no managed policy, no inline policy other than a grant | no role on the project other than a grant role |
-| Only the pipeline can become it | the trust policy names one repository with one branch or environment, with `StringEquals`. No account, role, service or sign-in provider is trusted | the service account is bound to the pipeline's pool with one repository named, and the pool's providers have an attribute condition. Nobody holds a role that lets them act as it, on the account or on the project, and it has no key |
+| Only the pipeline can become it | the trust policy names one repository with one branch or environment, with `StringEquals`. No account, role, service or sign-in provider is trusted. A subject with the repository's name alone, where GitHub can write its ids too, is said | the service account is bound to the pipeline's pool with one repository named, and the pool's providers have an attribute condition. Nobody holds a role that lets them act as it, on the account or on the project, and it has no key |
 | A ceiling that people set | a permissions boundary that does not allow everything and that the role cannot lift. Under it, whatever the role makes or changes carries the ceiling, no ceiling can be taken off, and the actions AWS cannot tie to a ceiling (passing or assuming a role, keys and passwords of users, versions of policies, groups) are allowed on named resources only | not read yet: the ceiling there is an organisation policy |
 | The grantor cannot use what it grants | it can write a grant onto the deploy role and cannot change the role's trust, the ceiling, or itself | it may bind the grant roles only, and holds no role that lets it act as a service account |
 | Every grant ends by itself | every statement of a grant carries an end time, no further away than the longest grant upds writes | every binding of a grant role carries an end time as its only condition, no further away than that |

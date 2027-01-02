@@ -16,11 +16,12 @@ and the right the approval broker needs to grant to it.
 module "prod" {
   source = "github.com/Eric-Jalal/upds//deploy/aws-target"
 
-  name               = "terraform-apply"
-  github_repository  = "acme/infra"
-  github_environment = "production"
-  job_workflow_ref   = "acme/infra/.github/workflows/deploy.yml@refs/heads/main"
-  oidc_provider_arn  = aws_iam_openid_connect_provider.github.arn
+  name                  = "terraform-apply"
+  github_repository     = "acme/infra"
+  github_repository_ids = "123456/456789" # leave out for a repository whose subjects have no ids
+  github_environment    = "production"
+  job_workflow_ref      = "acme/infra/.github/workflows/deploy.yml@refs/heads/main"
+  oidc_provider_arn     = aws_iam_openid_connect_provider.github.arn
 
   # The most this stack may ever hold. There is no default.
   ceiling_allow = ["s3:*", "ec2:*", "lambda:*"]
@@ -43,6 +44,31 @@ over.
 
 The deploy role and its ceiling are created under the IAM path `/upds/`. The role keeps its name,
 and its ARN reads `role/upds/<name>` (output `deploy_role_arn`).
+
+## The two forms of the subject
+
+The role's trust names one subject: what GitHub writes into the token of the deploy job. GitHub
+writes it in one of two forms, and the trust has to have the one your repository gets.
+
+| The repository | The subject of a job in the environment `production` |
+|---|---|
+| was created after 15 July 2026, or was renamed or transferred after that day, or opted in | `repo:acme@123456/infra@456789:environment:production` |
+| any other | `repo:acme/infra:environment:production` |
+
+For the first form give `github_repository_ids`: the id of the owner, a slash, and the id of the
+repository. GitHub's API shows both for a repository, as `owner.id` and `id`
+(`https://api.github.com/repos/acme/infra`).
+
+With the wrong form the deploy job cannot become the role at all. That is also what happens to a
+role that was set up for the second form when its repository is renamed or moved: the next token
+has the ids. The form with the ids is the safer one. A name can pass to another owner, and the
+ids cannot. An older repository can opt in to it.
+
+What this rests on: [GitHub's reference page](https://docs.github.com/en/actions/reference/security/oidc)
+gives the date, who gets the form with the ids, and the form itself for a branch. It does not
+write it out for an environment. It says that the ids are part of the subject's `repo` segment,
+and the form in the table is read off that. Look at the subject of a token of your own before
+you rely on it.
 
 ## Why IAM is handled apart
 
@@ -83,4 +109,5 @@ the deploy role is denied every change to it.
 send: the trust, the boundary and the grantor's policy, and that slips are refused
 (`tests/target.tftest.hcl`). CI validates the module on Terraform 1.5.7, the oldest it supports,
 and runs the tests on 1.7.5 and on the newest, because the stand-in provider of the test
-framework came with 1.7. It has not been applied to a real account.
+framework came with 1.7. It has not been applied to a real account, and the form of the
+subject with the ids has not been seen in a real token.
