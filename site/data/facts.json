@@ -264,5 +264,6 @@
     "value": 15,
     "source": "Google Cloud IAM documentation, Use custom organization policies for allow policies: a new policy requires up to 15 minutes to take effect",
     "read": "2026-12-29"
-  }
+  },
+  "github_rule_wait_days": {"value": 30, "source": "docs.github.com, Configuring custom deployment protection rules: a job waits up to 30 days for the answer of a custom rule and then fails", "read": "2026-12-30"}
 }

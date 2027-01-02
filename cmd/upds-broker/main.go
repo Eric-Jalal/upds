@@ -300,6 +300,10 @@ func service(ctx context.Context, cfg *broker.Config, log *slog.Logger) (*broker
 		}
 		svc.Teams = app
 		svc.Changes = app
+		if cfg.GitHub.Webhook {
+			// The app is asked about the jobs GitHub holds, and answers.
+			svc.Deployments = app
+		}
 	}
 	n := &broker.Notifier{Config: cfg.Notify, Log: log, ApproveURL: svc.ApproveURL}
 	svc.Notify = n.Send
@@ -337,6 +341,13 @@ func serve(args []string) error {
 	if app, ok := svc.Teams.(*github.App); ok {
 		srv.SignIn = app
 	}
+	if cfg.GitHub != nil && cfg.GitHub.Webhook {
+		secret, err := webhookSecret()
+		if err != nil {
+			return err
+		}
+		srv.WebhookSecret = secret
+	}
 	targets := 0
 	if p, err := svc.Policy(ctx); err != nil {
 		if cfg.InStore() {
@@ -359,6 +370,12 @@ func serve(args []string) error {
 		for _, t := range p.Targets {
 			for _, note := range t.ExtraNotes() {
 				log.Warn("an extra permission of a target", "event", "policy.extra", "target", t.Name, "warning", note)
+			}
+			if t.Gate != nil && svc.Deployments == nil {
+				// The policy in the store has a gate, and this service was started without
+				// GitHub's events. A policy with a gate is not taken then, but one that was
+				// taken before still stands.
+				log.Warn("a target has a gate, and this service takes no events from GitHub (github: webhook is off): requests for the gate are refused", "event", "gate.off", "target", t.Name, "environment", t.Gate.Environment)
 			}
 		}
 	}
@@ -393,6 +410,16 @@ func serve(args []string) error {
 	return hs.Shutdown(shut)
 }
 
+// webhookSecret is the secret GitHub signs the app's events with, from the environment. A short
+// one is refused: whoever can guess it can make the service call GitHub at will.
+func webhookSecret() ([]byte, error) {
+	secret := os.Getenv("UPDS_GITHUB_WEBHOOK_SECRET")
+	if len(secret) < 16 {
+		return nil, errors.New("github: webhook is on, so UPDS_GITHUB_WEBHOOK_SECRET is required: the secret of the app's webhook, 16 characters or more (openssl rand -hex 32)")
+	}
+	return []byte(secret), nil
+}
+
 // githubApp builds the GitHub App client from the configuration and its secrets in the
 // environment.
 func githubApp(g *broker.GitHubConfig) (*github.App, error) {
@@ -416,7 +443,7 @@ func warnGitHubApp(ctx context.Context, cfg *broker.Config, svc *broker.Service,
 	if !ok {
 		return
 	}
-	perms, err := app.Permissions(ctx)
+	perms, events, err := app.Setup(ctx)
 	if err != nil {
 		log.Warn("cannot read the GitHub App's permissions", "event", "github.permissions", "error", err.Error())
 		return
@@ -429,6 +456,20 @@ func warnGitHubApp(ctx context.Context, cfg *broker.Config, svc *broker.Service,
 		if perms[need.perm] != "read" && perms[need.perm] != "write" {
 			log.Warn("the GitHub App lacks a permission", "event", "github.permissions", "permission", need.perm+": read", "effect", need.why)
 		}
+	}
+	if cfg.GitHub == nil || !cfg.GitHub.Webhook {
+		return
+	}
+	// For a gate: the app answers GitHub about the jobs it holds, and is asked by an event.
+	if perms["deployments"] != "write" {
+		log.Warn("the GitHub App lacks a permission", "event", "github.permissions", "permission", "deployments: write", "effect", "a job held at a gate cannot be started or rejected")
+	}
+	if perms["actions"] != "read" && perms["actions"] != "write" {
+		log.Warn("the GitHub App lacks a permission", "event", "github.permissions", "permission", "actions: read", "effect", "GitHub asks for it of an app that is a deployment protection rule")
+	}
+	if !slices.Contains(events, "deployment_protection_rule") {
+		log.Warn("the GitHub App is not subscribed to an event", "event", "github.events", "subscribe", "deployment_protection_rule",
+			"effect", "GitHub does not ask about the jobs it holds at a gate, and they wait for good")
 	}
 }
 
@@ -637,6 +678,9 @@ func describe(p *broker.Policy) {
 			t.Approvals, t.ApprovalsRisky, time.Duration(t.TTL), time.Duration(t.MaxTTL))
 		if t.RepeatWithin > 0 {
 			fmt.Printf("  no person is asked for what people approved within the last %s (repeat_within), unless it is risky or destroys\n", time.Duration(t.RepeatWithin))
+		}
+		if t.Gate != nil {
+			fmt.Printf("  the job that applies is held by GitHub at the environment %s of %s until the grant is made (gate)\n", t.Gate.Environment, t.Claims["repository"])
 		}
 		for _, note := range t.ExtraNotes() {
 			fmt.Println("  warning: " + note)

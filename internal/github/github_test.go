@@ -29,6 +29,12 @@ type fake struct {
 	revoked  atomic.Int32
 	verifier string // PKCE verifier the sign-in expects, from the challenge it saw
 	members  []string
+	// reviews are the answers to deployment protection rules the app sent, and refuse makes
+	// the next one fail with that status.
+	mu      sync.Mutex
+	reviews []review
+	refuse  int
+	asked   int // every call that reached the endpoint, taken or not
 }
 
 func (f *fake) handler() http.Handler {
@@ -56,6 +62,8 @@ func (f *fake) handler() http.Handler {
 		json.NewEncoder(w).Encode(out)
 	})
 	f.repoHandlers(mux)
+	f.reviewHandlers(mux)
+	f.runHandlers(mux)
 	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
 		sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))

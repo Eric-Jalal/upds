@@ -160,6 +160,10 @@ type GitHubConfig struct {
 	// same users' IDs: default https://token.actions.githubusercontent.com on github.com, and
 	// https://HOST/_services/token on GitHub Enterprise Server.
 	ActionsIssuer string `yaml:"actions_issuer"`
+	// Webhook says that the app sends its events to this service, at
+	// PUBLIC_URL/api/v1/github/webhook, signed with the secret in UPDS_GITHUB_WEBHOOK_SECRET.
+	// A target with a gate needs it: the event is how GitHub asks about a job it holds.
+	Webhook bool `yaml:"webhook"`
 }
 
 func (g *GitHubConfig) check() error {
@@ -174,10 +178,16 @@ func (g *GitHubConfig) check() error {
 	return nil
 }
 
-// Accepts checks that the broker can serve a policy: approver teams need the GitHub App.
+// Accepts checks that the broker can serve a policy: approver teams need the GitHub App, and a
+// target with a gate needs the app's events as well.
 func (c *Config) Accepts(p *Policy) error {
 	if len(p.Teams) > 0 && c.GitHub == nil {
 		return fmt.Errorf("the policy names GitHub teams (%s): configure the broker's github app first", strings.Join(p.Teams, ", "))
+	}
+	for _, t := range p.Targets {
+		if t.Gate != nil && (c.GitHub == nil || !c.GitHub.Webhook) {
+			return fmt.Errorf("target %q has a gate: configure the broker's github app with webhook: true first, so that GitHub can ask about the jobs it holds", t.Name)
+		}
 	}
 	return nil
 }
@@ -290,6 +300,44 @@ type Target struct {
 	// RequireLock takes requests only from the comment flow on a pull request: the pull request
 	// must hold the target's lock (/upds plan), and an apply must be of the plan it recorded.
 	RequireLock bool `yaml:"require_lock"`
+	// Gate lets GitHub hold the job that applies, with no runner, until the run's request is
+	// granted (see gate.go).
+	Gate *TargetGate `yaml:"gate"`
+}
+
+// TargetGate names the GitHub environment whose deployment protection rule the broker's GitHub
+// App is. A job that names this environment is held by GitHub. The broker tells GitHub to start
+// it when the request of its run is granted, and to reject it when the request ends otherwise.
+type TargetGate struct {
+	Environment string `yaml:"environment"`
+}
+
+// repositoryName is a repository as GitHub writes it, with nothing a pattern could be made of.
+var repositoryName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$`)
+
+// check holds a gate to what it needs of its target.
+//
+// GitHub asks about a repository and an environment, and the target is found by the two. So the
+// target names one repository, exactly. The job that asks runs outside the environment and the
+// job that applies runs inside it, and the claims sub and environment differ between the two: a
+// target that pinned one of them would turn one of the two jobs away.
+func (g *TargetGate) check(t *Target) error {
+	if g.Environment == "" || len(g.Environment) > 255 || strings.TrimSpace(g.Environment) != g.Environment ||
+		strings.ContainsFunc(g.Environment, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return fmt.Errorf("environment: the name of a GitHub environment is required")
+	}
+	if !repositoryName.MatchString(t.Claims["repository"]) {
+		return fmt.Errorf("the target has to name one repository under claims (repository: owner/name, no pattern): GitHub asks about a repository and an environment")
+	}
+	for _, claim := range []string{"sub", "environment"} {
+		if _, ok := t.Claims[claim]; ok {
+			return fmt.Errorf("the target cannot pin the claim %s: the job that asks runs outside the environment and the job that applies inside it, so the two differ in it", claim)
+		}
+	}
+	if t.RequireLock {
+		return fmt.Errorf("a target with require_lock takes its requests from pull request comments and cannot have a gate")
+	}
+	return nil
 }
 
 // GCPTarget grants through a project-level custom role bound with an expiry condition.
@@ -503,6 +551,7 @@ func (p *Policy) check(inStore bool) error {
 		return fmt.Errorf("at least one target is required")
 	}
 	names := map[string]bool{}
+	gates := map[string]string{} // repository and environment -> target
 	for _, t := range p.Targets {
 		if err := t.check(approvers, teams); err != nil {
 			return fmt.Errorf("target %q: %w", t.Name, err)
@@ -511,6 +560,15 @@ func (p *Policy) check(inStore bool) error {
 			return fmt.Errorf("target %q listed twice", t.Name)
 		}
 		names[t.Name] = true
+		if t.Gate == nil {
+			continue
+		}
+		// GitHub takes names of repositories and environments without regard to case.
+		at := strings.ToLower(t.Claims["repository"] + "\n" + t.Gate.Environment)
+		if other, taken := gates[at]; taken {
+			return fmt.Errorf("target %q: the environment %s of %s is the gate of target %q already", t.Name, t.Gate.Environment, t.Claims["repository"], other)
+		}
+		gates[at] = t.Name
 	}
 	if inStore || p.Admins != nil {
 		if err := p.checkAdmins(approvers, teams); err != nil {
@@ -728,6 +786,11 @@ func (t *Target) check(approvers map[string]string, teams map[string]bool) error
 	if t.Slots < 1 || t.Slots > 20 {
 		return fmt.Errorf("slots: between 1 and 20")
 	}
+	if t.Gate != nil {
+		if err := t.Gate.check(t); err != nil {
+			return fmt.Errorf("gate: %w", err)
+		}
+	}
 	if d := time.Duration(t.RepeatWithin); d != 0 && (d < time.Hour || d > MaxRepeat) {
 		return fmt.Errorf("repeat_within %s: between 1h and %s, or leave it out", d, MaxRepeat)
 	}
@@ -813,7 +876,8 @@ func (t *Target) Digest() string {
 		Ceiling               *Ceiling    `json:",omitempty"`
 		Grantor               []string    `json:",omitempty"`
 		Kubernetes            *KubeTarget `json:",omitempty"`
-	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling.Sorted(), t.Grantor.sorted(), t.Kubernetes})
+		Gate                  *TargetGate `json:",omitempty"`
+	}{t.Platform, t.GCP, t.AWS, t.Claims, t.TTL, t.MaxTTL, t.Extra, t.DenyRisky, t.FailClosed, t.Tool, t.RequireLock, t.Ceiling.Sorted(), t.Grantor.sorted(), t.Kubernetes, t.Gate})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

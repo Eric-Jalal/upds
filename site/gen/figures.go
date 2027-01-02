@@ -290,6 +290,7 @@ func (f *figures) funcs() template.FuncMap {
 		"figRaster":    f.raster,
 		"figPlanes":    f.planes,
 		"figEnds":      f.ends,
+		"figGate":      f.gate,
 		"figDocuments": f.documents,
 		"figReaders":   f.readers,
 		// One request of the conformance vectors, with the text its digest is taken over.

@@ -80,6 +80,11 @@ For teams that keep their Atlantis server, a [workflow](integrations/atlantis) p
 approval in front of `atlantis apply`: the server holds nothing between runs, and an apply gets
 the permissions of its plan for the time it runs.
 
+On GitHub no runner has to wait for the approval. With a [gate](docs/gate.md), the job that
+applies names a GitHub environment and GitHub holds it. The approval service tells GitHub to
+start it once the grant is made, and the job then takes over the request and the saved plan,
+which the service kept sealed in between.
+
 ## Useful before providers adopt it
 
 Until a provider ships its own declaration, upds uses catalogs it builds from what is public:
@@ -177,6 +182,8 @@ The broker's container image is built from [Dockerfile.broker](Dockerfile.broker
 | `upds request plan.json --plan-file tf.plan` | ask the broker for the apply's permissions; wait for the phone approval |
 | `upds request --phase plan` | ask for the reads a plan needs, before planning |
 | `upds done` | end the run's grant |
+| `upds request plan.json --plan-file tf.plan --gate` | ask and return at once: GitHub holds the job that applies until the grant is made ([docs](docs/gate.md)) |
+| `upds request --claim --plan-file tf.plan` | in the job GitHub held: take the run's request over, with the saved plan the service kept |
 | `upds run plan.json --plan-file tf.plan -- terraform apply tf.plan` | ask, run the command once granted, and end the grant when it is over, whatever it did. For runners with no step that always runs last, such as [Atlantis](integrations/atlantis) |
 | `upds grant`, `wait`, `revoke`, `exec` | time-boxed grants without a broker ([docs/ci.md](docs/ci.md)) |
 | `upds verify plan.json apply.log` | declared versus observed permissions |

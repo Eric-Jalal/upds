@@ -107,8 +107,7 @@ func cmdPolicy(args []string, stdout io.Writer) error {
 	}
 	doc, err := poll(ctx, rec, *wait, stdout)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		withdraw(rec)
-		return exitCode{exitDenied, "stopped waiting; the proposal was withdrawn"}
+		return exitCode{exitDenied, "stopped waiting; " + withdraw(rec, "the proposal")}
 	}
 	if err != nil {
 		return err

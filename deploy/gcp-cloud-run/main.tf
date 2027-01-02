@@ -78,6 +78,16 @@ variable "github_app" {
   type        = bool
   default     = false
 }
+variable "github_webhook" {
+  description = "A gate, by which GitHub holds the job that applies: a secret for the GitHub App's webhook secret. Needs github_app"
+  type        = bool
+  default     = false
+}
+variable "sweep_by_scheduler" {
+  description = "Call the service's sweep every minute from Cloud Scheduler. Cloud Run by default gives a service CPU only while it answers a request, so the service's own clock does not tick in between. A gate needs the sweep to come by: it tries an answer to GitHub again and rejects a job whose request has ended"
+  type        = bool
+  default     = false
+}
 
 locals {
   # Every grant slot's role: upds_<target> for slot 0, upds_<target>_<n> for the others.
@@ -182,11 +192,12 @@ resource "google_storage_bucket" "state" {
   lifecycle_rule {
     condition {
       age            = 400
-      matches_prefix = ["requests/", "sessions/", "runs/", "open/", "enroll-used/", "orders/", "receipts/", "polls/"]
+      matches_prefix = ["requests/", "sessions/", "runs/", "open/", "enroll-used/", "orders/", "receipts/", "polls/", "gate/", "gate-open/", "gate-run/"]
     }
     action { type = "Delete" }
   }
-  # Saved plans of the comment flow, sealed: useless once their lock (7 days) is gone.
+  # Saved plans, sealed: of the comment flow, useless once their lock (7 days) is gone, and of
+  # requests at a gate, which the service deletes itself when the request ends.
   lifecycle_rule {
     condition {
       age            = 30
@@ -223,11 +234,20 @@ resource "google_secret_manager_secret" "config" {
 # With github_app: the GitHub App's private key (PEM) and client secret. Add their values by hand:
 #   gcloud secrets versions add upds-broker-github-key --data-file=app.private-key.pem
 #   printf %s "$CLIENT_SECRET" | gcloud secrets versions add upds-broker-github-client-secret --data-file=-
+# With github_webhook: the secret GitHub signs the app's events with (webhook: true in broker.yaml):
+#   openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add upds-broker-github-webhook-secret --data-file=-
+# The same value goes into the app's settings as its webhook secret, and the webhook URL there is
+# the broker's URL followed by /api/v1/github/webhook.
 locals {
-  github_secrets = var.github_app ? {
-    UPDS_GITHUB_APP_KEY       = "upds-broker-github-key"
-    UPDS_GITHUB_CLIENT_SECRET = "upds-broker-github-client-secret"
-  } : {}
+  github_secrets = merge(
+    var.github_app ? {
+      UPDS_GITHUB_APP_KEY       = "upds-broker-github-key"
+      UPDS_GITHUB_CLIENT_SECRET = "upds-broker-github-client-secret"
+    } : {},
+    var.github_app && var.github_webhook ? {
+      UPDS_GITHUB_WEBHOOK_SECRET = "upds-broker-github-webhook-secret"
+    } : {},
+  )
 }
 
 resource "google_secret_manager_secret" "github" {
@@ -349,6 +369,23 @@ resource "google_service_account_iam_member" "ci_becomes_apply" {
   service_account_id = google_service_account.apply.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.ci.name}/attribute.repository/${var.github_repository}"
+}
+
+# With sweep_by_scheduler: a job that calls the service's sweep every minute. The call carries no
+# identity and needs none: it makes the service do what it does by itself, at most once in half a
+# minute, and the answer tells nothing.
+resource "google_cloud_scheduler_job" "sweep" {
+  count            = var.sweep_by_scheduler ? 1 : 0
+  project          = var.project
+  region           = var.region
+  name             = "upds-broker-sweep"
+  description      = "Makes the upds approval service sweep"
+  schedule         = "* * * * *"
+  attempt_deadline = "60s"
+  http_target {
+    http_method = "POST"
+    uri         = "${google_cloud_run_v2_service.broker.uri}/api/v1/sweep"
+  }
 }
 
 output "ceiling_constraint" {

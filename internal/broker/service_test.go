@@ -51,9 +51,20 @@ type fakeGranter struct {
 	grants  []*grant.Record
 	revoked []string
 	fail    error
+	// revokeFail makes the taking away of grants fail. revoking is called while one is taken
+	// away, and hang may hold that up for a grant, for as long as its context lasts.
+	revokeFail error
+	revoking   func()
+	hang       func(ctx context.Context, id string) error
+	// granting is called in the place of making a grant. cutShort is for a test to use in it.
+	granting func(ctx context.Context) error
+	cutShort func()
 }
 
-func (f *fakeGranter) Grant(_ context.Context, t *Target, r *Request) (*grant.Record, error) {
+func (f *fakeGranter) Grant(ctx context.Context, t *Target, r *Request) (*grant.Record, error) {
+	if f.granting != nil {
+		return nil, f.granting(ctx)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail != nil {
@@ -65,9 +76,20 @@ func (f *fakeGranter) Grant(_ context.Context, t *Target, r *Request) (*grant.Re
 	return rec, nil
 }
 
-func (f *fakeGranter) Revoke(_ context.Context, rec *grant.Record) error {
+func (f *fakeGranter) Revoke(ctx context.Context, rec *grant.Record) error {
+	if f.hang != nil {
+		if err := f.hang(ctx, rec.ID); err != nil {
+			return err
+		}
+	}
+	if f.revoking != nil {
+		f.revoking()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.revokeFail != nil {
+		return f.revokeFail
+	}
 	f.revoked = append(f.revoked, rec.ID)
 	return nil
 }

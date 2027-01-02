@@ -441,6 +441,9 @@ func putJSON(ctx context.Context, s Store, key string, v any, ifVersion string) 
 	return s.Put(ctx, key, b, ifVersion)
 }
 
+// updatePause is the longest pause before the second try of an update that met another writer.
+var updatePause = 15 * time.Millisecond
+
 // update applies fn to the stored value and writes it back, retrying on concurrent changes.
 func update[T any](ctx context.Context, s Store, key string, fn func(*T) error) (*T, error) {
 	for attempt := 0; attempt < 20; attempt++ {
@@ -458,7 +461,7 @@ func update[T any](ctx context.Context, s Store, key string, fn func(*T) error) 
 			return nil, err
 		}
 		// Back off by a random amount that grows with each attempt, so writers spread out.
-		time.Sleep(time.Duration(rand.Int64N(int64(attempt+1)*int64(15*time.Millisecond))) + time.Millisecond)
+		time.Sleep(time.Duration(rand.Int64N(int64(attempt+1)*int64(updatePause)+1)) + updatePause/15)
 	}
 	return nil, ErrConflict
 }

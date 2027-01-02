@@ -22,6 +22,14 @@ policy: store
 #   app_id: "123456"
 #   installation_id: 7890123
 #   client_id: Iv23liREPLACE
+#   # A gate (gate: in a target of the policy): GitHub holds the job that applies, with no
+#   # runner, until the grant is made. The app then also needs the repository permissions
+#   # "Deployments: read and write" and "Actions: read", the event "Deployment protection rule",
+#   # and its webhook set to this service's URL followed by /api/v1/github/webhook, with the
+#   # secret that is in upds-broker-github-webhook-secret (github_webhook = true in main.tf).
+#   # With a gate the service's sweep has to come by every minute, also when nobody calls the
+#   # service: sweep_by_scheduler = true in main.tf.
+#   webhook: true
 
 notify:
   ntfy: [https://ntfy.sh/REPLACE-WITH-A-LONG-RANDOM-TOPIC]

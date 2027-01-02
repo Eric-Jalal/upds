@@ -94,7 +94,8 @@ type Request struct {
 	CodeFailures map[string]int `json:"code_failures,omitempty"`
 	// Slot is the target's grant slot this request's grant uses.
 	Slot int `json:"slot,omitempty"`
-	// EndRequested records that the run ended while the grant was being made.
+	// EndRequested records that the request is to end: its run ended, or asked again, while the
+	// grant was being made or was there. The grant is taken away right after that.
 	EndRequested bool              `json:"end_requested,omitempty"`
 	Events       []Event           `json:"events,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
@@ -130,6 +131,8 @@ type Request struct {
 	ReportedDropped []string `json:"reported_dropped,omitempty"`
 	// Policy is the proposed policy of a request of kind "policy".
 	Policy *PolicyChange `json:"policy,omitempty"`
+	// Gate is set on a request whose job is held by GitHub until the grant is made (gate.go).
+	Gate *RequestGate `json:"gate,omitempty"`
 }
 
 // Decision is an approver's yes or no.
@@ -340,4 +343,15 @@ func flatten(claims map[string]any) map[string]string {
 		out[k] = s
 	}
 	return out
+}
+
+// decided is when the last approval of a request came in, and when it was made if none has.
+func (r *Request) decided() time.Time {
+	at := r.Created
+	for _, d := range r.Approvals {
+		if d.At.After(at) {
+			at = d.At
+		}
+	}
+	return at
 }

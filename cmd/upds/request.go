@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +33,43 @@ type requestRecord struct {
 	Broker    string `json:"broker"`
 	ID        string `json:"id"`
 	PollToken string `json:"poll_token"`
+	// Claimed is the target a request was taken over for at its gate (--claim). Empty: the
+	// job made the request itself.
+	Claimed string `json:"claimed,omitempty"`
+	// Trying are poll tokens of claims that have had no answer yet, the latest last. They are
+	// written down before the claim is sent: if the service takes it and the answer is lost,
+	// one of them is what the request answers to. With none of them known, nobody could end it.
+	Trying []string `json:"trying,omitempty"`
+	// Audience is what the job's own token is made out to, where that is not the address of
+	// the approval service. It is for asking which request the tokens above hold.
+	Audience string `json:"audience,omitempty"`
+}
+
+// empty reports a record that holds nothing: there is none, or it is no record.
+func (r requestRecord) empty() bool { return r.ID == "" && len(r.Trying) == 0 }
+
+// tokens are the poll tokens the record has.
+func (r requestRecord) tokens() []string {
+	if r.PollToken == "" {
+		return r.Trying
+	}
+	return append([]string{r.PollToken}, r.Trying...)
+}
+
+// readRecord reads the record a job has. A file that is not there, or that is no record, holds
+// nothing. One that is there and cannot be read is an error: it may hold a request.
+func readRecord(path string) (rec requestRecord, err error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return rec, nil
+	}
+	if err != nil {
+		return rec, err
+	}
+	if json.Unmarshal(raw, &rec) != nil || rec.Broker == "" || rec.empty() {
+		return requestRecord{}, nil
+	}
+	return rec, nil
 }
 
 // requestFlags are what `upds request` and `upds run` take to ask the broker.
@@ -45,6 +84,8 @@ type requestFlags struct {
 	pr                        *int
 	atlantis                  *bool
 	reported                  keyValues
+	// gate asks and returns, claim takes over what a run asked with gate (a target with a gate).
+	gate, claim *bool
 }
 
 func (f *requestFlags) register(fs *flag.FlagSet) {
@@ -67,6 +108,8 @@ func (f *requestFlags) register(fs *flag.FlagSet) {
 	f.pr = fs.Int("pr", 0, "the pull request of the /upds comment flow (a target with require_lock)")
 	f.atlantis = fs.Bool("atlantis", false, "report the pull request, commit and commenter from Atlantis's variables")
 	fs.Var(&f.reported, "reported", "name=value the runner reports about the run and its token does not prove (repeatable): pull_request, commit, commenter, ...")
+	f.gate = fs.Bool("gate", false, "a target with a gate: ask and return at once. GitHub holds the job that names the gate's environment and starts it when the request is granted")
+	f.claim = fs.Bool("claim", false, "a target with a gate: take over the request this run made with --gate, in the job that names the gate's environment (with --plan-file, and no plan JSON)")
 }
 
 // envDuration is a duration from the environment, or the default when the variable is not set.
@@ -250,7 +293,7 @@ func cmdRequest(args []string, stdout io.Writer) error {
 // something has to end the request whatever came after.
 func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) (rec requestRecord, err error) {
 	brokerURL, target, phase, planFile, typesFrom, types, ttl := f.brokerURL, f.target, f.phase, f.planFile, f.typesFrom, f.types, f.ttl
-	wait, audience, tokenEnv, waitIAM, pr := f.wait, f.audience, f.tokenEnv, f.waitIAM, f.pr
+	audience, tokenEnv, pr := f.audience, f.tokenEnv, f.pr
 	out := f.record()
 	if f.envErr != nil && !f.given("wait-iam") {
 		// A setting that cannot be read is said. One the command line replaces does no harm.
@@ -262,6 +305,16 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	base := strings.TrimSuffix(*brokerURL, "/")
 	if u, err := url.Parse(base); err != nil || (u.Scheme != "https" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
 		return rec, exitCode{exitUsage, "request: --broker must be an https URL"}
+	}
+	switch {
+	case *f.gate && *f.claim:
+		return rec, exitCode{exitUsage, "request: --gate asks and --claim takes over what was asked. One job does one of the two"}
+	case (*f.gate || *f.claim) && *phase != "apply":
+		return rec, exitCode{exitUsage, "request: --gate and --claim are for the apply. The reads of a plan are waited for by the job that asks: leave the flag out"}
+	case *f.gate && *planFile == "":
+		return rec, exitCode{exitUsage, "request: --gate needs --plan-file. The approval service keeps the saved plan, and the job that applies gets exactly it"}
+	case *f.claim:
+		return f.take(ctx, base, pos, stdout)
 	}
 	body := map[string]any{"target": *target, "phase": *phase}
 	if *pr > 0 {
@@ -280,6 +333,11 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	if *ttl != "" {
 		body["ttl"] = *ttl
 	}
+	if *f.gate {
+		// The approval service makes this the request of the run at the target's gate, and
+		// refuses it for a target that has none: nothing would start the job that applies.
+		body["gate"] = true
+	}
 	switch *phase {
 	case "apply":
 		if len(pos) != 1 {
@@ -297,6 +355,11 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 		if *planFile != "" {
 			if hashed, err = os.ReadFile(*planFile); err != nil {
 				return rec, err
+			}
+			if *f.gate && len(hashed) > maxKeptPlan {
+				// Said before anybody is asked to approve a request whose plan the job
+				// that applies could never get.
+				return rec, exitCode{exitUsage, fmt.Sprintf("request: the saved plan has %d MiB, and the approval service keeps a plan of up to %d MiB for the job that applies. Ask without --gate, and let this job wait and apply", len(hashed)>>20, maxKeptPlan>>20)}
 			}
 		} else {
 			fmt.Fprintln(os.Stderr, "upds: no --plan-file: the approver sees the hash of the plan JSON, not of the saved plan")
@@ -327,11 +390,19 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 
 	// The job's earlier request (the plan phase) is chained to this one, proved by its poll token;
 	// the broker revokes its grant when this one is granted, denied or ended.
-	if raw, err := os.ReadFile(out); err == nil {
-		var prev requestRecord
-		if json.Unmarshal(raw, &prev) == nil && prev.Broker == base && prev.ID != "" {
-			body["previous"] = map[string]string{"id": prev.ID, "poll_token": prev.PollToken}
-		}
+	prev, err := readRecord(out)
+	switch {
+	case err != nil:
+		return rec, fmt.Errorf("the record of this job's earlier request: %w", err)
+	case len(prev.Trying) > 0 && !*f.gate:
+		// (With --gate nothing is written to the record.)
+		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s has a claim that got no answer, and a request may have been taken by it. Run upds done first, or keep this one elsewhere with -o", out)}
+	case prev.Claimed != "" && prev.Claimed != *target && !*f.gate:
+		// Requests of two targets are not chained. Written over, the grant of the one this job
+		// took over would stay with nobody left to end it.
+		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds request %s, which was taken over for target %s, by this job or by an earlier one on this machine. End it with upds done, or keep this one elsewhere with -o", out, prev.ID, prev.Claimed)}
+	case prev.ID != "" && prev.Broker == base:
+		body["previous"] = map[string]string{"id": prev.ID, "poll_token": prev.PollToken}
 	}
 	aud := *audience
 	if aud == "" {
@@ -349,17 +420,31 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	}
 	rec = requestRecord{Broker: base, ID: str(created["id"]), PollToken: str(created["poll_token"])}
 	if ctx.Err() != nil {
-		withdraw(rec)
-		return rec, exitCode{exitDenied, "stopped before the request was sent on; it was withdrawn"}
+		return rec, exitCode{exitDenied, "stopped before the request was sent on; " + withdraw(rec, "it")}
 	}
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		fmt.Fprintf(stdout, "::add-mask::%s\n", rec.PollToken)
 	}
-	if err := writeRequestRecord(out, rec); err != nil {
-		return rec, err
+	environment := ""
+	if g, _ := created["gate"].(map[string]any); g != nil {
+		environment = str(g["environment"])
 	}
-	if *f.atlantis {
-		pruneRecords(out)
+	if *f.gate && environment == "" {
+		// An approval service from before gates: it made a request that waits for this job,
+		// and nothing would ever start the job that applies. Said now, and the request taken back.
+		return requestRecord{}, exitCode{1, "the approval service made no request for the gate, so no job is held for it. " + withdraw(rec, "The request") + ". Is the service older than this upds?"}
+	}
+	if !*f.gate {
+		// With --gate the request is not kept here. It belongs to the job that applies, which
+		// takes it over with its own token. A record left in this job would let a later upds
+		// done withdraw it, and one swept into an artifact would hand its token around. The
+		// record of the plan's reads, if there is one, stays, and upds done ends those.
+		if err := writeRequestRecord(out, rec); err != nil {
+			return rec, err
+		}
+		if *f.atlantis {
+			pruneRecords(out)
+		}
 	}
 	if list, _ := created["reported_dropped"].([]any); len(list) > 0 {
 		dropped := toStrings(list)
@@ -379,25 +464,373 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 	perms, _ := created["permissions"].([]any)
 	fmt.Fprintf(stdout, "upds: asked %s for %d %s permissions (%v risky) on target %s, granted to %s\n",
 		base, len(perms), str(created["platform"]), created["risky"], *target, str(created["grantee"]))
+	if *f.gate {
+		// A rule of the policy may have decided the request at once, and the grant may have
+		// failed: then there is nothing to keep a plan for, and that is what is said.
+		switch status := str(created["status"]); status {
+		case "pending", "granting", "granted":
+		case "failed":
+			return requestRecord{}, exitCode{1, "approved, but the broker could not grant: " + str(created["error"])}
+		default:
+			return requestRecord{}, exitCode{exitDenied, "request " + status}
+		}
+		// The saved plan goes to the approval service, which keeps it sealed and hands it to
+		// the job that applies and to nobody else. It is not left as an artifact of the run.
+		if err := keepPlan(ctx, rec, *planFile); err != nil {
+			// Said as it went: a request that could not be withdrawn still stands, and can
+			// still be approved.
+			return requestRecord{}, fmt.Errorf("the approval service did not take the saved plan, and %s: %w", withdraw(rec, "the request"), err)
+		}
+		if ctx.Err() != nil {
+			// Told to stop while the plan was on its way. Nothing of the request stays in
+			// this job that could take it back later.
+			return requestRecord{}, exitCode{exitDenied, "stopped while the plan was sent; " + withdraw(rec, "the request")}
+		}
+		fmt.Fprintf(stdout, "upds: the approval service keeps the plan %.12s, sealed, for the job that applies\n", f.approvedSum)
+	}
+	if *f.gate && str(created["status"]) != "pending" {
+		// A rule of the policy decided at once: nobody has to be asked.
+		fmt.Fprintf(stdout, "upds: the request is %s already. GitHub starts the job that names the environment %s when it has asked about it\n", str(created["status"]), environment)
+		return requestRecord{}, nil
+	}
 	fmt.Fprintf(stdout, "upds: approve on your phone: %s\n", link)
 	announce(link, len(perms), *target)
-
-	doc, err := poll(ctx, rec, *wait, stdout)
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		withdraw(rec)
-		return rec, exitCode{exitDenied, "stopped waiting; the request was withdrawn"}
+	if *f.gate {
+		fmt.Fprintf(stdout, "upds: not waiting here. GitHub holds the job that names the environment %s, and starts it when the request is granted\n", environment)
+		return requestRecord{}, nil
 	}
+	return rec, f.await(ctx, rec, stdout)
+}
+
+// take hands the request this run made with --gate over to this job, which GitHub has let into
+// the gate's environment. The job proves that with its own token, and names the plan it is about
+// to apply: the service hands nothing over for another plan than the approved one. From here on
+// the request is this job's, to wait for and to end.
+func (f *requestFlags) take(ctx context.Context, base string, pos []string, stdout io.Writer) (rec requestRecord, err error) {
+	if len(pos) != 0 {
+		return rec, exitCode{exitUsage, "request: --claim takes over a request that was made already. Give no plan JSON, only --plan-file"}
+	}
+	if *f.planFile == "" {
+		return rec, exitCode{exitUsage, "request: --claim needs --plan-file: the saved plan this job is about to apply, or where to put the one the approval service keeps"}
+	}
+	// A job that holds the plan names its digest, and nothing is handed over for another plan.
+	// A job that holds none gets the plan the approval service keeps.
+	body := map[string]any{"target": *f.target}
+	raw, err := os.ReadFile(*f.planFile)
+	held := err == nil
+	switch {
+	case held:
+		sum := sha256.Sum256(raw)
+		f.approvedPath, f.approvedSum = *f.planFile, hex.EncodeToString(sum[:])
+		body["plan_sha256"] = f.approvedSum
+	case !errors.Is(err, os.ErrNotExist):
+		return rec, err
+	}
+	if !held {
+		// The service will send the plan, and a request is taken once. So it is made sure now
+		// that the plan can be written where it has to go.
+		if err := room(*f.planFile); err != nil {
+			return rec, fmt.Errorf("the plan could not be written to %s, so nothing is taken over: %w", *f.planFile, err)
+		}
+	}
+	// What the job holds already, by its record.
+	//
+	// A request it took over for this target: the step is run again, or upds run follows upds
+	// request. The service gives it back by the token it answers to. It is not ended and taken
+	// anew: ended, it is gone.
+	//
+	// Any other request, such as one for the reads of a plan: its record is not written over,
+	// because its grant would stay behind with nobody left who could end it. And it is not
+	// ended here either: a claim that is refused has changed nothing.
+	earlier, err := readRecord(f.record())
+	ours := earlier.Broker == base && earlier.Claimed == *f.target
+	switch {
+	case err != nil:
+		return rec, fmt.Errorf("the record of this job's earlier request: %w", err)
+	case earlier.empty() || ours:
+	case earlier.Broker != base:
+		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds a request of another approval service (%s). End it with upds done, or keep this one elsewhere with -o", f.record(), earlier.Broker)}
+	case earlier.Claimed != "":
+		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds request %s, which this job took over for target %s. End it with upds done, or keep the one that is taken over now elsewhere with -o", f.record(), earlier.ID, earlier.Claimed)}
+	default:
+		return rec, exitCode{exitUsage, fmt.Sprintf("request: %s holds request %s, which this job made before. End it with upds done, or keep the one that is taken over elsewhere with -o", f.record(), earlier.ID)}
+	}
+	aud := *f.audience
+	if aud == "" {
+		aud = base
+	}
+	token, err := ciToken(ctx, aud, *f.tokenEnv, *f.tokenFile)
 	if err != nil {
 		return rec, err
+	}
+	// The job makes a poll token up for this claim and sends its digest. The tokens of its
+	// record go along as what it holds: they can get it a request back, and never take one. The
+	// record lies in the job's folder, often in the checkout, and a token that somebody else put
+	// there must not become the one a request answers to.
+	fresh, err := newPollToken()
+	if err != nil {
+		return rec, err
+	}
+	body["poll_hash"] = digestOf(fresh)
+	known := earlier.tokens()
+	if len(known) > 0 {
+		var hashes []string
+		for _, t := range known {
+			hashes = append(hashes, digestOf(t))
+		}
+		body["held_hashes"] = hashes
+	}
+	// Written down before it is sent. A record that cannot be written stops the job here, with
+	// nothing taken. And a claim that is taken and whose answer is lost is not lost itself.
+	trying := earlier
+	trying.Broker, trying.Claimed, trying.Audience = base, *f.target, *f.audience
+	trying.Trying = append(slices.Clone(earlier.Trying), fresh)
+	if n := len(trying.Trying); n > maxTrying {
+		trying.Trying = trying.Trying[n-maxTrying:]
+	}
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		fmt.Fprintf(stdout, "::add-mask::%s\n", fresh)
+	}
+	if err := writeRequestRecord(f.record(), trying); err != nil {
+		return rec, fmt.Errorf("the record of the request could not be written, so nothing is taken over: %w", err)
+	}
+	// Not cut short by a stop signal: whether the request was taken would not be known.
+	var taken map[string]any
+	if err := tryAgain("the claim", func() error {
+		return call(context.WithoutCancel(ctx), http.MethodPost, base+"/api/v1/gate/claim", token, body, &taken)
+	}); err != nil {
+		if refused(err) {
+			// Nothing was taken by this claim. The record goes back to what it was.
+			if earlier.empty() {
+				os.Remove(f.record())
+			} else if werr := writeRequestRecord(f.record(), earlier); werr != nil {
+				fmt.Fprintln(os.Stderr, "upds: the record could not be put back:", werr)
+			}
+			return rec, err
+		}
+		return rec, fmt.Errorf("the claim got no answer, so the request of this run may have been taken by it. Run the step again, or end it with upds done: %w", err)
+	}
+	poll := fresh
+	if h := str(taken["held_hash"]); h != "" {
+		i := slices.IndexFunc(known, func(t string) bool { return digestOf(t) == h })
+		if i < 0 {
+			return rec, fmt.Errorf("the approval service answered with a token this job does not have")
+		}
+		poll = known[i]
+	}
+	rec = requestRecord{Broker: base, ID: str(taken["id"]), PollToken: poll, Claimed: *f.target, Audience: *f.audience}
+	if err := writeRequestRecord(f.record(), rec); err != nil {
+		// The record still has the token the request answers to, by which upds done finds it.
+		return rec, fmt.Errorf("the record of request %s could not be written: %w", rec.ID, err)
+	}
+	if earlier.ID != "" && earlier.ID != rec.ID {
+		// The record was of a request another run took over, left behind by a job that never
+		// ended it. Its token is here and its job is gone, so it is ended now.
+		if status, err := endRequest(earlier); err != nil {
+			fmt.Fprintf(os.Stderr, "upds: request %s, which an earlier run left in %s, could not be ended: %v. Its grant runs out by itself\n", earlier.ID, f.record(), err)
+		} else {
+			fmt.Fprintf(stdout, "upds: request %s, which an earlier run left in %s, is %s\n", earlier.ID, f.record(), status)
+		}
+	}
+	if approved := str(taken["plan_sha256"]); held && approved != f.approvedSum {
+		// The service refuses a claim for another plan than the approved one. This is the
+		// same look from this side: nothing is run under a grant for any other plan, nor
+		// when the service does not say which plan was approved.
+		return rec, fmt.Errorf("the plan in %s has the SHA-256 %s, and the approved plan has %q. Nothing is run", *f.planFile, f.approvedSum, approved)
+	}
+	perms, _ := taken["permissions"].([]any)
+	fmt.Fprintf(stdout, "upds: took over request %s of this run: %d %s permissions on target %s, granted to %s\n",
+		rec.ID, len(perms), str(taken["platform"]), *f.target, str(taken["grantee"]))
+	if !held {
+		// From here on the request is this job's, and whoever called ends it whatever comes.
+		if err := f.fetchPlan(ctx, rec, str(taken["plan_sha256"]), stdout); err != nil {
+			return rec, err
+		}
+	}
+	if str(taken["status"]) == "pending" {
+		// GitHub did not hold this job: the environment has no rule of the approval service.
+		fmt.Fprintf(stdout, "upds: the request is not decided yet, so this job waits here. Approve on your phone: %s\n", str(taken["approve_url"]))
+	}
+	return rec, f.await(ctx, rec, stdout)
+}
+
+// newPollToken makes a poll token up: 32 bytes of the system's randomness.
+func newPollToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// maxKeptPlan is the largest saved plan the approval service keeps for a request at a gate
+// (broker.MaxKeptPlan: a test holds the two together).
+const maxKeptPlan = 31 << 20
+
+// maxTrying is how many claims without an answer a record remembers.
+const maxTrying = 8
+
+// claimTries is how often a call at the gate is made when the service cannot be reached or
+// fails: the first time and two more.
+const claimTries = 3
+
+// claimPause is the time between two tries.
+var claimPause = 2 * time.Second
+
+// refused reports an answer of the approval service that says no. Asked again it would say the
+// same. Anything else, a connection that broke or a failure of the service, may go away.
+func refused(err error) bool {
+	var answer *httpError
+	return errors.As(err, &answer) && answer.status < 500
+}
+
+// tryAgain makes a call at the gate, and makes it again when no answer came or the service failed.
+func tryAgain(what string, do func() error) error {
+	var err error
+	for try := 0; try < claimTries; try++ {
+		if try > 0 {
+			time.Sleep(claimPause)
+		}
+		if err = do(); err == nil || refused(err) {
+			return err
+		}
+		if try+1 < claimTries {
+			fmt.Fprintf(os.Stderr, "upds: %s got no answer, asking again: %v\n", what, err)
+		}
+	}
+	return err
+}
+
+// digestOf is the SHA-256 of a poll token, in hexadecimal digits: how the service knows it.
+func digestOf(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// held asks the approval service which request of this run the tokens of a record hold, and
+// takes none. It is for a record whose claim got no answer.
+func (r requestRecord) held(ctx context.Context, tokenEnv, tokenFile string) (requestRecord, error) {
+	aud := r.Audience
+	if aud == "" {
+		aud = r.Broker
+	}
+	token, err := ciToken(ctx, aud, tokenEnv, tokenFile)
+	if err != nil {
+		return requestRecord{}, err
+	}
+	var hashes []string
+	for _, t := range r.Trying {
+		hashes = append(hashes, digestOf(t))
+	}
+	var taken map[string]any
+	if err := tryAgain("the question", func() error {
+		return call(ctx, http.MethodPost, r.Broker+"/api/v1/gate/claim", token, map[string]any{"target": r.Claimed, "held_hashes": hashes}, &taken)
+	}); err != nil {
+		return requestRecord{}, err
+	}
+	for _, t := range r.Trying {
+		if digestOf(t) == str(taken["held_hash"]) {
+			return requestRecord{Broker: r.Broker, ID: str(taken["id"]), PollToken: t, Claimed: r.Claimed}, nil
+		}
+	}
+	return requestRecord{}, fmt.Errorf("the approval service answered with a token this job does not have")
+}
+
+// room makes sure that a file can be written at a path, and leaves nothing there.
+func room(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".part-*")
+	if err != nil {
+		return err
+	}
+	tmp.Close()
+	return os.Remove(tmp.Name())
+}
+
+// keepPlan sends the saved plan of a request at a gate to the approval service.
+func keepPlan(ctx context.Context, rec requestRecord, planFile string) error {
+	plan, err := os.ReadFile(planFile)
+	if err != nil {
+		return err
+	}
+	// Not cut short by a stop signal, like the call that made the request.
+	_, _, err = rawCall(context.WithoutCancel(ctx), http.MethodPost, rec.Broker+"/api/v1/requests/"+rec.ID+"/plan", rec.PollToken, plan)
+	return err
+}
+
+// fetchPlan gets the saved plan the approval service keeps for the request this job took over,
+// and writes it where --plan-file says, for its owner alone. The plan has to have the digest the
+// request was approved with.
+func (f *requestFlags) fetchPlan(ctx context.Context, rec requestRecord, approved string, stdout io.Writer) error {
+	var plan []byte
+	if err := tryAgain("the plan", func() (err error) {
+		plan, _, err = rawCall(ctx, http.MethodGet, rec.Broker+"/api/v1/requests/"+rec.ID+"/plan", rec.PollToken, nil)
+		return err
+	}); err != nil {
+		return fmt.Errorf("the saved plan could not be fetched: %w", err)
+	}
+	sum := sha256.Sum256(plan)
+	if got := hex.EncodeToString(sum[:]); approved == "" || got != approved {
+		return fmt.Errorf("the plan the approval service sent has the digest %s, and the approved plan %s. Nothing is run", got, approved)
+	}
+	if err := writeWhole(*f.planFile, plan); err != nil {
+		return err
+	}
+	f.approvedPath, f.approvedSum = *f.planFile, approved
+	fmt.Fprintf(stdout, "upds: the approved plan %.12s is in %s\n", approved, *f.planFile)
+	return nil
+}
+
+// writeWhole writes a file for its owner alone, whole or not at all: beside its place first, and
+// moved there when every byte is written. A file that was cut short on its way to the disk is
+// never found under the name, where a later step would take it for the plan. It is not written
+// over a file that appeared meanwhile.
+func writeWhole(path string, content []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".part-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(content)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		if _, serr := os.Lstat(path); serr == nil {
+			err = fmt.Errorf("%s appeared while the plan was fetched, and is not written over", path)
+		} else if !errors.Is(serr, os.ErrNotExist) {
+			err = serr
+		}
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
+}
+
+// await waits until the request is decided, and until its grant is in effect.
+func (f *requestFlags) await(ctx context.Context, rec requestRecord, stdout io.Writer) error {
+	wait, waitIAM := f.wait, f.waitIAM
+	doc, err := poll(ctx, rec, *wait, stdout)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return exitCode{exitDenied, "stopped waiting; " + withdraw(rec, "the request")}
+	}
+	if err != nil {
+		return err
 	}
 	switch str(doc["status"]) {
 	case "granted":
 	case "denied":
-		return rec, exitCode{exitDenied, "denied by " + str(doc["denied_by"])}
+		return exitCode{exitDenied, "denied by " + str(doc["denied_by"])}
 	case "failed":
-		return rec, exitCode{1, "approved, but the broker could not grant: " + str(doc["error"])}
+		return exitCode{1, "approved, but the broker could not grant: " + str(doc["error"])}
 	default:
-		return rec, exitCode{exitDenied, "request " + str(doc["status"])}
+		return exitCode{exitDenied, "request " + str(doc["status"])}
 	}
 	granted, _ := doc["granted"].([]any)
 	fmt.Fprintf(stdout, "upds: granted %d permissions until %s\n", len(granted), str(doc["expires"]))
@@ -405,13 +838,13 @@ func (f *requestFlags) ask(ctx context.Context, pos []string, stdout io.Writer) 
 		fmt.Fprintf(stdout, "upds: %d permissions apply above the project and were not granted\n", len(ng))
 	}
 	if str(doc["platform"]) == "gcp" && *waitIAM > 0 && str(doc["project"]) != "" {
-		return rec, waitInEffect(ctx, str(doc["project"]), toStrings(granted), *waitIAM, stdout)
+		return waitInEffect(ctx, str(doc["project"]), toStrings(granted), *waitIAM, stdout)
 	}
 	if str(doc["platform"]) == "aws" {
 		// IAM changes reach every region within seconds; give them a moment.
 		time.Sleep(10 * time.Second)
 	}
-	return rec, nil
+	return nil
 }
 
 // announce makes the link easy to find in CI.
@@ -477,25 +910,30 @@ func waitInEffect(ctx context.Context, project string, perms []string, timeout t
 	return nil
 }
 
-func withdraw(rec requestRecord) {
+// withdraw takes a request back, and says what became of that in words that go into the message
+// of whoever called: "<what> was withdrawn", or that it could not be, and why. A request that
+// could not be withdrawn still stands.
+func withdraw(rec requestRecord, what string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var doc map[string]any
 	if err := call(ctx, http.MethodPost, rec.Broker+"/api/v1/requests/"+rec.ID+"/done", rec.PollToken, nil, &doc); err != nil {
-		fmt.Fprintln(os.Stderr, "upds: could not withdraw the request:", err)
+		return fmt.Sprintf("%s could not be withdrawn (%v)", what, err)
 	}
+	return what + " was withdrawn"
 }
 
 func cmdDone(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("done", flag.ContinueOnError)
 	record := fs.String("record", "", "the file upds request wrote (default: .upds-request.json, or with --atlantis the project's own file)")
 	atlantis := fs.Bool("atlantis", false, "end the request of this Atlantis project")
+	tokenEnv := fs.String("token-env", "", "for a claim that got no answer: the variable that holds the job's OIDC token (default: GitHub Actions)")
+	tokenFile := fs.String("token-file", "", "for a claim that got no answer: the file that holds the job's OIDC token")
 	if _, err := parseArgs(fs, args); err != nil {
 		return exitCode{exitUsage, ""}
 	}
-	path := recordPath(*record, *atlantis)
-	in := &path
-	raw, err := os.ReadFile(*in)
+	in := recordPath(*record, *atlantis)
+	raw, err := os.ReadFile(in)
 	if errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(stdout, "upds: no request to end")
 		return nil
@@ -504,28 +942,62 @@ func cmdDone(args []string, stdout io.Writer) error {
 		return err
 	}
 	var rec requestRecord
-	if err := json.Unmarshal(raw, &rec); err != nil || rec.ID == "" {
-		return fmt.Errorf("%s is not an upds request record", *in)
+	if err := json.Unmarshal(raw, &rec); err != nil || rec.empty() {
+		return fmt.Errorf("%s is not an upds request record", in)
 	}
-	status, err := endRequest(rec)
-	if err != nil {
-		return err
+	if len(rec.Trying) > 0 {
+		// A claim got no answer. If the service took it, a request is held by its token, and
+		// it is found by that.
+		found, err := rec.held(context.Background(), *tokenEnv, *tokenFile)
+		switch {
+		case refused(err):
+			fmt.Fprintf(stdout, "upds: the claim that got no answer holds no request: %v\n", err)
+		case err != nil:
+			return fmt.Errorf("a claim of this job got no answer, and whether it took a request could not be asked: %w", err)
+		default:
+			status, err := endRequest(found)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "upds: request %s is %s\n", found.ID, status)
+		}
 	}
-	fmt.Fprintf(stdout, "upds: request %s is %s\n", rec.ID, status)
+	if rec.ID != "" {
+		status, err := endRequest(rec)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "upds: request %s is %s\n", rec.ID, status)
+	}
 	// The request is over, and its record lets nobody do anything any more.
-	forgetRecord(*in, rec)
+	forgetRecord(in, rec)
 	return nil
 }
 
+// writeRequestRecord writes a record over what its file holds, whole or not at all. The record
+// lets its holder end the request, and get the plan of one that was taken over. It is kept for
+// its owner alone.
 func writeRequestRecord(path string, rec requestRecord) error {
 	b, _ := json.MarshalIndent(rec, "", "  ")
-	// The record lets its holder end the request. It is kept for its owner alone.
-	if dir := filepath.Dir(path); dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o600)
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".part-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(append(b, '\n'))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // ciToken gets an OIDC ID token for the audience from the CI system.
@@ -610,10 +1082,18 @@ func callWithin(ctx context.Context, limit time.Duration, method, u, bearer stri
 		if e.Error == "" {
 			e.Error = strings.TrimSpace(string(raw))
 		}
-		return fmt.Errorf("%s: HTTP %d: %s", redactURL(u), resp.StatusCode, e.Error)
+		return &httpError{status: resp.StatusCode, text: fmt.Sprintf("%s: HTTP %d: %s", redactURL(u), resp.StatusCode, e.Error)}
 	}
 	return json.Unmarshal(raw, into)
 }
+
+// httpError is an answer of the service that is no success, with its status.
+type httpError struct {
+	status int
+	text   string
+}
+
+func (e *httpError) Error() string { return e.text }
 
 // rawCall sends bytes (or nothing) with a bearer token and returns the answer's bytes, for saved
 // plans.

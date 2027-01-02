@@ -1,11 +1,13 @@
 // Package github talks to GitHub as a GitHub App, for the approval broker: installation tokens
-// to read who is in a team, and the web sign-in (OAuth with PKCE) that proves who a person is.
+// to read who is in a team, the web sign-in (OAuth with PKCE) that proves who a person is, and
+// the answer to a deployment protection rule, by which GitHub holds a job with no runner.
 package github
 
 import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -19,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -533,17 +536,24 @@ func (a *App) retryWait() time.Duration {
 
 // Permissions returns the permissions of the app's installation, to check its setup.
 func (a *App) Permissions(ctx context.Context) (map[string]string, error) {
+	perms, _, err := a.Setup(ctx)
+	return perms, err
+}
+
+// Setup returns the permissions of the app's installation and the events it is subscribed to.
+func (a *App) Setup(ctx context.Context) (permissions map[string]string, events []string, err error) {
 	j, err := a.jwt()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var inst struct {
 		Permissions map[string]string `json:"permissions"`
+		Events      []string          `json:"events"`
 	}
 	if err := a.do(ctx, http.MethodGet, fmt.Sprintf("%s/app/installations/%d", a.api(), a.InstallationID), "Bearer "+j, nil, &inst); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return inst.Permissions, nil
+	return inst.Permissions, inst.Events, nil
 }
 
 func cleanPath(p string) bool {
@@ -693,5 +703,100 @@ func (a *App) send(req *http.Request, into any) error {
 			(resp.Header.Get("X-Ratelimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" || strings.Contains(strings.ToLower(e.Message), "rate limit"))
 		return &HTTPError{Status: resp.StatusCode, Message: e.Message, RateLimited: limited}
 	}
+	if into == nil {
+		return nil // an answer with nothing in it, as 204 No Content
+	}
 	return json.Unmarshal(raw, into)
+}
+
+// Deployment protection: the app is a custom deployment protection rule of an environment.
+// GitHub holds a job that names the environment, with no runner, sends the app a
+// deployment_protection_rule event, and starts the job when the app says approved.
+//
+// For this the app needs the repository permissions "Deployments: read and write" and "Actions:
+// read", and is subscribed to the event "Deployment protection rule". With "Actions: read" it
+// also asks which attempt a run is in.
+
+// Signed reports whether a webhook delivery is GitHub's: the header X-Hub-Signature-256 holds
+// "sha256=" and the HMAC-SHA256 of the body as it came, under the webhook's secret, in
+// hexadecimal digits. An empty secret signs nothing.
+func Signed(secret, body []byte, header string) bool {
+	given, ok := strings.CutPrefix(header, "sha256=")
+	if !ok || len(secret) == 0 {
+		return false
+	}
+	want, err := hex.DecodeString(given)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(body)
+	return hmac.Equal(mac.Sum(nil), want)
+}
+
+// CallbackRun reads the workflow run out of an event's deployment_callback_url. The address has
+// to be this GitHub's own, for that repository: the run is taken from it, and the address
+// itself is never called.
+func (a *App) CallbackRun(callback, repo string) (int64, error) {
+	api, err := a.repoAPI(repo)
+	if err != nil {
+		return 0, err
+	}
+	rest, ok := strings.CutPrefix(callback, api+"/actions/runs/")
+	run, tail, _ := strings.Cut(rest, "/")
+	if !ok || tail != "deployment_protection_rule" || run == "" || len(run) > 18 || strings.Trim(run, "0123456789") != "" || run[0] == '0' {
+		return 0, fmt.Errorf("the callback address is not %s/actions/runs/<run>/deployment_protection_rule", api)
+	}
+	return strconv.ParseInt(run, 10, 64)
+}
+
+// RunAttempt asks GitHub which attempt a workflow run is in: 1 for a run that was never run
+// again. A job GitHub holds belongs to the attempt the run is in when GitHub asks about it.
+func (a *App) RunAttempt(ctx context.Context, repo string, run int64) (int, error) {
+	api, err := a.repoAPI(repo)
+	if err != nil {
+		return 0, err
+	}
+	if run <= 0 {
+		return 0, fmt.Errorf("no workflow run")
+	}
+	tok, err := a.installationToken(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var out struct {
+		Attempt int `json:"run_attempt"`
+	}
+	if err := a.do(ctx, http.MethodGet, fmt.Sprintf("%s/actions/runs/%d", api, run), "Bearer "+tok, nil, &out); err != nil {
+		return 0, fmt.Errorf("github workflow run: %w", err)
+	}
+	if out.Attempt < 1 {
+		return 0, fmt.Errorf("github workflow run %d: the answer names no attempt", run)
+	}
+	return out.Attempt, nil
+}
+
+// ReviewDeployment answers the app's own deployment protection rule for one workflow run and
+// environment. state is "approved" or "rejected". With no state the comment is a status report,
+// which leaves the job waiting.
+func (a *App) ReviewDeployment(ctx context.Context, repo string, run int64, environment, state, comment string) error {
+	api, err := a.repoAPI(repo)
+	if err != nil {
+		return err
+	}
+	if run <= 0 || environment == "" || (state != "" && state != "approved" && state != "rejected") || (state == "" && comment == "") {
+		return fmt.Errorf("a review needs a run, an environment, and approved, rejected or a comment")
+	}
+	body := map[string]string{"environment_name": environment}
+	if state != "" {
+		body["state"] = state
+	}
+	if comment != "" {
+		body["comment"] = comment
+	}
+	tok, err := a.installationToken(ctx)
+	if err != nil {
+		return err
+	}
+	return a.do(ctx, http.MethodPost, fmt.Sprintf("%s/actions/runs/%d/deployment_protection_rule", api, run), "Bearer "+tok, body, nil)
 }
