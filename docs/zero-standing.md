@@ -690,7 +690,7 @@ APIs are documented to. The command has not been run against a real account or p
 | changes the plan after approval | the grant holds only the approved permissions. An apply that needs more fails. The approval page shows the SHA-256 of the saved plan. |
 | sends a plan with a forged permission list | the broker never takes a list from the pipeline. It derives the list from the plan with its own declarations. |
 | gets a plan merged that needs far more than the stack ever should | the target's ceiling refuses it before an approver sees it. |
-| steals a request's poll token | it can see that request's status and end it early, nothing else. |
+| steals a request's poll token | it can see that request's status and end it early. For a request that was taken over at [a gate](gate.md), and until that request ends, it can also read the saved plan the service keeps, with the sensitive values in it. |
 | phishes an approver | a passkey works only on the broker's own domain. One-time codes can be phished, so prefer passkeys and keep codes as the fallback. |
 | replays an approval | every ceremony is single use, its challenge covers the request digest and the decision, and a code is accepted once. |
 | approves their own change | `distinct_approver: true` refuses it. |
@@ -701,7 +701,8 @@ APIs are documented to. The command has not been run against a real account or p
 | guesses one-time codes | five tries per request and ten per hour per approver, on pending requests only. |
 | leaves a grant behind (the run dies) | the grant carries its own expiry in the IAM condition. The broker's sweep removes it after expiry. |
 | forges GitHub's question about a held job, or sends a real one again ([a gate](gate.md)) | the event is taken only with the signature of the webhook's secret, and it decides nothing: the answer is read off the request of that run. The service calls no address an event carries. |
-| starts another job in the gate's environment | GitHub holds it until the request of its own run is granted. A request is handed to a job of the same run and attempt only, once, and only for the approved plan. |
+| starts another job in the gate's environment | GitHub holds it until the request of its own run is granted. A request is handed to one job of the same run, of the attempt it was made in or a later one, once, and only for the approved plan. |
+| gets a request's record into the repository (`.upds-request.json`) | the job that applies takes its run's request over with a token it makes up then. A token out of a file gets back only what that token took. |
 | reads the artifacts of the run | the saved plan is not among them. The approval service keeps it sealed and hands it to the job that took the request over. |
 
 **The broker itself is the trust anchor.** Whoever controls it can grant the `upds_*` roles

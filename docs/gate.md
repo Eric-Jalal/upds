@@ -145,6 +145,13 @@ jobs:
 `upds run --claim --plan-file tf.plan -- <command>` does the last three steps in one: it takes
 the request over, runs the command, and ends the grant whatever the command did.
 
+The job that applies comes after the job that plans (`needs: plan`). That order is part of the
+gate. Without it, a workflow that is run again as a whole has GitHub ask about the job that
+applies while the new plan is still being made, and the service cannot tell that from the job
+being run again alone. What the run asked before would be used for it, or its end would reject it.
+
+Name the gate's environment in that one job only (see [the limits](#limits)).
+
 A target can get its gate before its workflows change. A request goes through the gate only when
 it asks to, with `--gate`. One that does not is waited for by its own job, as before.
 
@@ -183,21 +190,41 @@ one. Then:
 * If `tf.plan` is there, its SHA-256 is sent, and the service hands nothing over for another
   plan than the approved one. The tool compares the two once more itself before anything runs.
 
-A job that takes its request over a second time holds the same request as before: a step that
-is run again, or `upds run --claim` after `upds request --claim`. The tool sends the claim once
-more with the poll token in its record, and nothing is ended. The second time is for the approved
-plan as the first was: with another file under the plan's name the claim is refused.
-
-A request the job took over and a request the job made itself do not replace each other. A job
-that holds the one ends it with `upds done` before it takes or makes the other. The tool does not
-write over the record of either, because that grant would stay with nobody left to end it, and it
-ends neither by itself: a step that is refused has changed nothing.
-
 The job makes a poll token of its own up and sends the service its digest. The token of the job
-that asked stops working, and a request is taken once. If the answer to the claim is lost on its
-way, the tool asks again with the same digest and is told the same, which no other job can do.
+that asked stops working, and a request is taken once. The token goes into the job's record
+(`.upds-request.json`, or `-o`) before the claim is sent. So nothing is lost when the answer is:
+
+* A step that is run again, or `upds run --claim` after `upds request --claim`, gets the same
+  request back by the token in the record, for the approved plan only.
+* `upds done` after a claim that got no answer asks the service which request the token holds,
+  and ends it.
+
+A token out of the record gets back what it took, and never takes a request. The record lies in
+the job's folder, often in the checkout, and whoever could put a file there would otherwise choose
+the token by which the saved plan is handed out. Each claim is made with a new one.
+
+Before the claim the tool makes sure that the record and the plan can be written, and the plan is
+fetched up to three times. A request is taken once, and an approval should not be used up by a
+missing folder.
+
+A request the job made itself, such as for the reads of a plan, is ended with `upds done` before
+the job takes its run's request over. The tool does not write over its record, because that grant
+would stay with nobody left to end it, and does not end it by itself: a step that is refused has
+changed nothing. The other way round the service chains the two: a request the job makes for the
+same target replaces the one it took over once it is granted.
+
 From here on everything is as without a gate: the command waits until the grant is in effect,
 `upds done` ends it, and the plan the service kept is deleted when the request ends.
+
+**The grant's time runs from the approval,** and at a gate the job starts later than that: it waits
+for a runner, or stands behind another run in its concurrency group. `--ttl`, up to the target's
+`max_ttl`, has to cover the wait and the apply. With less than five minutes of the grant left, or
+less than half of it where it is shorter than ten, GitHub is told to reject the job and a claim is
+refused. An apply that loses its rights half-way leaves a change half made.
+
+On a runner that keeps its files between jobs, remove the plan in the step that ends the grant.
+The tool takes a plan file that is there for the plan the job is about to apply, so the plan of an
+earlier run would have the claim refused. And a saved plan should not lie around.
 
 A job that GitHub did not hold, because the environment has no rule yet, starts at once. It takes
 the request over all the same and waits on its runner. No grant is made before the approval
@@ -253,11 +280,12 @@ repository is public. So it says the state in plain words and names no person an
 | The request of the run | GitHub is told |
 |---|---|
 | waits for a person | nothing yet. Once, a line for the run's page with the approval link, which the log of the job that plans shows already |
-| is granted, and its plan is kept | approved, and the job starts |
+| is granted, and its plan is kept | approved, and the job starts. Rejected if too little time of the grant is left |
 | is denied, expired, withdrawn or replaced, or its grant failed | rejected, with which of these it was |
 | has not come yet | nothing yet. Rejected if none comes within the service's `approval_window` |
 | was taken by a job of an earlier attempt, or ended in an earlier attempt | nothing yet. A line for the run's page that the job waits for the job that plans to ask again. Rejected if no new request comes within `approval_window` |
 | was taken by another job of the same attempt | rejected at once: one job of a run goes through a gate |
+| was made before the policy changed, so that nobody can approve it or no job can take it | rejected. With the policy in the store, within a sweep. With the policy in a file, a request that waits is rejected when its time is over |
 
 A question about an environment that is no target's gate is answered with a rejection, so that
 its job does not wait for good. A run that waits at several such environments is answered for
@@ -267,10 +295,12 @@ The service asks GitHub which attempt of the run a held job is of. If GitHub doe
 request that ended or was taken before GitHub asked is treated as an earlier attempt's, and
 waited out.
 
-A job that already runs is never rejected. If it took its request over and the service has no
-answer on record, because someone with the right let the job pass the environment's rules, or
-because the answer was delivered and could not be written down, the service writes down that the
-job got through and tells GitHub nothing.
+A job that runs and has taken its request over is not rejected for the question GitHub asked
+about it. If the service has no answer on record, because someone with the right let the job pass
+the environment's rules, or because the answer was delivered and could not be written down, the
+service writes down that the job got through and tells GitHub nothing. A question that reaches the
+service only after the job took its request is answered as one about a second job, with a
+rejection: nothing in it says which job it is about. By then nothing of that job waits.
 
 GitHub's question arrives signed with the webhook's secret, and an event with another signature
 is refused. An event that is forged all the same, or delivered twice, can at most make the
@@ -279,7 +309,10 @@ event carries. It reads the run out of the callback address, which has to be Git
 that repository, and builds the address itself.
 
 GitHub's question is written down before anything is told, and the writing is tried three
-times: GitHub does not send an event again by itself. An answer GitHub does not take is tried
+times: GitHub does not send an event again by itself. The question is known by the id of its
+delivery, which [stays the same](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)
+when somebody has GitHub send the event again. Such an event is no second question, and every
+other event is a question of its own. An answer GitHub does not take is tried
 again each time the sweep comes by: an approval for an hour, a rejection for ten minutes, each
 counted from its own first failure. After that the gate is given up and the service's log says
 so. A job that gets no answer waits up to 30 days and then fails, by
@@ -291,9 +324,7 @@ A request stands for one apply: the first job of its run that takes it, of the a
 made in or a later one.
 
 * **The whole workflow again.** The job that plans asks again. The request the earlier attempt
-  left is ended, with its grant if it had one, and the gate goes by the new request. It does not
-  matter which of the two jobs GitHub starts first: a job that is asked about before the new
-  request is there waits for it.
+  left is ended, with its grant if it had one, and the gate goes by the new request.
 * **Only the jobs that failed, and the job that plans is not among them.** GitHub keeps what the
   job that plans did. The job that applies takes the request the earlier attempt made, if no job
   has taken it and it has not ended.
@@ -305,7 +336,7 @@ made in or a later one.
   job that plans.
 * **A run that is cancelled while it waits.** GitHub does not tell the service. The request
   expires at its deadline like any other. If people approve it before that, the grant lasts
-  until its own end, and nobody takes it over.
+  until its own end, and nobody takes it over unless the run is started again.
 
 ## Limits
 
@@ -318,9 +349,17 @@ made in or a later one.
   the same target is refused. Several jobs that apply to one target in one run, such as a matrix
   over directories, each need a target of their own, or wait themselves by asking without
   `--gate`.
+* One job of a run goes through a gate. The service answers GitHub for a run and an environment,
+  and GitHub's question names no job. A second job of the run at the same gate is rejected once
+  the first one has taken the request. Before that it may be started too, with what the
+  environment gives a job, and then finds the request taken. And where the first one was started
+  by hand, or for a request the run has replaced since, the service cannot tell which of the two
+  took the request, and the second one may wait until somebody cancels it.
 * The sweep has to come by for a job to be rejected or an answer to be tried again (above).
 * A gate whose answer was given up is tried again when GitHub is made to send the event once
-  more, from the list of the app's deliveries.
+  more, from the list of the app's deliveries. GitHub does that for
+  [three days](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks)
+  after the event.
 * The service keeps a saved plan of up to 31 MiB. `upds request --gate` says so for a larger
   one before it asks anybody.
 * On GitHub Enterprise Server the `api:` setting under `github:` is the address GitHub's
