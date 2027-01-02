@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -724,7 +726,8 @@ func TestGateClaimIsAskedAgainWhenNoAnswerComes(t *testing.T) {
 	}
 }
 
-// A service that cannot be reached at all is asked three times, and then the step fails.
+// A service that fails each time is asked three times, and then the step fails. Whether it took
+// the claim is not known, so the record keeps the token the claim was made with.
 func TestGateClaimGivesUp(t *testing.T) {
 	// Not as a job of GitHub Actions, where the tool also prints a line that hides its token
 	// in the log: the test is run by one.
@@ -750,8 +753,12 @@ func TestGateClaimGivesUp(t *testing.T) {
 	if err == nil || asked != claimTries {
 		t.Fatalf("a claim to a service that fails: %v, asked %d times", err, asked)
 	}
-	if _, serr := os.Stat(filepath.Join(dir, "request.json")); !errors.Is(serr, os.ErrNotExist) {
-		t.Fatalf("a claim that got no answer left a record: %v", serr)
+	if !strings.Contains(err.Error(), "may have been taken") || !strings.Contains(err.Error(), "upds done") {
+		t.Fatalf("what the step says: %v", err)
+	}
+	rec, rerr := readRecord(filepath.Join(dir, "request.json"))
+	if rerr != nil || rec.ID != "" || rec.PollToken != "" || len(rec.Trying) != 1 || rec.Claimed != "prod" || rec.Broker != srv.URL {
+		t.Fatalf("the record of a claim that got no answer: %+v %v", rec, rerr)
 	}
 }
 
@@ -853,7 +860,7 @@ func TestGateClaimAndTheRecordTheJobHolds(t *testing.T) {
 		t.Fatalf("the claim a second time: %v\n%s", err, out.String())
 	}
 	again, _ := read()
-	if again != taken || g.granter.revoked != 1 {
+	if !reflect.DeepEqual(again, taken) || g.granter.revoked != 1 {
 		t.Fatalf("the claim a second time: record %+v, was %+v, %d grants taken away", again, taken, g.granter.revoked)
 	}
 	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusGranted {
@@ -874,21 +881,21 @@ func TestGateClaimAndTheRecordTheJobHolds(t *testing.T) {
 	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusGranted || g.granter.revoked != 1 {
 		t.Fatalf("after the refused claim the request is %s, %d grants taken away", cur.Status, g.granter.revoked)
 	}
-	if kept, _ := read(); kept != taken {
+	if kept, _ := read(); !reflect.DeepEqual(kept, taken) {
 		t.Fatalf("the refused claim changed the record: %+v", kept)
 	}
 	if err := os.WriteFile(planFile, approvedPlan, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// A request the job makes itself does not write over the one it took over: the approval
-	// service would not chain the two, and the grant of the first would stay behind.
+	// A request the job makes for another target does not write over the one it took over: the
+	// approval service does not chain the two, and the grant of the first would stay behind.
 	out.Reset()
-	err = cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "5s", "-o", record}, &out)
-	if !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(err.Error(), "which this job took over at its gate") {
-		t.Fatalf("a request of the job's own over the record of the one it took over: %v\n%s", err, out.String())
+	err = cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "plain", "--wait", "5s", "-o", record}, &out)
+	if !errors.As(err, &ec) || ec.code != exitUsage || !strings.Contains(err.Error(), "which was taken over for target prod") {
+		t.Fatalf("a request for another target over the record of the one the job took over: %v\n%s", err, out.String())
 	}
-	if kept, _ := read(); kept != taken {
+	if kept, _ := read(); !reflect.DeepEqual(kept, taken) {
 		t.Fatalf("the refused request changed the record: %+v", kept)
 	}
 	if keys, _ := g.svc.Store.List(context.Background(), "requests/"); len(keys) != 2 {
@@ -1179,5 +1186,357 @@ func TestGatePlanTooLargeToKeep(t *testing.T) {
 	}
 	if r := g.theRequest(); r.Gate != nil || r.Status != broker.StatusGranted {
 		t.Fatalf("the request of a job that waits itself: %s, at a gate %v", r.Status, r.Gate != nil)
+	}
+}
+
+// flakyWay is a way to the service that loses answers: what it is asked to lose is done by the
+// service all the same.
+type flakyWay struct {
+	*httptest.Server
+	mu sync.Mutex
+	// lose says for a call whether its answer is lost, after the service has done its work,
+	// and fail whether it gets a 503 and never reaches the service.
+	lose, fail func(method, path string) bool
+	calls      []string
+}
+
+func (g *gateLoop) flakyWay() *flakyWay {
+	w := &flakyWay{}
+	w.Server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		lose, fail := w.lose != nil && w.lose(r.Method, r.URL.Path), w.fail != nil && w.fail(r.Method, r.URL.Path)
+		w.calls = append(w.calls, r.Method+" "+r.URL.Path)
+		w.mu.Unlock()
+		if fail {
+			rw.WriteHeader(503)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		req, _ := http.NewRequest(r.Method, g.ts.URL+r.URL.Path, bytes.NewReader(body))
+		req.Header = r.Header
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			g.t.Error(err)
+			return
+		}
+		defer res.Body.Close()
+		if lose {
+			if conn, _, err := rw.(http.Hijacker).Hijack(); err == nil {
+				conn.Close()
+			}
+			return
+		}
+		for k, v := range res.Header {
+			rw.Header()[k] = v
+		}
+		rw.WriteHeader(res.StatusCode)
+		io.Copy(rw, res.Body)
+	}))
+	g.t.Cleanup(w.Close)
+	return w
+}
+
+// first returns a function that is true the first n times it is asked about a call.
+func first(n int, method, path string) func(string, string) bool {
+	return func(m, p string) bool {
+		if m != method || !strings.HasSuffix(p, path) || n == 0 {
+			return false
+		}
+		n--
+		return true
+	}
+}
+
+// quick takes the pause out of the tool's tries.
+func quick(t *testing.T) {
+	old := claimPause
+	claimPause = time.Millisecond
+	t.Cleanup(func() { claimPause = old })
+}
+
+// A record in the job's folder may be somebody else's work: a file that was merged into the
+// repository. Its token must never become the one the run's request answers to. Whoever knows it
+// could get the saved plan from anywhere, and end the grant.
+func TestGateClaimTakesNoTokenItFound(t *testing.T) {
+	const planted = "a token somebody else knows"
+	for name, record := range map[string]requestRecord{
+		"as a request that was taken over": {ID: "x", PollToken: planted, Claimed: "prod"},
+		"as a claim that got no answer":    {Trying: []string{planted}, Claimed: "prod"},
+		"as both":                          {ID: "x", PollToken: planted, Trying: []string{planted}, Claimed: "prod"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			quick(t)
+			g := newGateLoop(t)
+			if out, err := g.asks("prod"); err != nil {
+				t.Fatalf("upds request --gate: %v\n%s", err, out)
+			}
+			g.decide("approve", make(chan error))
+			gated := g.theGatedRequest()
+			g.job.Store(&jobThatApplies)
+			work := t.TempDir()
+			file, planFile := filepath.Join(work, "request.json"), filepath.Join(work, "tf.plan")
+			record.Broker = g.ts.URL
+			if err := writeRequestRecord(file, record); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", file}, &out); err != nil {
+				t.Fatalf("upds request --claim: %v\n%s", err, out.String())
+			}
+			for _, call := range [][2]string{{http.MethodGet, "/plan"}, {http.MethodGet, ""}, {http.MethodPost, "/done"}} {
+				req, _ := http.NewRequest(call[0], g.ts.URL+"/api/v1/requests/"+gated.ID+call[1], nil)
+				req.Header.Set("Authorization", "Bearer "+planted)
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != 404 {
+					t.Errorf("%s %s with the token from the file: HTTP %d", call[0], call[1], res.StatusCode)
+				}
+			}
+			rec, err := readRecord(file)
+			if err != nil || rec.ID != gated.ID || rec.PollToken == planted || len(rec.Trying) != 0 {
+				t.Fatalf("the record after the claim: %+v %v", rec, err)
+			}
+			if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusGranted {
+				t.Fatalf("the request is %s", cur.Status)
+			}
+		})
+	}
+}
+
+// The service takes the claim, and no answer reaches the job, however often it asks. The record
+// has the token the claim was made with. So the step that is run again gets the request back, and
+// upds done finds the request and ends it.
+func TestGateClaimWhoseAnswersAreAllLost(t *testing.T) {
+	for name, next := range map[string]string{"the step is run again": "claim", "the job ends it": "done"} {
+		t.Run(name, func(t *testing.T) {
+			quick(t)
+			g := newGateLoop(t)
+			if out, err := g.asks("prod"); err != nil {
+				t.Fatalf("upds request --gate: %v\n%s", err, out)
+			}
+			g.decide("approve", make(chan error))
+			gated := g.theGatedRequest()
+			g.job.Store(&jobThatApplies)
+			way := g.flakyWay()
+			way.lose = first(claimTries, http.MethodPost, "/gate/claim")
+			work := t.TempDir()
+			file, planFile := filepath.Join(work, "request.json"), filepath.Join(work, "tf.plan")
+			var out bytes.Buffer
+			claim := func() error {
+				out.Reset()
+				return cmdRequest([]string{"--claim", "--plan-file", planFile, "--broker", way.URL, "--audience", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", file}, &out)
+			}
+			if err := claim(); err == nil || !strings.Contains(err.Error(), "may have been taken") {
+				t.Fatalf("a claim whose answers are all lost: %v\n%s", err, out.String())
+			}
+			if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Gate.Claimed.IsZero() {
+				t.Fatal("the service did not take the claim, so the next lines say nothing")
+			}
+			if next == "claim" {
+				if err := claim(); err != nil {
+					t.Fatalf("the step run again: %v\n%s", err, out.String())
+				}
+				rec, err := readRecord(file)
+				if err != nil || rec.ID != gated.ID || rec.PollToken == "" || len(rec.Trying) != 0 {
+					t.Fatalf("the record after the step was run again: %+v %v", rec, err)
+				}
+				if got, _ := os.ReadFile(planFile); string(got) != "a saved plan" {
+					t.Fatalf("the plan the job got: %q", got)
+				}
+			}
+			out.Reset()
+			if err := cmdDone([]string{"--record", file}, &out); err != nil || !strings.Contains(out.String(), "request "+gated.ID+" is revoked") {
+				t.Fatalf("upds done: %v\n%s", err, out.String())
+			}
+			if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusRevoked || g.granter.revoked != 1 {
+				t.Fatalf("the request in the end is %s, %d grants taken away", cur.Status, g.granter.revoked)
+			}
+			if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the record is left: %v", err)
+			}
+		})
+	}
+}
+
+// The claim never reached the service. upds done asks, hears that nothing is held, and says so.
+// Where it cannot ask, it says that, keeps the record and fails: a request may be held.
+func TestGateDoneAfterAClaimThatNeverArrived(t *testing.T) {
+	quick(t)
+	g := newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	g.decide("approve", make(chan error))
+	gated := g.theGatedRequest()
+	g.job.Store(&jobThatApplies)
+	way := g.flakyWay()
+	way.fail = func(string, string) bool { return true }
+	work := t.TempDir()
+	file := filepath.Join(work, "request.json")
+	var out bytes.Buffer
+	if err := cmdRequest([]string{"--claim", "--plan-file", filepath.Join(work, "tf.plan"), "--broker", way.URL, "--audience", g.ts.URL, "--target", "prod", "-o", file}, &out); err == nil {
+		t.Fatal("a claim the service never saw was taken")
+	}
+	out.Reset()
+	if err := cmdDone([]string{"--record", file}, &out); err == nil || !strings.Contains(err.Error(), "could not be asked") {
+		t.Fatalf("upds done while the service is away: %v\n%s", err, out.String())
+	}
+	if rec, err := readRecord(file); err != nil || len(rec.Trying) != 1 {
+		t.Fatalf("the record after upds done failed: %+v %v", rec, err)
+	}
+	way.mu.Lock()
+	way.fail = nil
+	way.mu.Unlock()
+	out.Reset()
+	if err := cmdDone([]string{"--record", file}, &out); err != nil || !strings.Contains(out.String(), "holds no request") {
+		t.Fatalf("upds done for a claim that never arrived: %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the record is left: %v", err)
+	}
+	// Nothing was taken by asking: the request is there for the job.
+	if cur, _ := g.svc.Get(context.Background(), gated.ID); !cur.Gate.Claimed.IsZero() || cur.Status != broker.StatusGranted {
+		t.Fatalf("the request after all that: %s, taken %v", cur.Status, cur.Gate.Claimed)
+	}
+}
+
+// A request is taken once. So before the job takes it, it is made sure that its record and the
+// plan can be written, and the plan is fetched more than once if it has to be.
+func TestGateClaimIsNotSpentForNothing(t *testing.T) {
+	start := func(t *testing.T) (*gateLoop, *flakyWay, string, func(planFile, record string) (string, bool, error)) {
+		quick(t)
+		g := newGateLoop(t)
+		if out, err := g.asks("prod"); err != nil {
+			t.Fatalf("upds request --gate: %v\n%s", err, out)
+		}
+		g.decide("approve", make(chan error))
+		g.job.Store(&jobThatApplies)
+		way, work := g.flakyWay(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(work, "a-file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(work, "locked"), 0o500); err != nil {
+			t.Fatal(err)
+		}
+		return g, way, work, func(planFile, record string) (string, bool, error) {
+			marker := g.command()
+			var out bytes.Buffer
+			err := cmdRun([]string{"--claim", "--plan-file", filepath.Join(work, planFile), "--broker", way.URL, "--audience", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0",
+				"-o", filepath.Join(work, record), "--", os.Args[0]}, &out)
+			_, serr := os.Stat(marker)
+			return out.String(), serr == nil, err
+		}
+	}
+	for name, c := range map[string]struct{ plan, record, want string }{
+		"the plan's folder is a file":         {"a-file/tf.plan", "request.json", ""},
+		"the plan's folder is locked":         {"locked/tf.plan", "request.json", "so nothing is taken over"},
+		"the record's folder is a file":       {"tf.plan", "a-file/request.json", ""},
+		"the record's folder is locked":       {"tf.plan", "locked/request.json", "so nothing is taken over"},
+		"the record's place is a folder":      {"tf.plan", "locked", ""},
+		"the plan's place is a folder itself": {"locked", "request.json", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if strings.Contains(c.plan+c.record, "locked/") && (runtime.GOOS == "windows" || os.Getuid() == 0) {
+				t.Skip("no folder is locked for this user")
+			}
+			g, _, work, run := start(t)
+			if out, ran, err := run(c.plan, c.record); err == nil || ran || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("upds run --claim: %v, command ran: %v\n%s", err, ran, out)
+			}
+			if cur := g.theGatedRequest(); !cur.Gate.Claimed.IsZero() || cur.Status != broker.StatusGranted {
+				t.Fatalf("the approval was used up: the request is %s, taken %v", cur.Status, cur.Gate.Claimed)
+			}
+			if _, err := os.Stat(filepath.Join(work, "request.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a record is left: %v", err)
+			}
+		})
+	}
+	t.Run("the plan's folder is not there", func(t *testing.T) {
+		_, _, work, run := start(t)
+		if out, ran, err := run("out/deep/tf.plan", "request.json"); err != nil || !ran {
+			t.Fatalf("upds run --claim: %v, command ran: %v\n%s", err, ran, out)
+		}
+		if got, err := os.ReadFile(filepath.Join(work, "out/deep/tf.plan")); err != nil || string(got) != "a saved plan" {
+			t.Fatalf("the plan: %q %v", got, err)
+		}
+	})
+	for name, set := range map[string]func(*flakyWay){
+		"the plan gets a 503 twice":    func(w *flakyWay) { w.fail = first(2, http.MethodGet, "/plan") },
+		"the plan's answers break off": func(w *flakyWay) { w.lose = first(2, http.MethodGet, "/plan") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, way, _, run := start(t)
+			set(way)
+			if out, ran, err := run("tf.plan", "request.json"); err != nil || !ran {
+				t.Fatalf("upds run --claim: %v, command ran: %v\n%s", err, ran, out)
+			}
+		})
+	}
+}
+
+// A job that took a request over and then makes one itself for the same target has the two
+// chained by the service, as any two requests of one job: once the later one is granted, the
+// grant of the earlier one is taken away.
+func TestGateTakenRequestIsChainedToTheJobsNext(t *testing.T) {
+	g := newGateLoop(t)
+	if out, err := g.asks("prod"); err != nil {
+		t.Fatalf("upds request --gate: %v\n%s", err, out)
+	}
+	g.decide("approve", make(chan error))
+	gated := g.theGatedRequest()
+	g.job.Store(&jobThatApplies)
+	work := t.TempDir()
+	record := filepath.Join(work, "request.json")
+	var out bytes.Buffer
+	if err := cmdRequest([]string{"--claim", "--plan-file", filepath.Join(work, "tf.plan"), "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", record}, &out); err != nil {
+		t.Fatalf("upds request --claim: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--plan-file", g.planFile, "--broker", g.ts.URL, "--target", "prod", "--wait", "1m", "--wait-iam", "0", "-o", record}, &out)
+	}()
+	g.decide("approve", done)
+	if err := <-done; err != nil {
+		t.Fatalf("the job's own request after the one it took over: %v\n%s", err, out.String())
+	}
+	if cur, _ := g.svc.Get(context.Background(), gated.ID); cur.Status != broker.StatusRevoked || g.granter.revoked != 1 {
+		t.Fatalf("the request the job took over is %s, %d grants taken away", cur.Status, g.granter.revoked)
+	}
+	out.Reset()
+	if err := cmdDone([]string{"--record", record}, &out); err != nil || g.granter.revoked != 2 {
+		t.Fatalf("upds done: %v, %d grants taken away\n%s", err, g.granter.revoked, out.String())
+	}
+}
+
+// The step that asks is told to stop while the service takes its plan. Nothing of the request
+// stays in the job by which it could be taken back later, so it is taken back now.
+func TestGateStopWhileThePlanIsSent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no signal can be sent to a process here")
+	}
+	g := newGateLoop(t)
+	way := g.flakyWay()
+	way.fail = func(method, path string) bool {
+		if method == http.MethodPost && strings.HasSuffix(path, "/plan") {
+			me, _ := os.FindProcess(os.Getpid())
+			me.Signal(os.Interrupt)
+			time.Sleep(200 * time.Millisecond) // until the tool has seen it
+		}
+		return false
+	}
+	g.job.Store(&jobThatPlans)
+	var out bytes.Buffer
+	err := cmdRequest([]string{"../../examples/gcp-app/plan-create.json", "--plan-file", g.planFile, "--gate", "--broker", way.URL, "--audience", g.ts.URL, "--target", "prod",
+		"-o", filepath.Join(t.TempDir(), "request.json")}, &out)
+	var ec exitCode
+	if !errors.As(err, &ec) || ec.code != exitDenied || !strings.Contains(err.Error(), "stopped while the plan was sent; the request was withdrawn") {
+		t.Fatalf("upds request --gate that was told to stop: %v\n%s", err, out.String())
+	}
+	if r := g.theRequest(); r.Status != broker.StatusWithdrawn {
+		t.Fatalf("the request is %s", r.Status)
 	}
 }
