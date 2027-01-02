@@ -46,7 +46,8 @@ import (
 //   - The gate, then the mark that keeps it open for the sweep (writeAsking). Each asking has a
 //     mark of its own, so taking one away never touches another's. The mark is put each time
 //     GitHub asks, also when it asks the same again. Where the service stops between the two,
-//     GitHub's event has failed, and GitHub shows it as one that can be sent again.
+//     GitHub's event has failed, and GitHub shows it as one that can be sent again. And a mark
+//     of an earlier asking is handed on by the sweep before it goes.
 //   - The saved plan, then the request's word that it is kept (KeepPlan). GitHub is told to
 //     start the job only on that word, and a plan the request does not own up to is handed to
 //     nobody. Whatever the request says, its end deletes the plan.
@@ -971,11 +972,20 @@ func (s *Service) sweepGates(ctx context.Context) error {
 		}
 		target, id := name[0], name[1]
 		var g Gate
-		if _, err := getJSON(ctx, s.Store, gateKey(target, id), &g); errors.Is(err, ErrNotFound) || (err == nil && g.Asking != name[2]) {
-			// The gate is not there, or GitHub has asked anew, and that asking has a mark of
-			// its own. This one is of no use any more.
-			_ = s.Store.Delete(ctx, key)
+		switch _, err := getJSON(ctx, s.Store, gateKey(target, id), &g); {
+		case errors.Is(err, ErrNotFound):
+			_ = s.Store.Delete(ctx, key) // a mark whose gate is not there
 			continue
+		case err == nil && g.Asking != name[2]:
+			// GitHub has asked anew since. That asking has a mark of its own, unless the
+			// service stopped before it was put. So it is put now, and then this one can go.
+			if g.Answer == "" {
+				if _, err := s.Store.Put(ctx, gateOpenKey(target, id, g.Asking), []byte("{}"), ""); err != nil && !errors.Is(err, ErrConflict) {
+					errs = append(errs, fmt.Errorf("gate %s of %s: %w", id, target, err))
+					continue
+				}
+			}
+			_ = s.Store.Delete(ctx, key)
 		}
 		// Each gate gets its own time: GitHub being slow for one does not hold up the rest
 		// for long.

@@ -2083,6 +2083,39 @@ func TestGateMarksWithNoGate(t *testing.T) {
 	}
 }
 
+// The service stops after it wrote a new question of GitHub's down and before it put the mark of
+// that question. The mark of the question before is still there. The sweep does not take it away
+// for an old one: it puts the missing mark first, and looks at the gate.
+func TestGateMarkIsHandedOn(t *testing.T) {
+	ctx := context.Background()
+	f := newGateFixture(t)
+	store := f.flaky()
+	f.asked(1001)
+	earlier := f.markOf("prod", "777")
+	store.failing(func(key string) bool { return strings.HasPrefix(key, "gate-open/") })
+	if _, _, err := f.svc.writeAsking(ctx, gateQuestion(1002), 777, 1); err == nil {
+		t.Fatal("the mark was put, so the next lines say nothing")
+	}
+	// It cannot be put yet: the earlier one stays, and the sweep says that it did not finish.
+	if err := f.svc.Sweep(ctx); err == nil {
+		t.Fatal("a sweep that could not put a mark has nothing to say")
+	}
+	if keys, _ := f.svc.Store.List(ctx, "gate-open/"); len(keys) != 1 || keys[0] != earlier {
+		t.Fatalf("while no mark can be put there are %v", keys)
+	}
+	store.failing(nil)
+	f.sweep()
+	if keys, _ := f.svc.Store.List(ctx, "gate-open/"); len(keys) != 1 || keys[0] != f.markOf("prod", "777") || keys[0] == earlier {
+		t.Fatalf("after a sweep the marks are %v", keys)
+	}
+	// And so the job is rejected when no request comes for its run.
+	f.later(31 * time.Minute)
+	f.sweep()
+	if got := f.gh.answers(); got != "rejected" || f.open() {
+		t.Fatalf("GitHub was told %q, open %v", got, f.open())
+	}
+}
+
 // What an event may and may not do.
 func TestGateEvents(t *testing.T) {
 	ctx := context.Background()
